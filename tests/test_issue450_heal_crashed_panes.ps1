@@ -71,7 +71,7 @@ else {
   & $PSMUX send-keys -t $S "echo HEAL_MARKER_1" Enter 2>&1 | Out-Null
   Start-Sleep -Milliseconds 1200
   $cap = & $PSMUX capture-pane -t $S -p 2>&1 | Out-String
-  if ($cap -match "HEAL_MARKER_1") { P "respawned shell is responsive (echo works)" } else { F "respawned shell not responsive" }
+  if ($cap -match "(?m)^HEAL_MARKER_1") { P "respawned shell is responsive (echo works)" } else { F "respawned shell not responsive" }
 
   & $PSMUX kill-session -t $S 2>&1 | Out-Null
 }
