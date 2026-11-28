@@ -121,7 +121,7 @@ if ($cmd -match "bash") {
 # Send a command and verify it works
 & $PSMUX send-keys -t $session 'echo ISSUE99_WORKS' Enter 2>&1 | Out-Null
 $output = Wait-PaneOutput $session '(?m)^ISSUE99_WORKS'
-if ($output -match "ISSUE99_WORKS") {
+if ($output -match "(?m)^ISSUE99_WORKS") {
     Write-Pass "Bash pane executes commands correctly"
 } else {
     Write-Fail "Bash pane did not produce expected output"
@@ -320,7 +320,7 @@ Start-Sleep -Seconds 3
 # Check PSMUX_SESSION is set
 & $PSMUX send-keys -t $session 'echo "PSMUX=$PSMUX_SESSION"' Enter 2>&1 | Out-Null
 $output = Wait-PaneOutput $session '(?m)^PSMUX=.+'
-if ($output -match "PSMUX=.+") {
+if ($output -match "(?m)^PSMUX=.+") {
     Write-Pass "PSMUX_SESSION is set in bash pane"
 } else {
     Write-Fail "PSMUX_SESSION not set in bash pane"
@@ -330,7 +330,7 @@ if ($output -match "PSMUX=.+") {
 # Check TMUX is set
 & $PSMUX send-keys -t $session 'echo "TMUX_VAR=$TMUX"' Enter 2>&1 | Out-Null
 $output = Wait-PaneOutput $session '(?m)^TMUX_VAR=.+'
-if ($output -match "TMUX_VAR=.+") {
+if ($output -match "(?m)^TMUX_VAR=.+") {
     Write-Pass "TMUX env var is set in bash pane"
 } else {
     Write-Fail "TMUX env var not set in bash pane"

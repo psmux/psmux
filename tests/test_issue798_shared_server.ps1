@@ -373,7 +373,7 @@ try {
     Check (-not (Test-Path (Join-Path $ctx.Dir "$($ctx.Ns)__B.port"))) "B's registry files are gone"
     Check (@(Server-Procs $ctx.Ns).Count -eq 1 -and (Server-Procs $ctx.Ns)[0].ProcessId -eq $spid) "the same one process still runs"
     S $ctx @('send-keys', '-t', 'C:0', 'Write-Output AFTER-KILL', 'Enter') | Out-Null
-    Check (Wait-Until { (Capture $ctx 'C:0') -match 'AFTER-KILL' } 10000) "C still works after B was killed"
+    Check (Wait-Until { (Capture $ctx 'C:0') -match '(?m)^AFTER-KILL' } 10000) "C still works after B was killed"
     foreach ($s in 'A', 'C') { S $ctx @('kill-session', '-t', $s) | Out-Null }
     Check (@(Server-Procs $ctx.Ns).Count -eq 1) "D alone keeps the server up"
     S $ctx @('kill-session', '-t', 'D') | Out-Null

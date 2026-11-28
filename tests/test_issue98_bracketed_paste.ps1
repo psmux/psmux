@@ -176,7 +176,7 @@ if ($output -match "200~" -or $output -match "201~") {
 
 $allPresent = $true
 for ($j = 1; $j -le 5; $j++) {
-    if ($output -notmatch "OP_$j") { $allPresent = $false }
+    if ($output -notmatch "(?m)^OP_$j") { $allPresent = $false }
 }
 if ($allPresent) {
     Write-Pass "All 5 operation outputs present"
