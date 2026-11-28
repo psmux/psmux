@@ -177,7 +177,7 @@ else { Write-Fail "session unresponsive" }
 & $PSMUX send-keys -t $SESSION "echo ISSUE450_TUI_OK" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match "ISSUE450_TUI_OK") { Write-Pass "active pane executes commands" }
+if ($cap -match "(?m)^ISSUE450_TUI_OK") { Write-Pass "active pane executes commands" }
 else { Write-Fail "active pane did not echo marker" }
 $clientAlive = $null -ne (Get-Process -Id $proc.Id -EA SilentlyContinue)
 if ($clientAlive) { Write-Pass "attached TUI client still alive" }

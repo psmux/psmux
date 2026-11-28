@@ -78,7 +78,7 @@ if ($LASTEXITCODE -ne 0) {
         $lines | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
 
         # Check if the echo command executed properly (first char 'e' not dropped)
-        if ($cap1 -match "XMARKER_FIRST_BYTE") {
+        if ($cap1 -match '(?m)^XMARKER_FIRST_BYTE') {
             # The echo output appeared, meaning the command ran
             # But did it run as "echo" or "cho"?
             if ($cap1 -match "echo XMARKER_FIRST_BYTE") {
@@ -148,7 +148,7 @@ if (-not $ready) {
         $lines2 = ($cap2 -split "`n") | Where-Object { $_.Trim() -ne "" } | Select-Object -Last 10
         $lines2 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
 
-        if ($cap2 -match "YFIRST_BYTE_SPLIT") {
+        if ($cap2 -match '(?m)^YFIRST_BYTE_SPLIT') {
             if ($cap2 -match "echo YFIRST_BYTE_SPLIT") {
                 Write-Pass "Split pane first byte survived: 'echo' intact"
             } else {
@@ -198,7 +198,7 @@ if (-not $ready) {
         $lines3 = ($cap3 -split "`n") | Where-Object { $_.Trim() -ne "" } | Select-Object -Last 10
         $lines3 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
 
-        if ($cap3 -match "ZWINDOW_FIRST") {
+        if ($cap3 -match '(?m)^ZWINDOW_FIRST') {
             if ($cap3 -match "echo ZWINDOW_FIRST") {
                 Write-Pass "New window first byte survived"
             } else {
@@ -298,7 +298,7 @@ if (-not $ready) {
     $lines5 = ($cap5 -split "`n") | Where-Object { $_.Trim() -ne "" } | Select-Object -Last 8
     $lines5 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
 
-    if ($cap5 -match "ABCDEFGH") {
+    if ($cap5 -match '(?m)^ABCDEFGH') {
         Write-Pass "All characters ABCDEFGH survived"
     } else {
         if ($cap5 -match "BCDEFGH" -and $cap5 -notmatch "ABCDEFGH") {
@@ -339,7 +339,7 @@ if ($LASTEXITCODE -ne 0) {
         Start-Sleep -Seconds 2
 
         $cap6 = & $PSMUX capture-pane -t $S6 -p 2>&1 | Out-String
-        if ($cap6 -match "TUI_FIRSTBYTE_OK") {
+        if ($cap6 -match '(?m)^TUI_FIRSTBYTE_OK') {
             Write-Pass "TUI: send-keys first byte survived"
         } else {
             Write-Fail "TUI: first byte possibly dropped in attached session"

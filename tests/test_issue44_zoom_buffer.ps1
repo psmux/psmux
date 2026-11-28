@@ -152,7 +152,7 @@ if (-not $miswrapped) {
 }
 
 # Check for BEFORE marker
-$hasBeforeMarker = $lines | Where-Object { $_ -match "BEFORE_ZOOM_MARKER" }
+$hasBeforeMarker = $lines | Where-Object { $_ -match "^BEFORE_ZOOM_MARKER" }
 if ($hasBeforeMarker) {
     Write-Pass "BEFORE_ZOOM_MARKER found — pre-zoom output preserved"
 } else {
@@ -160,7 +160,7 @@ if ($hasBeforeMarker) {
 }
 
 # Check for AFTER marker
-$hasAfterMarker = $lines | Where-Object { $_ -match "AFTER_HIDDEN_MARKER" }
+$hasAfterMarker = $lines | Where-Object { $_ -match "^AFTER_HIDDEN_MARKER" }
 if ($hasAfterMarker) {
     Write-Pass "AFTER_HIDDEN_MARKER found — post-hidden output preserved"
 } else {
@@ -204,11 +204,11 @@ Start-Sleep -Milliseconds 500
 $captured2 = & $PSMUX capture-pane -t "${SESSION}:.0" -p 2>&1 | Out-String
 $lines2 = $captured2 -split "`n" | Where-Object { $_.Trim() -ne "" }
 
-$bulkLines = $lines2 | Where-Object { $_ -match "BULK_\d+" }
+$bulkLines = $lines2 | Where-Object { $_ -match "^BULK_\d+" }
 $bulkCount = ($bulkLines | Measure-Object).Count
 Write-Info "  Found $bulkCount BULK_ lines out of 30 expected"
 
-$hasBulkDone = $lines2 | Where-Object { $_ -match "BULK_DONE" }
+$hasBulkDone = $lines2 | Where-Object { $_ -match "^BULK_DONE" }
 if ($hasBulkDone) {
     Write-Pass "BULK_DONE marker found"
 } else {

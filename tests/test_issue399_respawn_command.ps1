@@ -91,7 +91,7 @@ Start-Sleep -Seconds 3
 & $PSMUX send-keys -t $id2 "echo SHELL_ALIVE_MARKER" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 $cap2 = & $PSMUX capture-pane -t $id2 -p 2>&1 | Out-String
-if ($cap2 -match "SHELL_ALIVE_MARKER") { Write-Pass "default-shell respawn still works (no regression)" }
+if ($cap2 -match '(?m)^SHELL_ALIVE_MARKER') { Write-Pass "default-shell respawn still works (no regression)" }
 else { Write-Fail "default-shell respawn broke" }
 
 Cleanup
