@@ -42,6 +42,7 @@ param(
     [int]$PollSeconds = 30,
     [string]$RunId = (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'),
     [switch]$KeepNetwork,              # leave the guests' NIC connected (default: unplugged for the run)
+    [switch]$KeepRunning,              # leave the shard VMs running afterwards (default: saved, to free host RAM and CPU)
     [switch]$ListHostOnly,
     [switch]$PlanOnly
 )
@@ -92,6 +93,17 @@ Say "binaries from $BinDir ($binVer)"
 $zip = Join-Path $out 'tests.zip'
 Compress-Archive -Path (Join-Path $TestsDir '*') -DestinationPath $zip -CompressionLevel Fastest -Force
 Say ("tests tree zipped: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
+# Some suites also read the repo next to tests (..\src, ..\docs, ..\crates,
+# ..\Cargo.toml) to check code or docs, so the guest gets those too, laid out
+# as in the repo under C:\psmux. Never target, .git or agent worktrees.
+$repoRoot = Split-Path (Resolve-Path $TestsDir).Path -Parent
+$ctxItems = @('src', 'docs', 'crates', 'tests-rs', 'Cargo.toml', 'Cargo.lock', 'README.md', 'build.rs') |
+    ForEach-Object { Join-Path $repoRoot $_ } | Where-Object { Test-Path $_ }
+$ctxZip = Join-Path $out 'repo.zip'
+if ($ctxItems) {
+    Compress-Archive -Path $ctxItems -DestinationPath $ctxZip -CompressionLevel Fastest -Force
+    Say ("repo context zipped: {0:N1} MB" -f ((Get-Item $ctxZip).Length / 1MB))
+}
 
 # ---- reset and start every shard VM in parallel ----
 foreach ($vm in $VMNames) {
@@ -114,7 +126,25 @@ for ($i = 1; $i -le $ShardCount; $i++) {
     $s = New-FarmSession $vm
     Invoke-Command -Session $s { Remove-Item C:\psmux -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\psmux\tests, C:\psmux\target\release | Out-Null }
     Copy-Item $zip -Destination 'C:\psmux\tests.zip' -ToSession $s
+    if (Test-Path $ctxZip) {
+        Copy-Item $ctxZip -Destination 'C:\psmux\repo.zip' -ToSession $s
+        Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }
+    }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
+    # Suites that need a small diag helper (key_diag, enter_diag, ...) look in
+    # target\<profile>\examples and would otherwise try to cargo build it; the
+    # guests have no Rust, so copy the prebuilt helpers from the host repo.
+    foreach ($prof in 'debug', 'release') {
+        $exDir = Join-Path $repoRoot "target\$prof\examples"
+        $exes = @(Get-ChildItem $exDir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -notmatch '-[0-9a-f]{16}$' })
+        if ($exes) {
+            Invoke-Command -Session $s -ArgumentList $prof { param($p) New-Item -ItemType Directory -Force "C:\psmux\target\$p\examples" | Out-Null }
+            foreach ($x in $exes) { Copy-Item $x.FullName -Destination "C:\psmux\target\$prof\examples\$($x.Name)" -ToSession $s }
+        }
+    }
+    # Some suites look only where cargo install puts psmux, so put it there too.
+    $guestCargoBin = Invoke-Command -Session $s { $d = Join-Path $env:USERPROFILE '.cargo\bin'; New-Item -ItemType Directory -Force $d | Out-Null; $d }
+    foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination (Join-Path $guestCargoBin $b) -ToSession $s }
     Invoke-Command -Session $s { Expand-Archive C:\psmux\tests.zip -DestinationPath C:\psmux\tests -Force; Remove-Item C:\psmux\tests.zip
         Remove-Item (Join-Path $env:TEMP 'psmux-test-logs') -Recurse -Force -ErrorAction SilentlyContinue }
     $argline = "-ShardIndex $i -ShardCount $ShardCount"
@@ -308,4 +338,17 @@ $lines.Add('')
 $lines.Add("Results: $out")
 $lines | Set-Content (Join-Path $out 'merged_summary.txt') -Encoding UTF8
 $lines | ForEach-Object { Write-Host $_ }
+
+# The shards are idle now: save them so they give their RAM and CPU back to
+# the host (a later sweep restores their 'clean' checkpoint anyway). Their
+# network adapters are reconnected first so a saved shard resumes normally.
+if (-not $KeepRunning) {
+    foreach ($vm in $VMNames) {
+        try {
+            if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $vm | Where-Object { -not $_.SwitchName } | Connect-VMNetworkAdapter -SwitchName 'Default Switch' -ErrorAction SilentlyContinue }
+            if ((Get-VM -Name $vm).State -eq 'Running') { Save-VM -Name $vm }
+            Say "$vm saved (idle after the sweep)"
+        } catch { Say "$vm could not be saved: $($_.Exception.Message)" }
+    }
+}
 if ($failed.Count -or $missing.Count) { exit 1 } else { exit 0 }

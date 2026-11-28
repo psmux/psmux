@@ -103,8 +103,8 @@ pub fn for_option_change(name: &str, app: &AppState) -> WarmPaneSync {
         // it got — only a fresh spawn picks up the new value (#165).
         "allow-predictions" => WarmPaneSync::Respawn("allow-predictions changed"),
 
-        // The `env` function is defined by the same init script, so a spare
-        // keeps the value it was spawned with.
+        // The env shim is part of the same startup script, so a running
+        // spare keeps the `env` function it was born with.
         "env-shim" => WarmPaneSync::Respawn("env-shim changed"),
 
         // default-terminal feeds `TERM` into the child env at spawn
@@ -219,16 +219,17 @@ pub fn for_post_config(app: &AppState) -> WarmPaneSync {
         return WarmPaneSync::Respawn("post-config: env vars set");
     }
 
+    // Config turned env-shim off: the early pane was born with the default
+    // (on) and defines the `env` function, which the session's first pane
+    // then kept although new windows and splits did not have it.
+    if !app.env_shim {
+        return WarmPaneSync::Respawn("post-config: env-shim off");
+    }
+
     // Config flipped allow-predictions on — the early pwsh got the
     // wrong PSReadLine init.
     if app.allow_predictions {
         return WarmPaneSync::Respawn("post-config: predictions enabled");
-    }
-
-    // Config turned env-shim off: the early pwsh defined the `env` function,
-    // and the first window would get it from this pane.
-    if !app.env_shim {
-        return WarmPaneSync::Respawn("post-config: env-shim off");
     }
 
     // history-limit only differs in the parser cap, no respawn.

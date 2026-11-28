@@ -37,20 +37,76 @@ Write-Host ""
 
 $SESSION = "test_env_shim"
 
+# The pid of the server that answers for session $Name, or $null.
+function Get-SessionServerPid {
+    param([string]$Name = $SESSION)
+    & $PSMUX has-session -t $Name 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $v = (& $PSMUX display-message -t $Name -p '#{pid}' 2>&1 | Out-String).Trim()
+    if ($v -match '^\d+$') { return [int]$v }
+    return $null
+}
+
+# Wait until process $ServerPid has exited. A kill-server returns before the
+# server it asked to leave is gone; on a slow machine the next test's
+# has-session and send-keys reached the OLD server (its config, its env shim).
+function Wait-ServerGone {
+    param($ServerPid, [int]$TimeoutMs = 15000)
+    if (-not $ServerPid) { return }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        if (-not (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "server $ServerPid did not exit within $TimeoutMs ms"
+}
+
+# Wait until the pane shows a shell prompt.
+function Wait-Prompt {
+    param([string]$Name = $SESSION, [int]$TimeoutMs = 20000)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $c = & $PSMUX capture-pane -t $Name -p 2>&1 | Out-String
+        if ($c -match 'PS [^\r\n]*>') { return }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+# The OUTPUT lines of a command that writes "<marker>:..." lines, waiting up to
+# $TimeoutMs for one (or for -Until). Lines are joined (-J) and the echoed
+# command line, which starts with the prompt and holds every marker string the
+# command could print, is left out: matching it used to score an unfinished
+# command as a result (3.2 read "func_exists" off the echo while "no_func"
+# was split across the wrap). On timeout the raw capture comes back, so a SKIP
+# still shows what was on screen.
+function Wait-Output {
+    param([string]$Marker, [string]$Until = '', [string]$Name = $SESSION, [int]$TimeoutMs = 20000)
+    $want = if ($Until) { $Until } else { '^\s*' + [regex]::Escape($Marker) + ':' }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $raw = ''
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $raw = & $PSMUX capture-pane -t $Name -p -J 2>&1 | Out-String
+        $out = @($raw -split "`r?`n" | Where-Object { $_ -notmatch '^\s*PS [^>]*>' })
+        if (@($out | Where-Object { $_ -match $want }).Count) { return ($out -join "`n") }
+        Start-Sleep -Milliseconds 100
+    }
+    return $raw
+}
+
 function Start-TestSession {
     param(
         [string]$Name = $SESSION,
         [string]$ConfigContent = $null
     )
+    $old = Get-SessionServerPid $Name
     # When config content is provided, kill the entire server so the new
     # session starts a fresh server that reads the config file.
     if ($ConfigContent) {
         try { & $PSMUX kill-server 2>&1 | Out-Null } catch {}
-        Start-Sleep -Seconds 2
     } else {
         try { & $PSMUX kill-session -t $Name 2>&1 | Out-Null } catch {}
-        Start-Sleep -Milliseconds 500
     }
+    Wait-ServerGone $old
 
     $args_ = @("new-session", "-s", $Name, "-d")
     if ($ConfigContent) {
@@ -59,21 +115,35 @@ function Start-TestSession {
         $env:PSMUX_CONFIG_FILE = $tmpCfg
     }
 
-    $proc = Start-Process -FilePath $PSMUX -ArgumentList $args_ -PassThru -WindowStyle Hidden
-    Start-Sleep -Milliseconds 1000
+    # Run in this console, as a user does. Started from its own hidden
+    # console (the old Start-Process), the first pane came out right on an
+    # unfixed build almost every time, which hid that a first pane spawned
+    # before the config kept env-shim on (it showed only in a sweep).
+    & $PSMUX @args_ 2>&1 | Out-Null
+    $proc = $null
 
-    & $PSMUX has-session -t $Name 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    # The session must be answered by a NEW server, not one left over.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $new = $null
+    while ($sw.ElapsedMilliseconds -lt 20000) {
+        $new = Get-SessionServerPid $Name
+        if ($new -and $new -ne $old) { break }
+        $new = $null
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $new) {
         throw "Failed to start test session '$Name'"
     }
+    Wait-Prompt $Name
     return $proc
 }
 
 function Stop-TestSession {
     param([string]$Name = $SESSION)
+    $old = Get-SessionServerPid $Name
     try { & $PSMUX kill-server 2>&1 | Out-Null } catch {}
     if ($env:PSMUX_CONFIG_FILE) { Remove-Item $env:PSMUX_CONFIG_FILE -ErrorAction SilentlyContinue; $env:PSMUX_CONFIG_FILE = $null }
-    Start-Sleep -Seconds 1
+    try { Wait-ServerGone $old } catch { Write-Info "$_" }
 }
 
 # ============================================================
@@ -161,9 +231,7 @@ try {
     # Send a command to echo the env var via the new pane
     $marker = "ENVCHECK_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "Write-Host '${marker}:' `$env:PSMUX_INHERIT_TEST" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:\s*inherited_ok") {
         Write-Pass "New pane inherited PSMUX_INHERIT_TEST=inherited_ok"
     } elseif ($captured -match $marker) {
@@ -184,13 +252,10 @@ try {
 set-environment -g PSMUX_CFG_INHERIT from_config
 "@
     $proc = Start-TestSession -ConfigContent $config
-    Start-Sleep -Milliseconds 1000
 
     $marker = "CFGINH_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "Write-Host '${marker}:' `$env:PSMUX_CFG_INHERIT" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:\s*from_config") {
         Write-Pass "Config env var inherited by first pane"
     } elseif ($captured -match $marker) {
@@ -215,11 +280,9 @@ Write-Host ""
 Write-Test "2.1 env shim function exists in pane"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVDEF_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0){Write-Host '${marker}:defined'}else{Write-Host '${marker}:missing'}" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:defined") {
         Write-Pass "env shim function is defined in pane"
     } elseif ($captured -match "${marker}:missing") {
@@ -237,11 +300,9 @@ try {
 Write-Test "2.2 env VAR=val sets environment variable"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVSET_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "env MY_TEST_VAR=hello_from_env; Write-Host '${marker}:' `$env:MY_TEST_VAR" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:\s*hello_from_env") {
         Write-Pass "env VAR=val correctly set the variable in process"
     } elseif ($captured -match $marker) {
@@ -259,11 +320,9 @@ try {
 Write-Test "2.3 env VAR=val command args (Claude Code pattern)"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVCMD_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "env TESTVAR=abc123 pwsh -NoProfile -c 'Write-Host ${marker}:`$env:TESTVAR'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:abc123") {
         Write-Pass "env VAR=val command correctly passed env to child process"
     } elseif ($captured -match $marker) {
@@ -281,11 +340,9 @@ try {
 Write-Test "2.4 env with multiple VAR=val pairs + command"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVMULTI_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "env AA=one BB=two CC=three pwsh -NoProfile -c 'Write-Host ${marker}:AA=`$env:AA+BB=`$env:BB+CC=`$env:CC'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:AA=one\+BB=two\+CC=three") {
         Write-Pass "Multiple VAR=val pairs correctly passed to child"
     } elseif ($captured -match "${marker}:AA=one") {
@@ -303,12 +360,10 @@ try {
 Write-Test "2.5 env with POSIX backslash escapes (https\://...)"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVESC_$(Get-Random)"
     # Claude Code sends URLs like: ANTHROPIC_BASE_URL=https\://api.example.com
     & $PSMUX send-keys -t $SESSION "env MY_URL='https\://api.example.com/v1' pwsh -NoProfile -c 'Write-Host ${marker}:`$env:MY_URL'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:https://api\.example\.com/v1") {
         Write-Pass "Backslash-escaped URL correctly unescaped"
     } elseif ($captured -match $marker) {
@@ -326,11 +381,9 @@ try {
 Write-Test "2.6 bare env lists environment variables"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVBARE_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "Write-Host '${marker}:start'; env | Select-Object -First 3; Write-Host '${marker}:end'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker -Until ('^\s*' + [regex]::Escape($marker) + ':end')
     if ($captured -match "${marker}:start" -and $captured -match "${marker}:end" -and $captured -match "=") {
         Write-Pass "bare env listed environment variables"
     } elseif ($captured -match "${marker}:start") {
@@ -348,12 +401,10 @@ try {
 Write-Test "2.7 Claude Code agent spawn pattern (env VAR1=val1 VAR2=val2 ... node_cmd)"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "CLAUDE_$(Get-Random)"
     # Simulate the exact pattern Claude Code uses to spawn agents
     & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 ANTHROPIC_BASE_URL='https\://api.minimax.io/anthropic' pwsh -NoProfile -c 'Write-Host ${marker}:CC=`$env:CLAUDECODE+TEAMS=`$env:CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS+URL=`$env:ANTHROPIC_BASE_URL'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:CC=1\+TEAMS=1\+URL=https://api\.minimax\.io/anthropic") {
         Write-Pass "Full Claude Code agent spawn pattern works"
     } elseif ($captured -match $marker) {
@@ -381,11 +432,9 @@ try {
 # env-shim defaults to on
 "@
     $proc = Start-TestSession -ConfigContent $config
-    Start-Sleep -Milliseconds 1000
     $marker = "SHIMON_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0){Write-Host '${marker}:yes'}else{Write-Host '${marker}:no'}" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:yes") {
         Write-Pass "env-shim on (default): env function available"
     } elseif ($captured -match "${marker}:no") {
@@ -406,17 +455,9 @@ try {
 set -g env-shim off
 "@
     $proc = Start-TestSession -ConfigContent $config
-    Start-Sleep -Milliseconds 1000
     $marker = "SHIMOFF_$(Get-Random)"
-    # The marker and the answer are joined by the shell, so the echo of the
-    # typed line (which holds both answers) cannot match either.
-    & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0 -Type Function){Write-Host ('${marker}' + ':func_exists')}else{Write-Host ('${marker}' + ':no_func')}" Enter 2>&1 | Out-Null
-    # Read until the answer is on the screen; the shell may still be starting.
-    for ($i = 0; $i -lt 60; $i++) {
-        $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-        if ($captured -match "${marker}:(no_func|func_exists)") { break }
-        Start-Sleep -Milliseconds 250
-    }
+    & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0 -Type Function){Write-Host '${marker}:func_exists'}else{Write-Host '${marker}:no_func'}" Enter 2>&1 | Out-Null
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:no_func") {
         Write-Pass "env-shim off: no env function defined"
     } elseif ($captured -match "${marker}:func_exists") {
@@ -437,11 +478,9 @@ try {
 set -g env-shim on
 "@
     $proc = Start-TestSession -ConfigContent $config
-    Start-Sleep -Milliseconds 1000
     $marker = "SHIMEXP_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0){Write-Host '${marker}:yes'}else{Write-Host '${marker}:no'}" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:yes") {
         Write-Pass "env-shim on explicit: env function available"
     } elseif ($captured -match "${marker}:no") {
@@ -463,12 +502,10 @@ set -g env-shim on
 set-environment -g COMBINED_TEST it_works
 "@
     $proc = Start-TestSession -ConfigContent $config
-    Start-Sleep -Milliseconds 1000
     $marker = "COMBO_$(Get-Random)"
     # Use env shim to set an additional var, then check both
     & $PSMUX send-keys -t $SESSION "env EXTRA_VAR=bonus pwsh -NoProfile -c 'Write-Host ${marker}:COMBINED=`$env:COMBINED_TEST+EXTRA=`$env:EXTRA_VAR'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:COMBINED=it_works\+EXTRA=bonus") {
         Write-Pass "env-shim + set-environment work together perfectly"
     } elseif ($captured -match "${marker}:COMBINED=it_works") {
@@ -495,11 +532,9 @@ Write-Host ""
 Write-Test "4.1 env with values containing spaces"
 try {
     $proc = Start-TestSession
-    Start-Sleep -Milliseconds 1000
     $marker = "ENVSP_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "env SPACE_VAR='hello world' pwsh -NoProfile -c 'Write-Host ${marker}:`$env:SPACE_VAR'" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:hello world") {
         Write-Pass "env handles values with spaces"
     } elseif ($captured -match $marker) {
@@ -521,8 +556,7 @@ try {
     Start-Sleep -Milliseconds 1000
     $marker = "ENVSPLIT_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0){Write-Host '${marker}:defined'}else{Write-Host '${marker}:missing'}" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:defined") {
         Write-Pass "env shim exists in split pane"
     } elseif ($captured -match "${marker}:missing") {
@@ -544,8 +578,7 @@ try {
     Start-Sleep -Milliseconds 1000
     $marker = "ENVNW_$(Get-Random)"
     & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0){Write-Host '${marker}:defined'}else{Write-Host '${marker}:missing'}" Enter 2>&1 | Out-Null
-    Start-Sleep -Milliseconds 1000
-    $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $captured = Wait-Output $marker
     if ($captured -match "${marker}:defined") {
         Write-Pass "env shim exists in new window"
     } elseif ($captured -match "${marker}:missing") {

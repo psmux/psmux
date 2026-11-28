@@ -434,9 +434,9 @@ fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool, bool) {
     (
         app.default_shell.clone(),
         app.allow_predictions,
-        app.env_shim,
         app.claude_code_fix_tty,
         app.claude_code_force_interactive,
+        app.env_shim,
     )
 }
 
@@ -878,6 +878,32 @@ fn warm_spawner() -> Option<(u32, u64)> {
 /// How often an unclaimed standby asks whether it has been orphaned.
 const WARM_ORPHAN_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
+/// How long an unclaimed standby outlives the last server of its namespace.
+///
+/// Closing the last session and opening psmux again a little later is the
+/// most common way to start it, and the standby is what makes that start warm
+/// (about 100 ms against about 500 ms cold). So an emptied namespace keeps its
+/// standby this long, then the standby ends: it never holds its shells forever.
+/// `PSMUX_WARM_EMPTY_GRACE_MS` overrides it (tests use a few seconds).
+const WARM_EMPTY_GRACE_DEFAULT: Duration = Duration::from_secs(15 * 60);
+
+fn warm_empty_grace() -> Duration {
+    static GRACE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *GRACE.get_or_init(|| {
+        std::env::var("PSMUX_WARM_EMPTY_GRACE_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(WARM_EMPTY_GRACE_DEFAULT)
+    })
+}
+
+/// When this standby first saw its namespace empty, while it still is.
+static WARM_EMPTY_SINCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// When the registry was last read for a live peer, once the grace is over.
+static WARM_EMPTY_LAST_WALK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
 /// Whether this unclaimed standby must end, and why. See
 /// `session::warm_standby_verdict` for the rule and why it closes the
 /// kill-server race; this only gathers the facts.
@@ -885,7 +911,7 @@ fn check_warm_standby_orphaned(app: &AppState) -> crate::session::WarmStandbyVer
     let dir = crate::paths::psmux_dir();
     let dir_path = std::path::Path::new(&dir);
     let spawner = warm_spawner();
-    let facts = crate::session::WarmStandbyFacts {
+    let mut facts = crate::session::WarmStandbyFacts {
         own_creation: crate::platform::process_kill::process_creation_time(std::process::id()),
         spawner_creation: spawner.map(|(_, c)| c),
         // Creation time alone is not liveness (an exited process whose object
@@ -898,8 +924,58 @@ fn check_warm_standby_orphaned(app: &AppState) -> crate::session::WarmStandbyVer
             .unwrap_or(false),
         kill_marker: crate::session::read_kill_marker(dir_path, app.socket_name.as_deref()),
         data_dir_present: dir_path.is_dir(),
+        live_peer: None,
+        held: app.is_held_standby(),
     };
-    crate::session::warm_standby_verdict(&facts)
+    // A kill or a deleted data dir ends the standby at once, as before.
+    let base = crate::session::warm_standby_verdict(&facts);
+    let mut since = WARM_EMPTY_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if base != crate::session::WarmStandbyVerdict::Keep {
+        *since = None;
+        return base;
+    }
+    // Only a standby whose spawner is gone (and is not the held empty server)
+    // can be in an emptied namespace. Everything else is master's check.
+    if facts.spawner_creation.is_none() || facts.spawner_alive || facts.held {
+        *since = None;
+        return base;
+    }
+    // The grace runs on this process's own clock, and the registry is NOT
+    // read while it runs: this check sits on the server thread that also
+    // answers claim-session, so a walk every tick slowed the warm claim the
+    // grace exists to keep (about 35 ms at p50). It is read once the grace is
+    // over, and then at most once a second: a live peer starts the grace
+    // again, none ends the standby.
+    let now = Instant::now();
+    let first = *since.get_or_insert(now);
+    if !crate::session::warm_empty_grace_over(first, now, warm_empty_grace()) {
+        return crate::session::WarmStandbyVerdict::Keep;
+    }
+    let mut last = WARM_EMPTY_LAST_WALK.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(1)) {
+        return crate::session::WarmStandbyVerdict::Keep;
+    }
+    *last = Some(now);
+    facts.live_peer = Some(crate::session::namespace_has_live_peer(
+        dir_path,
+        app.socket_name.as_deref(),
+        std::process::id(),
+        |pid| {
+            if crate::platform::process_is_alive(pid) {
+                crate::platform::process_kill::process_creation_time(pid)
+            } else {
+                None
+            }
+        },
+    ));
+    let verdict = crate::session::warm_standby_verdict_with_peers(&facts);
+    if verdict != crate::session::WarmStandbyVerdict::NamespaceEmpty {
+        // A server of the namespace is running again: a new grace for the
+        // next time it empties.
+        *since = Some(now);
+        return crate::session::WarmStandbyVerdict::Keep;
+    }
+    verdict
 }
 
 /// Spawn a standby "warm server" process that pre-loads config + shell.
@@ -3269,7 +3345,21 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
         // handled here too, can never be undone halfway by the watchdog.
         if app.is_warm_server() && last_warm_orphan_check.elapsed() >= WARM_ORPHAN_CHECK_INTERVAL {
             last_warm_orphan_check = Instant::now();
-            let verdict = check_warm_standby_orphaned(&app);
+            let mut verdict = check_warm_standby_orphaned(&app);
+            // An empty namespace is not a kill: a `new-session` may be
+            // claiming this standby right now (it renames our .port first,
+            // then sends claim-session). Take the .port by the same rename;
+            // whoever renames it first wins, so a claim in flight keeps the
+            // standby and a standby that is leaving can never be claimed.
+            if verdict == crate::session::WarmStandbyVerdict::NamespaceEmpty {
+                let port_path = crate::paths::port_file(&app.port_file_base());
+                let retiring = format!("{}.retiring.{}", port_path, std::process::id());
+                if std::fs::rename(&port_path, &retiring).is_ok() {
+                    let _ = std::fs::remove_file(&retiring);
+                } else {
+                    verdict = crate::session::WarmStandbyVerdict::Keep;
+                }
+            }
             if verdict != crate::session::WarmStandbyVerdict::Keep {
                 warm_debug(&format!("standby orphaned ({:?}) -- exiting", verdict));
                 crate::session::remove_session_registry_files(std::path::Path::new(

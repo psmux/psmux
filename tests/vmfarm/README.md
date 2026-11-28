@@ -129,3 +129,5 @@ JSON map or any run's `results.jsonl`). Unknown suites cost the median. The plan
 depends only on the suite list and the timings, so each VM computes its own
 slice and the slices partition the list exactly. Without the shard switches the
 runner behaves as before.
+
+After a sweep the shard VMs are saved (Save-VM), so they give their memory and CPU back to the host; pass -KeepRunning to leave them up. Invoke-InVM.ps1 starts a saved VM again when it needs it.

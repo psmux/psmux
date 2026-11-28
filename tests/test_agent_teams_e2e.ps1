@@ -50,7 +50,13 @@ if (-not (Test-Path $PSMUX)) { $PSMUX = (Get-Command psmux -EA 0).Source }
 if (-not $PSMUX) { Write-Error "psmux not found. Build first."; exit 1 }
 
 $CLAUDE = (Get-Command claude -EA 0).Source
-if (-not $CLAUDE) { Write-Error "claude not found on PATH"; exit 1 }
+if (-not $CLAUDE) {
+    # This suite drives a real, signed in Claude Code. A machine without it
+    # (a test VM, CI) cannot run any check here, so report that as a skip.
+    Write-Host "  SKIP: claude (Claude Code) is not on PATH, so the agent teams flow cannot run here" -ForegroundColor Yellow
+    Write-Host "`nResults: 0 passed, 0 failed, 1 skipped"
+    exit 0
+}
 
 Info "psmux: $PSMUX"
 Info "claude: $CLAUDE"
