@@ -10,7 +10,15 @@ $PSMUX = (Get-Command psmux -EA Stop).Source
 $SESSION = "test402bind"
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $DIR = "$env:USERPROFILE\psmux_test402\project"
+# The -c target must exist: a missing one sends the pane to another directory
+# and every -c check fails (seen on fresh VMs). Nothing else creates it.
+New-Item -ItemType Directory -Force -Path $DIR | Out-Null
 $injector = "$env:TEMP\psmux_injector.exe"
+# Build the key injector when no earlier suite has (it lives in %TEMP%).
+if (-not (Test-Path $injector)) {
+    $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (Test-Path $csc) { & $csc /nologo /optimize /out:$injector "$PSScriptRoot\injector.cs" 2>&1 | Out-Null }
+}
 $injLog = "$env:TEMP\psmux_inject.log"
 $script:TestsPassed = 0
 $script:TestsFailed = 0
