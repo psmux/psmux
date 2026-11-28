@@ -118,7 +118,7 @@ else { Write-Fail "Pane count $before -> $after (split died?)" }
 & $PSMUX send-keys -t $SESSION 'echo PR511_ALIVE_A' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match 'PR511_ALIVE_A') { Write-Pass "New pane is alive" } else { Write-Fail "New pane dead" }
+if ($cap -match '(?m)^PR511_ALIVE_A') { Write-Pass "New pane is alive" } else { Write-Fail "New pane dead" }
 $p7 = (& $PSMUX display-message -t $SESSION -p '#{pane_current_path}' 2>&1 | Out-String).Trim()
 if ($p7 -eq $env:USERPROFILE) { Write-Pass "Fell back to home: $p7" }
 else { Write-Fail "Landed in [$p7], expected $env:USERPROFILE" }
@@ -134,7 +134,7 @@ else { Write-Fail "Pane count $b8 -> $a8 (UNC split died?)" }
 & $PSMUX send-keys -t $SESSION 'echo PR511_ALIVE_B' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $cap8 = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap8 -match 'PR511_ALIVE_B') { Write-Pass "UNC-split pane is alive" } else { Write-Fail "UNC-split pane dead" }
+if ($cap8 -match '(?m)^PR511_ALIVE_B') { Write-Pass "UNC-split pane is alive" } else { Write-Fail "UNC-split pane dead" }
 
 # === TEST 9: valid -c still honored (control) ===
 Write-Host "`n[Test 9] split-window -c valid dir still honored" -ForegroundColor Yellow

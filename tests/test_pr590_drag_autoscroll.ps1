@@ -401,7 +401,7 @@ Start-Sleep -Milliseconds 800
 $panes = Fmt $SESS '#{window_panes}'
 if ($panes -eq "2") { Write-Pass "F1 split-window created 2 panes on the attached client" } else { Write-Fail "F1 window_panes=$panes" }
 & $PSMUX send-keys -t $SESS "echo TUI_ALIVE_590" Enter 2>&1 | Out-Null
-if (Wait-Cond { (Cap $SESS) -match 'TUI_ALIVE_590' } 8) { Write-Pass "F1 new pane echoes" } else { Write-Fail "F1 new pane did not echo" }
+if (Wait-Cond { (Cap $SESS) -match '(?m)^TUI_ALIVE_590' } 8) { Write-Pass "F1 new pane echoes" } else { Write-Fail "F1 new pane did not echo" }
 $cliAlive = Get-Process -Id $cliPid -EA SilentlyContinue
 if ($cliAlive) { Write-Pass "F1 attached client process still alive" } else { Write-Fail "F1 attached client died" }
 

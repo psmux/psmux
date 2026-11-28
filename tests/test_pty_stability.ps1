@@ -184,10 +184,10 @@ if ($panes2 -ge $panes) {
 
 # ─── Test 10: Send a command to active pane ───────────────────
 Write-Test "Send command to pane (send-keys echo hello)"
-& $PSMUX send-keys -t $SESSION "echo psmux-pty-ok" Enter 2>&1
+& $PSMUX send-keys -t $SESSION "echo ('psmux-pty'+'-ok')" Enter 2>&1
 Start-Sleep -Seconds 2
 $capture = (& $PSMUX capture-pane -p -t $SESSION 2>&1) | Out-String
-if ($capture -match "psmux-pty-ok") {
+if ($capture -match "(?m)^psmux-pty-ok") {
     Write-Pass "Command executed successfully in pane"
 } else {
     Write-Fail "Command output not found in capture. Output: $($capture.Substring(0, [Math]::Min(200, $capture.Length)))"
