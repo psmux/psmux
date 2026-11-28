@@ -113,7 +113,7 @@ $echoed = $false
 & $PSMUX send-keys -t taxmeas "echo TAX_ALIVE_MARKER" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $cap = & $PSMUX capture-pane -t taxmeas -p 2>&1 | Out-String
-if ($cap -match "TAX_ALIVE_MARKER") { Write-Pass "live session pane still functional" }
+if ($cap -match "(?m)^TAX_ALIVE_MARKER") { Write-Pass "live session pane still functional" }
 else { Write-Fail "live session pane not responding after cleanups" }
 & $PSMUX kill-session -t taxmeas 2>&1 | Out-Null
 

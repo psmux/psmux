@@ -76,7 +76,7 @@ Write-Host "`n=== Ctrl+C interrupt via singular send-key ===" -ForegroundColor C
 Start-Sleep -Seconds 2
 & $PSMUX send-key C-c -t $s 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1200
-& $PSMUX send-keys -t $s -l "echo BACKALIVE" 2>&1 | Out-Null
+& $PSMUX send-keys -t $s -l "echo ('BACK'+'ALIVE')" 2>&1 | Out-Null
 & $PSMUX send-keys -t $s Enter 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1500
 $cc = Cap $s
