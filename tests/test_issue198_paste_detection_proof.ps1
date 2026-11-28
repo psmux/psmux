@@ -164,7 +164,7 @@ if ($LASTEXITCODE -eq 0) {
     & $PSMUX send-keys -t $sessC "echo CTRL_V_TEST" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 1
     $capC = & $PSMUX capture-pane -t $sessC -p 2>&1 | Out-String
-    if ($capC -match "CTRL_V_TEST") {
+    if ($capC -match "(?m)^CTRL_V_TEST") {
         Write-Pass "TUI functional with paste-detection off + send-keys works"
     } else {
         Write-Fail "TUI send-keys broken with paste-detection off"

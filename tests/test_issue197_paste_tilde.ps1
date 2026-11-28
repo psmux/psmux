@@ -299,7 +299,7 @@ if ($sshd -and $sshd.Status -eq 'Running') {
 
     $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
 
-    if ($output -match "SSH_PASTE_TEST") {
+    if ($output -match "(?m)^SSH_PASTE_TEST") {
         Write-Pass "SSH command executed successfully through psmux"
     } else {
         # SSH might need auth, check for password prompt or other issue

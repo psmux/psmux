@@ -148,7 +148,7 @@ if ($LASTEXITCODE -eq 0) {
     & $PSMUX send-keys -t $tuiSession "echo TUI_WORKS_198" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $cap = & $PSMUX capture-pane -t $tuiSession -p 2>&1 | Out-String
-    if ($cap -match "TUI_WORKS_198") { Write-Pass "TUI session functional with paste-detection off" }
+    if ($cap -match "(?m)^TUI_WORKS_198") { Write-Pass "TUI session functional with paste-detection off" }
     else { Write-Fail "TUI send-keys/capture-pane failed" }
 
     # Cleanup TUI
