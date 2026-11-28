@@ -2517,6 +2517,31 @@ pub(crate) fn windows10_inbox_host(build: Option<u32>, supplied_host: bool) -> b
 /// `LEFT_CTRL_PRESSED` in a console `KEY_EVENT_RECORD`'s control key state.
 #[cfg(windows)]
 pub(crate) const LEFT_CTRL_PRESSED: u32 = 0x0008;
+
+/// The win32 input mode record for Ctrl+<letter>, the form `send-keys
+/// C-<letter>` has written since issue #305: the letter's virtual key, its
+/// control character and `LEFT_CTRL_PRESSED`.  `None` for anything but an
+/// ASCII letter, and for C-c, which keeps the interrupt path (raw 0x03 plus
+/// the interrupt router, #338 and #579).
+///
+/// A typed Ctrl+<letter> takes the same record (see the C- arm of
+/// `send_key_to_active`): the control byte alone is ambiguous to conhost's VT
+/// input parser.  Measured on Windows 11 26200 (conhost 10.0.26100.5074) with a
+/// record reader in the pane, the bytes of C-h, C-i, C-j and C-m arrived as
+/// Ctrl+Backspace, Tab, Ctrl+Enter and Enter (so PSReadLine ran Ctrl+Enter for
+/// a Ctrl+J it had a handler for), while this record arrived as the Ctrl+letter
+/// for all 24 letters.  A VT input reader gets the very same control byte from
+/// the record as from the byte (24 of 24 measured), so it is unaffected.
+#[cfg(windows)]
+pub(crate) fn ctrl_letter_win32_seq(c: char) -> Option<String> {
+    if !c.is_ascii_alphabetic() || c.eq_ignore_ascii_case(&'c') {
+        return None;
+    }
+    let vk = crate::platform::mouse_inject::char_to_vk(c);
+    let scan = crate::platform::mouse_inject::vk_to_scan(vk);
+    let u_char = (c.to_ascii_lowercase() as u16) & 0x1F;
+    Some(win32_input_key_seq(vk, scan, u_char, LEFT_CTRL_PRESSED))
+}
 /// `SHIFT_PRESSED` in a console `KEY_EVENT_RECORD`'s control key state.
 #[cfg(windows)]
 pub(crate) const SHIFT_PRESSED: u32 = 0x0010;
@@ -4979,6 +5004,25 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                 if write_ctrl_key_as_record(p, c, false) {
                     return;
                 }
+                // A typed Ctrl+<letter> takes the record `send-keys C-<letter>`
+                // writes (#305), on a host that parses win32 input mode: its
+                // control byte alone reached a record reader as another key for
+                // C-h, C-i, C-j and C-m (see ctrl_letter_win32_seq).  C-c keeps
+                // the byte and the interrupt router below.
+                #[cfg(windows)]
+                if pane_host_parses_win32_input(p) {
+                    if let Some(seq) = ctrl_letter_win32_seq(c) {
+                        let _ = p.writer.write_all(seq.as_bytes());
+                        let _ = p.writer.flush();
+                        // The record latches this ConPTY (#588).
+                        p.win32_input_latched = true;
+                        crate::debug_log::input_log(
+                            "ctrl-record",
+                            &format!("Ctrl+{} as win32 record, pid={:?}", c, p.child_pid),
+                        );
+                        return;
+                    }
+                }
                 // tmux-parity mapping so C-/ -> 0x1f (^_), not the naive '/' & 0x1f
                 // == 0x0f (^O) collision with C-o (issue #226/#394).  Letters keep
                 // their usual byte (a->0x01 …), so Ctrl+<letter> is unaffected.
@@ -5130,6 +5174,10 @@ mod tests_win10_child_win32_input;
 #[cfg(all(test, windows))]
 #[path = "../tests-rs/test_win10_extended_keys.rs"]
 mod tests_win10_extended_keys;
+
+#[cfg(all(test, windows))]
+#[path = "../tests-rs/test_typed_ctrl_letter_record.rs"]
+mod tests_typed_ctrl_letter_record;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_input.rs"]
