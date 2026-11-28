@@ -74,9 +74,9 @@ if (Test-Path $msysBash) {
         & $PSMUX -L $NS send-keys -t $S 'pwd' Enter
         Start-Sleep -Seconds 2
         $cap = (& $PSMUX -L $NS capture-pane -t $S -p 2>&1 | Out-String)
-        if ($cap -match "ISLOGIN=yes") { Write-Pass "MSYS2 bash runs as login shell" }
+        if ($cap -match "(?m)^ISLOGIN=yes") { Write-Pass "MSYS2 bash runs as login shell" }
         else { Write-Fail "MSYS2 bash not a login shell. capture: $($cap -split "`n" | Select-Object -Last 6)" }
-        if ($cap -match "UNAME=found") { Write-Pass "/usr/bin in PATH (uname found)" }
+        if ($cap -match "(?m)^UNAME=found") { Write-Pass "/usr/bin in PATH (uname found)" }
         else { Write-Fail "uname not found in login shell PATH" }
         # CHERE_INVOKING: login shell must NOT cd to home; server cwd is not home
         if ($cap -notmatch "\`$ pwd\s*`n\s*/home/") { Write-Pass "cwd not hijacked to MSYS home" }
