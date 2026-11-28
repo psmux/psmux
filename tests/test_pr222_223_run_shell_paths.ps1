@@ -309,7 +309,7 @@ if ($LASTEXITCODE -ne 0) {
     & $PSMUX send-keys -t $SESSION_TUI "echo TUI_ALIVE_PR222" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $captured = & $PSMUX capture-pane -t $SESSION_TUI -p 2>&1 | Out-String
-    if ($captured -match "TUI_ALIVE_PR222") { Write-Pass "TUI: pane captures output" }
+    if ($captured -match "(?m)^TUI_ALIVE_PR222") { Write-Pass "TUI: pane captures output" }
     else { Write-Fail "TUI: output not in capture" }
 
     # TUI Check 4: set-hook on live TUI triggers correctly (no spaces in path)

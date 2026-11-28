@@ -127,7 +127,7 @@ Start-Sleep -Seconds 1
 
 # Now capture to see if pane is in a reasonable state
 $output = (& $PSMUX capture-pane -t pr118_t1 -p 2>&1) | Out-String
-if ($output -match "START_CRLF") {
+if ($output -match "(?m)^START_CRLF") {
     Write-Info "  Pane is responsive"
 } else {
     Write-Info "  Pane output check: $($output.Substring(0, [Math]::Min(100, $output.Length)))"

@@ -50,7 +50,7 @@ try {
     else { Write-Fail "TUI session: bad target changed windows to $c" }
 
     # A2: session still healthy and interactive
-    & $PSMUX -L $NS send-keys -t $SESSION "echo TUIPROOF_ALIVE" Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $SESSION "echo ('TUIPROOF_'+'ALIVE')" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $cap = (& $PSMUX -L $NS capture-pane -t $SESSION -p 2>&1 | Out-String)
     if ($cap -match "TUIPROOF_ALIVE") { Write-Pass "TUI session still interactive after failed kill" }
