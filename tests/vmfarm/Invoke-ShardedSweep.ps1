@@ -92,6 +92,17 @@ Say "binaries from $BinDir ($binVer)"
 $zip = Join-Path $out 'tests.zip'
 Compress-Archive -Path (Join-Path $TestsDir '*') -DestinationPath $zip -CompressionLevel Fastest -Force
 Say ("tests tree zipped: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
+# Some suites also read the repo next to tests (..\src, ..\docs, ..\crates,
+# ..\Cargo.toml) to check code or docs, so the guest gets those too, laid out
+# as in the repo under C:\psmux. Never target, .git or agent worktrees.
+$repoRoot = Split-Path (Resolve-Path $TestsDir).Path -Parent
+$ctxItems = @('src', 'docs', 'crates', 'tests-rs', 'Cargo.toml', 'Cargo.lock', 'README.md', 'build.rs') |
+    ForEach-Object { Join-Path $repoRoot $_ } | Where-Object { Test-Path $_ }
+$ctxZip = Join-Path $out 'repo.zip'
+if ($ctxItems) {
+    Compress-Archive -Path $ctxItems -DestinationPath $ctxZip -CompressionLevel Fastest -Force
+    Say ("repo context zipped: {0:N1} MB" -f ((Get-Item $ctxZip).Length / 1MB))
+}
 
 # ---- reset and start every shard VM in parallel ----
 foreach ($vm in $VMNames) {
@@ -114,6 +125,10 @@ for ($i = 1; $i -le $ShardCount; $i++) {
     $s = New-FarmSession $vm
     Invoke-Command -Session $s { Remove-Item C:\psmux -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\psmux\tests, C:\psmux\target\release | Out-Null }
     Copy-Item $zip -Destination 'C:\psmux\tests.zip' -ToSession $s
+    if (Test-Path $ctxZip) {
+        Copy-Item $ctxZip -Destination 'C:\psmux\repo.zip' -ToSession $s
+        Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }
+    }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
     Invoke-Command -Session $s { Expand-Archive C:\psmux\tests.zip -DestinationPath C:\psmux\tests -Force; Remove-Item C:\psmux\tests.zip
         Remove-Item (Join-Path $env:TEMP 'psmux-test-logs') -Recurse -Force -ErrorAction SilentlyContinue }
