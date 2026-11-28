@@ -258,14 +258,28 @@ if (-not ($innerSrv -match '^\d+$')) { Write-Fail "the nested server never came 
 else {
     $innerRec = Rec ((Snap)[[int]$innerSrv])
     $detRec = if ($detached) { Rec ((Snap)[$detached]) } else { $null }
+    $panePid = (& $PSMUX -L $ns display-message -p -t s '#{pane_pid}' 2>$null)
+    $script:PaneShellImage = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$panePid" -EA SilentlyContinue).ExecutablePath
     Stop-Process -Id $spid -Force -EA SilentlyContinue
     & $PSMUX -L $ns kill-server 2>$null
     Start-Sleep -Seconds 3
     if (Test-Alive $innerRec) { Write-Pass "a psmux server started inside the pane (pid $($innerRec.Pid)) survives the outer server's death" }
     else { Write-Fail "the nested detached psmux server died with the outer server" }
+    # Start-Process leaves the pane's job only when the pane shell is a Store
+    # (MSIX) pwsh: measured 2026-11-29, a Store pwsh pane's Start-Process child
+    # survived a TerminateProcess of the server, while from Windows PowerShell
+    # (on the same host) and from an MSI pwsh (clean VM) the child stays in the
+    # pane's armed job and ends with it, as a background job gets SIGHUP when
+    # tmux goes away.  Each case is pinned to what its shell does.
+    $storeShell = $script:PaneShellImage -match '\\WindowsApps\\'
     if (-not $detRec) { Write-Fail "the pane's Start-Process child was not recorded" }
-    elseif (Test-Alive $detRec) { Write-Pass "a program the pane started with Start-Process (pid $($detRec.Pid)) survives the server's death"; $script:AllRecorded.Add($detRec) }
-    else { Write-Fail "the pane's Start-Process child died with the server" }
+    elseif ($storeShell) {
+        if (Test-Alive $detRec) { Write-Pass "a program a Store pwsh pane started with Start-Process (pid $($detRec.Pid)) survives the server's death"; $script:AllRecorded.Add($detRec) }
+        else { Write-Fail "the Store pwsh pane's Start-Process child died with the server" }
+    } else {
+        if (-not (Test-Alive $detRec)) { Write-Pass "a program an unpackaged shell ($($script:PaneShellImage)) started with Start-Process stayed in the pane's job and ended with the server" }
+        else { Write-Fail "the Start-Process child of an unpackaged shell ($($script:PaneShellImage)) outlived the server: it left the pane's job"; $script:AllRecorded.Add($detRec) }
+    }
 }
 & $PSMUX -L $inner kill-server 2>$null
 
