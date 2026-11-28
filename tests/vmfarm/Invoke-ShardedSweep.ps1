@@ -42,6 +42,7 @@ param(
     [int]$PollSeconds = 30,
     [string]$RunId = (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'),
     [switch]$KeepNetwork,              # leave the guests' NIC connected (default: unplugged for the run)
+    [switch]$KeepRunning,              # leave the shard VMs running afterwards (default: saved, to free host RAM and CPU)
     [switch]$ListHostOnly,
     [switch]$PlanOnly
 )
@@ -323,4 +324,17 @@ $lines.Add('')
 $lines.Add("Results: $out")
 $lines | Set-Content (Join-Path $out 'merged_summary.txt') -Encoding UTF8
 $lines | ForEach-Object { Write-Host $_ }
+
+# The shards are idle now: save them so they give their RAM and CPU back to
+# the host (a later sweep restores their 'clean' checkpoint anyway). Their
+# network adapters are reconnected first so a saved shard resumes normally.
+if (-not $KeepRunning) {
+    foreach ($vm in $VMNames) {
+        try {
+            if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $vm | Where-Object { -not $_.SwitchName } | Connect-VMNetworkAdapter -SwitchName 'Default Switch' -ErrorAction SilentlyContinue }
+            if ((Get-VM -Name $vm).State -eq 'Running') { Save-VM -Name $vm }
+            Say "$vm saved (idle after the sweep)"
+        } catch { Say "$vm could not be saved: $($_.Exception.Message)" }
+    }
+}
 if ($failed.Count -or $missing.Count) { exit 1 } else { exit 0 }
