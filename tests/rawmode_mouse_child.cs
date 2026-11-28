@@ -21,6 +21,12 @@
 //        is still exercised on a machine with no node on PATH
 //   'M'  log the current console input mode
 //   Ctrl+Z (0x1A) quit
+//
+// Input is read with ReadConsoleA, not ReadFile: ReadFile on a console
+// handle returns 0 bytes for a read that begins with Ctrl+Z (the end of file
+// convention), even in raw VT input mode, so a lone Ctrl+Z never arrived and
+// the app never quit. Measured on Windows 11 26200 with no psmux involved:
+// ReadFile gives read=0 for ^Z, ReadConsoleA gives 1A.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -36,6 +42,8 @@ class RawModeMouseChild {
     static extern bool SetConsoleMode(IntPtr h, uint mode);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool ReadFile(IntPtr h, byte[] buf, uint n, out uint read, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool ReadConsoleA(IntPtr h, byte[] buf, uint n, out uint read, IntPtr control);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool WriteFile(IntPtr h, byte[] buf, uint n, out uint written, IntPtr ov);
 
@@ -173,7 +181,9 @@ class RawModeMouseChild {
         byte[] buf = new byte[512];
         while (true) {
             uint read;
-            if (!ReadFile(hIn, buf, (uint)buf.Length, out read, IntPtr.Zero)) {
+            // A stdin that is not a console (redirected) falls back to ReadFile.
+            if (!ReadConsoleA(hIn, buf, (uint)buf.Length, out read, IntPtr.Zero)
+                && !ReadFile(hIn, buf, (uint)buf.Length, out read, IntPtr.Zero)) {
                 System.Threading.Thread.Sleep(20);
                 continue;
             }

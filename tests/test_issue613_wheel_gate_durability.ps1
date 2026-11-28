@@ -265,12 +265,16 @@ if (-not $p) {
         & $PSMUX send-keys -t $c.Target C-z 2>&1 | Out-Null   # the model app quits on Ctrl+Z
         Start-Sleep -Seconds 5
         $fg = (& $PSMUX display-message -t $c.Target -p '#{pane_current_command}' 2>&1).Trim()
+        # The model app used to read with ReadFile, which returns 0 bytes for a
+        # read that begins with Ctrl+Z even in raw VT mode, so it never saw the
+        # key and never quit: the wheel then still went to it and read as a
+        # latch that outlived its owner. It reads with ReadConsoleA now. A model
+        # app that is still running proves nothing about the latch, so say so.
         if ($Win10 -and $fg -like '*rawmode*') {
-            # Measured on this host: psmux's send-keys C-z reaches a raw VT
-            # reader as nothing, while C-c, Escape and Enter arrive. So the
-            # model app has not quit, and the end of the latch cannot be
-            # watched here.
-            Write-Host "  [SKIP] the model app did not quit: Ctrl+Z does not reach a raw VT reader on this host, as measured" -ForegroundColor DarkYellow
+            # Not yet measured with the ReadConsoleA model app on this host.
+            Write-Host "  [SKIP] the model app did not quit after C-z on this host (foreground '$fg')" -ForegroundColor DarkYellow
+        } elseif ($fg -like '*rawmode*') {
+            Write-Fail "the model app did not quit after C-z (foreground still '$fg'); the end of the latch was not watched"
         } else {
             $post = Invoke-Wheel $c $childLog "up" 2
             if ($post.Count -eq 0) { Write-Pass "no reports forwarded after the app exited (foreground is now '$fg')" }
