@@ -244,14 +244,26 @@ if (-not $weztermGui -or -not (Test-Path $weztermCli)) {
 "$PSMUX" -L $NS_WZ -f "$confCj" new-session -s $S_WZ
 "@ | Set-Content $lch -Encoding ASCII
 
-    # -n skips the user's wezterm.lua so stock defaults apply.
-    $wp = Start-Process -FilePath $weztermGui -ArgumentList @("-n","start","--","cmd.exe","/c",$lch) -PassThru
+    # -n skips the user's wezterm.lua so stock defaults apply. As in
+    # test_issue508 Part E, that also drops its front_end, and where OpenGL is
+    # too old for the default one (a Hyper-V guest: "The OpenGL implementation
+    # is too old to work with glium") wezterm-gui exits without a window.
+    # PSMUX_TEST_WEZTERM_FRONT_END (WebGpu there) picks one.
+    $wezArgs = @("-n")
+    if ($env:PSMUX_TEST_WEZTERM_FRONT_END) { $wezArgs += @("--config", "front_end='$($env:PSMUX_TEST_WEZTERM_FRONT_END)'") }
+    $wezArgs += @("start", "--", "cmd.exe", "/c", $lch)
+    $wp = Start-Process -FilePath $weztermGui -ArgumentList $wezArgs -PassThru
     $script:OpenedPids += $wp.Id
     Start-Sleep -Seconds 10
 
     & $PSMUX -L $NS_WZ has-session -t $S_WZ 2>$null
     if ($LASTEXITCODE -ne 0) {
         Write-Skip "psmux did not start inside WezTerm"
+    } elseif ($wp.HasExited) {
+        # The mux started psmux, but the GUI opened no window and left (its log
+        # says why), so nothing would take the keystrokes.
+        Write-Skip "wezterm-gui opened no window, no keystroke was delivered (set PSMUX_TEST_WEZTERM_FRONT_END, e.g. WebGpu)"
+        & $PSMUX -L $NS_WZ kill-session -t $S_WZ 2>&1 | Out-Null
     } else {
         $sock = $null; $paneId = $null
         if (Test-Path $info) {
@@ -263,15 +275,30 @@ if (-not $weztermGui -or -not (Test-Path $weztermCli)) {
             Write-Skip "WezTerm did not expose its mux socket, so no keystroke was delivered"
         } else {
             $env:WEZTERM_UNIX_SOCKET = $sock
-            $lf = [string][char]0x0A
-            & $weztermCli cli send-text --no-paste --pane-id $paneId $lf 2>&1 | Out-Null
-            Start-Sleep -Milliseconds 700
-            & $weztermCli cli send-text --no-paste --pane-id $paneId "c" 2>&1 | Out-Null
+            # `wezterm cli` can wait on the GUI's mux for good: on the Windows
+            # 10 guest it never returned and the suite ran into the runner's
+            # limit. So each call gets 15 s, and a call that does not come
+            # back is ended and the part skipped.
+            $sent = $true
+            foreach ($text in @([string][char]0x0A, "c")) {
+                $psi = [System.Diagnostics.ProcessStartInfo]::new($weztermCli)
+                foreach ($a in @("cli", "send-text", "--no-paste", "--pane-id", $paneId, $text)) { $psi.ArgumentList.Add($a) }
+                $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $cli = [System.Diagnostics.Process]::Start($psi)
+                if (-not $cli.WaitForExit(15000)) {
+                    try { $cli.Kill($true) } catch {}
+                    $sent = $false
+                    break
+                }
+                Start-Sleep -Milliseconds 700
+            }
             Remove-Item Env:WEZTERM_UNIX_SOCKET -EA SilentlyContinue
             Start-Sleep -Seconds 3
             $after = [int]((& $PSMUX -L $NS_WZ display-message -t $S_WZ -p '#{window_panes}' 2>&1 | Out-String).Trim())
             Write-Info "panes in the WezTerm session: $before -> $after"
-            if ($after -gt $before) {
+            if (-not $sent) {
+                Write-Skip "wezterm cli send-text did not return within 15 s, so no keystroke was delivered"
+            } elseif ($after -gt $before) {
                 Write-Pass "REAL Ctrl+J in a REAL WezTerm window armed the prefix and split the window"
             } else {
                 Write-Fail "Ctrl+J in WezTerm did not arm the prefix (panes $before -> $after)"
