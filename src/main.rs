@@ -47,6 +47,8 @@ mod client;
 mod sixel;
 mod ssh_input;
 mod console_tap;
+#[cfg(windows)]
+mod console_reader;
 mod confirm;
 mod debug_log;
 mod control;

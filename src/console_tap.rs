@@ -41,20 +41,20 @@
 //!    modifiers. This is a policy on the console route: such a record is
 //!    treated as text, and any other Ctrl+Alt shape stays a chord.
 //!
-//! The seam: every read on the console route goes through
-//! `crossterm::event::poll(Duration::ZERO)`, and with a zero timeout crossterm
-//! reads at most ONE record per call. So before each such poll, psmux peeks at
-//! the head of the console input buffer. When the head is one of the records
-//! above, psmux consumes it itself and decodes it the way its own VT route
-//! reader does (`ssh_input.rs`: key up records are skipped before pairing, and
-//! control bytes map to the same keys; the AltGr letter of item 4 becomes the
-//! plain letter). Every other record (ordinary keys, modifiers, mouse, resize,
+//! The seam: the client reads every queued console record in one batch and
+//! decodes it itself (`console_reader.rs`, issue #766). Each record goes
+//! through [`ConsoleTap::classify`] first, in order. When it is one of the
+//! records above, the tap decodes it the way psmux's own VT route reader does
+//! (`ssh_input.rs`: key up records are skipped before pairing, and control
+//! bytes map to the same keys; the AltGr letter of item 4 becomes the plain
+//! letter). Every other record (ordinary keys, modifiers, mouse, resize,
 //! focus, the win32 input mode keys, Ctrl+Alt records without the AltGr
-//! signature or without a lowercase ASCII letter in `uChar`) stays in the
-//! buffer for crossterm to read as before.
+//! signature or without a lowercase ASCII letter in `uChar`) goes to
+//! `console_reader`'s port of crossterm's own parser, as it went to crossterm
+//! before. (Before #766 the tap peeked the head record before each one record
+//! crossterm read; the verdicts are the same.)
 //!
-//! The decision logic is [`ConsoleTap::classify`], pure and unit tested; the
-//! Win32 peek and read live in [`take_head`].
+//! The decision logic is [`ConsoleTap::classify`], pure and unit tested.
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
@@ -253,103 +253,6 @@ impl ConsoleTap {
         }
         Verdict::NotOurs
     }
-}
-
-#[cfg(windows)]
-mod win {
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    #[derive(Copy, Clone)]
-    pub struct KEY_EVENT_RECORD {
-        pub key_down: i32,
-        pub repeat_count: u16,
-        pub virtual_key_code: u16,
-        pub virtual_scan_code: u16,
-        pub u_char: u16,
-        pub control_key_state: u32,
-    }
-
-    #[repr(C)]
-    pub struct INPUT_RECORD {
-        pub event_type: u16,
-        pub _pad: u16,
-        pub data: [u8; 16],
-    }
-
-    pub const KEY_EVENT: u16 = 0x0001;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        pub fn PeekConsoleInputW(h: *mut c_void, buf: *mut c_void, len: u32, read: *mut u32) -> i32;
-        // Same signature as the declarations in platform.rs and ssh_input.rs.
-        pub fn ReadConsoleInputW(h: *mut c_void, buf: *mut c_void, len: u32, read: *mut u32) -> i32;
-    }
-}
-
-#[cfg(windows)]
-thread_local! {
-    static TAP: std::cell::RefCell<ConsoleTap> = std::cell::RefCell::new(ConsoleTap::new());
-}
-
-/// Consume the records at the head of the console input buffer that crossterm
-/// would lose or misread (the four kinds in the module notes), and return the
-/// first event they complete. Returns `None` as soon as the head is a record
-/// crossterm should read, or the buffer is empty.
-///
-/// Costs one `PeekConsoleInputW` when the head is not ours, which is every
-/// ordinary keystroke.
-#[cfg(windows)]
-pub(crate) fn take_head() -> Option<Event> {
-    use win::*;
-    let h = crate::ssh_input::frame_wake::conin()?;
-    TAP.with(|tap| {
-        let mut tap = tap.borrow_mut();
-        loop {
-            let mut rec: INPUT_RECORD = unsafe { std::mem::zeroed() };
-            let mut n: u32 = 0;
-            let ok = unsafe { PeekConsoleInputW(h, &mut rec as *mut _ as *mut _, 1, &mut n) };
-            if ok == 0 || n == 0 {
-                return None;
-            }
-            let key = if rec.event_type == KEY_EVENT {
-                let k = unsafe { &*(rec.data.as_ptr() as *const KEY_EVENT_RECORD) };
-                Some(KeyRec {
-                    key_down: k.key_down != 0,
-                    vk: k.virtual_key_code,
-                    u_char: k.u_char,
-                    ctrl_state: k.control_key_state,
-                })
-            } else {
-                None
-            };
-            match tap.classify(key) {
-                Verdict::NotOurs => return None,
-                Verdict::Consumed(ev) => {
-                    // Remove exactly the record just peeked. This thread is the
-                    // only reader of the buffer, so the head is unchanged.
-                    let mut gone: INPUT_RECORD = unsafe { std::mem::zeroed() };
-                    let mut m: u32 = 0;
-                    let ok = unsafe { ReadConsoleInputW(h, &mut gone as *mut _ as *mut _, 1, &mut m) };
-                    if let Some(k) = key {
-                        crate::debug_log::input_log(
-                            "tap",
-                            &format!(
-                                "{} vk=0x{:02X} uChar=0x{:04X} -> {:?}",
-                                if k.key_down { "down" } else { "up" }, k.vk, k.u_char, ev
-                            ),
-                        );
-                    }
-                    if ok == 0 || m == 0 {
-                        return None;
-                    }
-                    if ev.is_some() {
-                        return ev;
-                    }
-                }
-            }
-        }
-    })
 }
 
 #[cfg(test)]
