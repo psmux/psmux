@@ -23,6 +23,24 @@ param(
 
 $ErrorActionPreference = "Continue"
 
+# A long Windows user name gives an 8.3 %TEMP% (C:\Users\PSMUXT~1\...), while
+# psmux reports a directory in its long form, as the OS does for a process
+# cwd. Use the long form of %TEMP% (and %TMP%, which GetTempPath reads) so the
+# paths this suite builds and the paths psmux reports are spelled the same.
+if (-not ('LongPathT' -as [type])) {
+    Add-Type -Namespace '' -Name LongPathT -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetLongPathName(string s, System.Text.StringBuilder l, uint n);
+'@
+}
+foreach ($tv in 'TEMP', 'TMP') {
+    $tp = [Environment]::GetEnvironmentVariable($tv, 'Process')
+    if ($tp) {
+        $sb = New-Object System.Text.StringBuilder 1024
+        if ([LongPathT]::GetLongPathName($tp, $sb, 1024) -gt 0) { [Environment]::SetEnvironmentVariable($tv, $sb.ToString(), 'Process') }
+    }
+}
+
 $PSMUX = Join-Path $PSScriptRoot "..\target\release\psmux.exe"
 if (-not (Test-Path $PSMUX)) {
     $PSMUX = Join-Path $PSScriptRoot "..\target\release\tmux.exe"
