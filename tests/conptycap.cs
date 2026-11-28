@@ -40,6 +40,21 @@ static class ConPtyCap
     static extern bool CreateProcess(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFOEX si, out PROCESS_INFORMATION pi);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateProcess(IntPtr h, uint code);
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationProcess(IntPtr h, int cls, out IntPtr value, int len, out int ret);
+
+    // The conhost a process is attached to (ProcessConsoleHostProcess), 0 when
+    // the process has none or cannot be asked yet.
+    static int ConsoleHostOf(IntPtr process)
+    {
+        IntPtr v; int r;
+        if (NtQueryInformationProcess(process, 49, out v, IntPtr.Size, out r) != 0) return 0;
+        return (int)(v.ToInt64() & ~3L);
+    }
 
     [StructLayout(LayoutKind.Sequential)] struct COORD { public short X, Y; }
     [StructLayout(LayoutKind.Sequential)]
@@ -113,6 +128,14 @@ static class ConPtyCap
         PROCESS_INFORMATION pi;
         bool ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, EXTENDED_STARTUPINFO_PRESENT, IntPtr.Zero, null, ref siex, out pi);
         Log("CreateProcess ok=" + ok + " err=" + Marshal.GetLastWin32Error() + " childPid=" + pi.pid);
+        // The pseudo console's own conhost, asked of the child it serves. On
+        // Windows 10 (build 19045) it can outlive this process, see below.
+        int ptyHost = 0;
+        for (int i = 0; ok && i < 20 && ptyHost == 0; i++) { ptyHost = ConsoleHostOf(pi.hProcess); if (ptyHost == 0) Thread.Sleep(50); }
+        // A handle held from now on: it keeps that very process (and its pid)
+        // for the end of this run, so nothing else can be hit by mistake.
+        IntPtr ptyHostHandle = ptyHost != 0 ? OpenProcess(0x00100001, false, ptyHost) : IntPtr.Zero; // SYNCHRONIZE | PROCESS_TERMINATE
+        Log("pseudo console conhost pid=" + ptyHost + " handle=" + (ptyHostHandle != IntPtr.Zero));
         if (!ok) Environment.Exit(4);
 
         long total = 0;
@@ -150,6 +173,15 @@ static class ConPtyCap
         closer.Start();
         bool closed = closer.Join(3000);
         Log("ClosePseudoConsole returned=" + closed);
+        // Even so, on 19045 the pseudo console's conhost was still running a
+        // minute later in 2 of 9 captures of test_issue639 whose client had been
+        // drawing (cmd and psmux attach had both exited, ClosePseudoConsole had
+        // returned), and Start-Process -Wait waited on it for good. End it.
+        if (ptyHostHandle != IntPtr.Zero && WaitForSingleObject(ptyHostHandle, 0) != 0)
+        {
+            bool ended = TerminateProcess(ptyHostHandle, 0);
+            Log("ended the pseudo console conhost, still running: " + ended);
+        }
         Environment.Exit(0);
     }
 }
