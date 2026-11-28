@@ -135,8 +135,8 @@ else { Write-Fail "C1: bad @id target rc=0 ($out)" }
 $rcC2 = $LASTEXITCODE
 Start-Sleep -Seconds 2
 $cap = (& $PSMUX capture-pane -p -t $S 2>&1) -join "`n"
-if ($rcC2 -eq 0 -and $cap -match "SESSION_ONLY_OK") { Write-Pass "C2: session-only -t unaffected" }
-else { Write-Fail "C2: session-only -t rc=$rcC2 executed=$($cap -match 'SESSION_ONLY_OK')" }
+if ($rcC2 -eq 0 -and $cap -match "(?m)^SESSION_ONLY_OK") { Write-Pass "C2: session-only -t unaffected" }
+else { Write-Fail "C2: session-only -t rc=$rcC2 executed=$($cap -match '(?m)^SESSION_ONLY_OK')" }
 
 # C3: numeric window index that exists
 $out = & $PSMUX list-panes -t "${S}:1" -F '#{window_name}' 2>&1

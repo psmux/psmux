@@ -179,12 +179,12 @@ Start-Sleep -Seconds 2
 $capture3 = Capture-Pane
 $captureText3 = $capture3 -join "`n"
 
-Report "Issue test: Blink text renders"   ($captureText3 -match "I am Blink")
-Report "Issue test: Inverse text renders" ($captureText3 -match "I am Inverse")
+Report "Issue test: Blink text renders"   ($captureText3 -match 'Blink Text: I am Blink')
+Report "Issue test: Inverse text renders" ($captureText3 -match 'Inverse Text: I am Inverse')
 # Hidden text should NOT appear in visual capture (it's hidden!)
 # But capture-pane captures the text content, so it may or may not appear
 # The key test is that it doesn't crash and visible text is unaffected
-Report "Issue test: Output intact"        ($captureText3 -match "Blink Text:" -and $captureText3 -match "Inverse Text:" -and $captureText3 -match "Hidden Text:")
+Report "Issue test: Output intact"        ($captureText3 -match 'Blink Text: I am Blink' -and $captureText3 -match 'Inverse Text: I am Inverse' -and $captureText3 -match '(?m)^Hidden Text:(?! `e)')
 
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 psmux kill-session -t $SESSION 2>$null

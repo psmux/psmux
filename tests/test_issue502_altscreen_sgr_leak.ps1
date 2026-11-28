@@ -97,7 +97,7 @@ if ($LASTEXITCODE -ne 0) { Write-Fail "session creation failed"; exit 1 }
 Write-Host "`n[Test 1] alternate-screen app with DECSC leaves no stuck background" -ForegroundColor Yellow
 & $PSMUX send-keys -t $SESSION ".\altapp502.exe" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 5
-& $PSMUX send-keys -t $SESSION "echo AFTER_ALT" Enter 2>&1 | Out-Null
+& $PSMUX send-keys -t $SESSION "echo ('AFTER'+'_ALT')" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 
 $cap = Get-PaneEscaped
