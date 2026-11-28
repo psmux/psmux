@@ -131,6 +131,9 @@ for ($i = 1; $i -le $ShardCount; $i++) {
         Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }
     }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
+    # Some suites look only where cargo install puts psmux, so put it there too.
+    $guestCargoBin = Invoke-Command -Session $s { $d = Join-Path $env:USERPROFILE '.cargo\bin'; New-Item -ItemType Directory -Force $d | Out-Null; $d }
+    foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination (Join-Path $guestCargoBin $b) -ToSession $s }
     Invoke-Command -Session $s { Expand-Archive C:\psmux\tests.zip -DestinationPath C:\psmux\tests -Force; Remove-Item C:\psmux\tests.zip
         Remove-Item (Join-Path $env:TEMP 'psmux-test-logs') -Recurse -Force -ErrorAction SilentlyContinue }
     $argline = "-ShardIndex $i -ShardCount $ShardCount"
