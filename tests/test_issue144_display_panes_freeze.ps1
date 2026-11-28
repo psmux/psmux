@@ -235,7 +235,7 @@ Start-Sleep -Seconds 1
 
 # Capture pane output to verify the echo landed
 $captured = & $PSMUX capture-pane -t "${SESSION}:." -p 2>&1 | Out-String
-if ($captured -match "psmux_144_ok") {
+if ($captured -match "(?m)^psmux_144_ok") {
     Write-Pass "send-keys works after display-panes (no input lock)"
 } else {
     # May fail if capture-pane doesn't return visible output depending on shell
