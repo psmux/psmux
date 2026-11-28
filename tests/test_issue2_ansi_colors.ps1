@@ -40,7 +40,7 @@ Start-Sleep -Milliseconds 800
 
 # Emit red ANSI text via Write-Host -ForegroundColor Red.
 # This causes psmux to render and store ESC[0;91m (bright red) in the pane's cell attributes.
-& $exe send-keys -t $SESSION 'Write-Host "REDTEXTISSUE2" -ForegroundColor Red' Enter
+& $exe send-keys -t $SESSION 'Write-Host ("REDTEXT"+"ISSUE2") -ForegroundColor Red' Enter
 Start-Sleep -Seconds 1
 
 # Collect output as arrays to avoid Out-String stripping ESC bytes
