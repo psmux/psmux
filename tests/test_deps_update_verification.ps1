@@ -168,7 +168,7 @@ if ($LASTEXITCODE -ne 0) {
     if ($zoom -eq "1") { Write-Pass "TUI: resize-pane -Z zoomed" }
     else { Write-Fail "TUI: zoom expected 1, got '$zoom'" }
 
-    & $PSMUX send-keys -t $SESSION_TUI "Write-Host TUI_RENDER_MARKER" Enter 2>&1 | Out-Null
+    & $PSMUX send-keys -t $SESSION_TUI "Write-Host ('TUI_RENDER_'+'MARKER')" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $cap = & $PSMUX capture-pane -t $SESSION_TUI -p 2>&1 | Out-String
     if ($cap -match "TUI_RENDER_MARKER") { Write-Pass "TUI: pane echoes output under ratatui 0.30.2" }
