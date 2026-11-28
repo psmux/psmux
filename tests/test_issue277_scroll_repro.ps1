@@ -11,6 +11,14 @@ $psmuxDir = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPR
 $script:TestsPassed = 0
 $script:TestsFailed = 0
 $mouseInjector = "$env:TEMP\psmux_mouse_injector.exe"
+# Build the injector when no earlier suite has left it in TEMP (a fresh VM or
+# a run with -Only this suite), from tests\mouse_injector.cs as the other
+# wheel suites do.
+if (-not (Test-Path $mouseInjector)) {
+    $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (-not (Test-Path $csc)) { $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) "csc.exe" }
+    & $csc /nologo /optimize "/out:$mouseInjector" (Join-Path $PSScriptRoot "mouse_injector.cs") 2>&1 | Out-Null
+}
 
 function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }

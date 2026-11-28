@@ -97,7 +97,7 @@ Say ("tests tree zipped: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
 # ..\Cargo.toml) to check code or docs, so the guest gets those too, laid out
 # as in the repo under C:\psmux. Never target, .git or agent worktrees.
 $repoRoot = Split-Path (Resolve-Path $TestsDir).Path -Parent
-$ctxItems = @('src', 'docs', 'crates', 'tests-rs', 'Cargo.toml', 'Cargo.lock', 'README.md', 'build.rs') |
+$ctxItems = @('src', 'docs', 'crates', 'tests-rs', 'assets', 'scripts', '.github', 'Cargo.toml', 'Cargo.lock', 'README.md', 'build.rs') |
     ForEach-Object { Join-Path $repoRoot $_ } | Where-Object { Test-Path $_ }
 $ctxZip = Join-Path $out 'repo.zip'
 if ($ctxItems) {

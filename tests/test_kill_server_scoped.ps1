@@ -38,6 +38,9 @@ if ($env:PSMUX_TEST_SANDBOX -ne '1') {
 
 $PSMUX = $env:PSMUX_EXE
 if (-not $PSMUX -or -not (Test-Path $PSMUX)) { $PSMUX = "$PSScriptRoot\..\target\debug\psmux.exe" }
+# No debug build next to the suites (a farm VM, or a release only tree): use
+# the psmux on PATH, as the other suites do.
+if (-not (Test-Path $PSMUX)) { $cmd = Get-Command psmux -EA SilentlyContinue; if ($cmd) { $PSMUX = $cmd.Source } }
 if (-not (Test-Path $PSMUX)) { Write-Host "FATAL: psmux not found ($PSMUX)" -ForegroundColor Red; exit 1 }
 
 $shell = if (Get-Command pwsh -EA SilentlyContinue) { 'pwsh' } else { 'powershell' }
