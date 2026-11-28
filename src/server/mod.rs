@@ -430,12 +430,13 @@ fn spawn_plugin_scripts(app: &mut AppState) -> Vec<std::process::Child> {
 /// What a spare shell in the pool was spawned with, of the options a config
 /// file can change: warm_pane_sync::for_option_change respawns the pool for
 /// each of them.
-fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool) {
+fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool, bool) {
     (
         app.default_shell.clone(),
         app.allow_predictions,
         app.claude_code_fix_tty,
         app.claude_code_force_interactive,
+        app.env_shim,
     )
 }
 
@@ -447,7 +448,7 @@ fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool) {
 fn reconcile_pool_after_source(
     app: &mut AppState,
     pty_system: &dyn portable_pty::PtySystem,
-    before: &(String, bool, bool, bool),
+    before: &(String, bool, bool, bool, bool),
 ) {
     if pool_spawn_inputs(app) != *before {
         crate::warm_pane_sync::apply(

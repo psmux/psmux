@@ -284,6 +284,22 @@ fn post_config_predictions_respawn() {
     assert!(matches!(for_post_config(&app), WarmPaneSync::Respawn(_)));
 }
 
+// `set -g env-shim off` in the config: the first pane was spawned before the
+// config ran, with the shim, and kept it while new windows had none (the
+// sweep's test_env_shim 3.2).
+#[test]
+fn post_config_env_shim_off_respawns() {
+    let mut app = fresh_app();
+    app.env_shim = false;
+    assert!(matches!(for_post_config(&app), WarmPaneSync::Respawn(_)));
+}
+
+#[test]
+fn option_env_shim_requires_respawn() {
+    let app = fresh_app();
+    assert!(matches!(for_option_change("env-shim", &app), WarmPaneSync::Respawn(_)));
+}
+
 #[test]
 fn post_config_history_limit_only_returns_patch() {
     // Compared with a user's fresh server, whatever the suite's PSMUX_NO_WARM.
