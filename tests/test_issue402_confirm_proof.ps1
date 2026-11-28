@@ -10,6 +10,11 @@ $PSMUX = (Get-Command psmux -EA Stop).Source
 $SESSION = "test402cf"
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $injector = "$env:TEMP\psmux_injector.exe"
+# Build the key injector when no earlier suite has (it lives in %TEMP%).
+if (-not (Test-Path $injector)) {
+    $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (Test-Path $csc) { & $csc /nologo /optimize /out:$injector "$PSScriptRoot\injector.cs" 2>&1 | Out-Null }
+}
 $script:P = 0; $script:F = 0
 function Pass($m){Write-Host "  [PASS] $m" -f Green;$script:P++}
 function Fail($m){Write-Host "  [FAIL] $m" -f Red;$script:F++}

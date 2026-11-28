@@ -7,6 +7,11 @@ $PSMUX = (Get-Command psmux -EA Stop).Source
 $SESSION = "test402env"
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $injector = "$env:TEMP\psmux_injector.exe"
+# Build the key injector when no earlier suite has (it lives in %TEMP%).
+if (-not (Test-Path $injector)) {
+    $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (Test-Path $csc) { & $csc /nologo /optimize /out:$injector "$PSScriptRoot\injector.cs" 2>&1 | Out-Null }
+}
 $envBind = "$env:TEMP\psmux402_env_bind.txt"
 $envCli  = "$env:TEMP\psmux402_env_cli.txt"
 $script:P = 0; $script:F = 0

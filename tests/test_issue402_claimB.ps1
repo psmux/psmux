@@ -9,6 +9,9 @@ $PSMUX = (Get-Command psmux -EA Stop).Source
 $SESSION = "test_issue402B"
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $DIR = "$env:USERPROFILE\psmux_test402\project"
+# The -c target must exist: a missing one sends the pane to another directory
+# and every -c check fails (seen on fresh VMs). Nothing else creates it.
+New-Item -ItemType Directory -Force -Path $DIR | Out-Null
 $script:TestsPassed = 0
 $script:TestsFailed = 0
 
