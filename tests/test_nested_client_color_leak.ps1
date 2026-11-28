@@ -24,7 +24,11 @@ $ErrorActionPreference = "Continue"
 # only way to tell a real regression from a stale install.
 $PSMUX = $env:PSMUX_TEST_EXE
 if (-not $PSMUX) { $PSMUX = (Get-Command psmux -EA Stop).Source }
-$psmuxDir = "$env:USERPROFILE\.psmux"
+# The data root the servers below use: PSMUX_DATA_DIR when the runner sets it.
+# D3 deletes the remembered host_colors guess from here; with the path fixed
+# to ~\.psmux it deleted it from the wrong root and D3 read the palette Part
+# D planted as "measured" colors.
+$psmuxDir = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPROFILE\.psmux" }
 $script:TestsPassed = 0
 $script:TestsFailed = 0
 
@@ -209,10 +213,32 @@ Remove-Item -LiteralPath $hostColorsFile -Force -EA SilentlyContinue
 
 $wt = (Get-Command wt.exe -EA SilentlyContinue).Source
 if ($wt) {
+    # The terminal itself must answer OSC 10/11, or there is nothing for psmux
+    # to measure: the Windows Terminal 1.18 on the Windows 11 test VMs answers
+    # neither, even to a plain program (tests/osc_color_query.cs, no psmux).
+    $oscExe = Join-Path $env:TEMP "osc_color_query_clk.exe"
+    $oscOut = Join-Path $env:TEMP "osc_color_query_clk.txt"
+    $cscPath = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (-not (Test-Path $oscExe)) { & $cscPath /nologo /out:$oscExe "$PSScriptRoot\osc_color_query.cs" 2>&1 | Out-Null }
+    Remove-Item $oscOut -Force -EA SilentlyContinue
+    $wtBefore = @(Get-CimInstance Win32_Process -Filter "Name='WindowsTerminal.exe'" | ForEach-Object ProcessId)
+    if (Test-Path $oscExe) {
+        Start-Process -FilePath $wt -ArgumentList "new-tab","--",$oscExe,$oscOut
+        for ($i = 0; $i -lt 40 -and -not (Test-Path $oscOut); $i++) { Start-Sleep -Milliseconds 250 }
+    }
+    $oscReply = if (Test-Path $oscOut) { (Get-Content $oscOut -Raw).Trim() } else { "none" }
+    if ($oscReply -notmatch '\]1[01];') {
+        Write-Host "  [SKIP] D3: this Windows Terminal does not answer OSC 10/11 even without psmux (reply: $oscReply)" -ForegroundColor DarkYellow
+        # Close only the Windows Terminal this probe opened.
+        Get-CimInstance Win32_Process -Filter "Name='WindowsTerminal.exe'" | Where-Object { $wtBefore -notcontains $_.ProcessId } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -EA SilentlyContinue }
+        $wt = $null
+    }
+}
+if ($wt) {
     Start-Process -FilePath $wt -ArgumentList "new-tab","--",$PSMUX,"new-session","-s","clkhost"
     $hostProc = $null
 } else {
-    Write-Host "  [SKIP] D3 needs Windows Terminal (conhost never answers OSC 10/11)" -ForegroundColor DarkYellow
+    if (-not (Get-Command wt.exe -EA SilentlyContinue)) { Write-Host "  [SKIP] D3 needs Windows Terminal (conhost never answers OSC 10/11)" -ForegroundColor DarkYellow }
     $hostProc = Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s","clkhost" -PassThru
 }
 Start-Sleep -Seconds 5
