@@ -80,6 +80,13 @@ function Screen { ,@(& $conreadExe $proc.Id 24 -a 2>&1) }
 # status bar wins every time: it is styled across the full 120 columns, a longer
 # run than any highlight, so the "selected row" never changed and a working
 # chooser was reported as stuck.
+#
+# The console host of Windows 10 (build 19045) reads text written in the default
+# colours (after SGR 0 or SGR 39;49) back as attribute 0, the same as black on
+# black, where Windows 11 reads 7. So there the row the selection just left
+# keeps a long run of attribute 0, which is the default too. The client's own
+# console is that host whatever PSMUX_CONPTY_DIR says, so only the build counts.
+$DefaultReadsAsZero = [Environment]::OSVersion.Version.Build -lt 22000
 function Selected-Row {
     param([string[]]$Lines)
     $best = -1; $bestRun = 0
@@ -92,7 +99,7 @@ function Selected-Row {
         foreach ($pair in ($attrSpec -split ',')) {
             $kv = $pair -split 'x'
             if ($kv.Count -ne 2) { continue }
-            if ([int]$kv[0] -eq 7) { continue }
+            if ([int]$kv[0] -eq 7 -or ($DefaultReadsAsZero -and [int]$kv[0] -eq 0)) { continue }
             if ([int]$kv[1] -gt $bestRun) { $bestRun = [int]$kv[1]; $best = $i }
         }
     }
