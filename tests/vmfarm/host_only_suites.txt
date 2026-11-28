@@ -46,3 +46,15 @@ test_wsl_latency
 test_wsl_pwsh_latency3
 test_wsl_pwsh_latency4
 test_wsl_pwsh_latency5
+
+# Drive a real GPU terminal emulator, which the Hyper-V guests cannot run:
+# the Hyper-V Video adapter has no usable OpenGL. Measured in a shard:
+# Alacritty exits 1 with "OpenGL error requesting shader version: invalid
+# enum", WezTerm with "The OpenGL implementation is too old to work with glium".
+test_issue274_wezterm_repro         # WezTerm wedges and crashes in the guest
+test_issue657_wheel_copy_mode_nonshell  # psmux never comes up inside Alacritty
+test_issue787_alacritty_vt_input    # Alacritty: the client never comes up
+
+# Wall clock thresholds a VM's virtual CPUs and timer cannot hold
+test_issue686_pool_surge_and_reap   # burst p50 under one CreateProcessW + 60 ms (110 ms)
+test_issue556_yazi_probe_race       # burst OSC reply under 40 ms: 22 to 49 ms in a guest under sweep load

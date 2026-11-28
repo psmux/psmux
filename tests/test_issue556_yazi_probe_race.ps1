@@ -98,7 +98,7 @@ Remove-Session $S1
 
 # -- Part 2: live yazi repro --
 Write-Host "`n[Part 2] Live yazi: Shell popup with rgb:0c0c at startup" -ForegroundColor Yellow
-if (-not (Test-Path $YAZI)) { Write-Fail "yazi not installed at $YAZI" }
+if (-not (Test-Path $YAZI)) { Write-Host "  [SKIP] yazi not installed (looked on PATH and at $YAZI); the live repro needs it" -ForegroundColor Yellow }
 else {
     $S2 = "t556_yazi"
     Remove-Session $S2

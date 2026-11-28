@@ -14,6 +14,16 @@ $script:TestsFailed = 0
 function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }
 
+# The repro needs a working WSL distro (a farm VM has none): without one there
+# is no wsl session for Ctrl+C to kill, so skip rather than fail the setup.
+$distros = ''
+if (Get-Command wsl.exe -EA SilentlyContinue) {
+    $j = Start-Job { $o = (& wsl.exe -l -q 2>$null | Out-String) -replace "`0", ''; if ($LASTEXITCODE -eq 0) { $o } else { '' } }
+    if (Wait-Job $j -Timeout 30) { $distros = "$(Receive-Job $j)".Trim() }
+    Remove-Job $j -Force -EA SilentlyContinue
+}
+if (-not $distros) { Write-Host "  [SKIP] no WSL distro installed here, nothing to run in the pane" -ForegroundColor Yellow; exit 0 }
+
 # Dedicated exe name: test_keystroke_injection.ps1 clobbers the shared
 # $env:TEMP\psmux_injector.exe with a limited inline variant. Always rebuild
 # from tests/injector.cs (the full key map).
