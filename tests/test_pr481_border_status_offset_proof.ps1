@@ -73,7 +73,7 @@ $v=(& $PSMUX show-options -v -t $SESSION pane-border-status 2>&1 | Out-String).T
 if($v -match "off"){Write-Pass "pane-border-status=off applies"}else{Write-Fail "off expected, got '$v'"}
 
 # Test 5: session still healthy after all toggles + send-keys echoes
-& $PSMUX send-keys -t $SESSION "echo PR481_MARKER" Enter 2>&1 | Out-Null
+& $PSMUX send-keys -t $SESSION "echo ('PR481_'+'MARKER')" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
 if($cap -match "PR481_MARKER"){Write-Pass "pane still functional after option churn (echo captured)"}else{Write-Fail "marker not captured"}
@@ -93,7 +93,7 @@ $tp=(& $PSMUX display-message -t $SESSION_TUI -p '#{window_panes}' 2>&1).Trim()
 if($tp -eq "2"){Write-Pass "TUI: 2 panes with border-status top, window intact"}else{Write-Fail "TUI panes=$tp"}
 
 # drive a cursor move in the labelled pane; window must remain responsive
-& $PSMUX send-keys -t $SESSION_TUI "echo TUI_ALIVE" Enter 2>&1 | Out-Null
+& $PSMUX send-keys -t $SESSION_TUI "echo ('TUI_'+'ALIVE')" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 $tcap = & $PSMUX capture-pane -t $SESSION_TUI -p 2>&1 | Out-String
 if($tcap -match "TUI_ALIVE"){Write-Pass "TUI: labelled pane responsive (echo visible)"}else{Write-Fail "TUI: pane not responsive"}

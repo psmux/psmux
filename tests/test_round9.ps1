@@ -227,7 +227,7 @@ T "send-keys + Enter"
 & $PSMUX send-keys -t $S "echo SENDKEY_OK" Enter
 Start-Sleep 1
 $sk = (& $PSMUX capture-pane -t $S -p) | Out-String
-if ($sk -match "SENDKEY_OK") { P "" } else { F "not found" }
+if ($sk -match "(?m)^SENDKEY_OK") { P "" } else { F "not found" }
 
 T "send-keys special (Up)"
 & $PSMUX send-keys -t $S Up Enter
