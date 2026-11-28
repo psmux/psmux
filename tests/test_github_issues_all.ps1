@@ -391,11 +391,19 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     & $PSMUX send-keys -t $S25 C-c 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 
-    # Check if we got our prompt back
-    $capture = & $PSMUX capture-pane -t $S25 -p 2>&1
-    $captureText = ($capture -join "`n")
-    if ($captureText -match "MARKER_BEFORE_SLEEP" -or $captureText -match "PS ") {
-        Write-Pass "#25e: Ctrl+C forwarded (prompt visible after interrupt)"
+    # Only a shell that got its prompt back runs the next command now; while
+    # the 30 s sleep is still going, the echo just waits as typed-ahead input.
+    # The marker is built from two halves so the typed line never holds it.
+    & $PSMUX send-keys -t $S25 "echo ('AFTER_CTRLC_'+'25E')" Enter 2>&1 | Out-Null
+    $captureText = ""
+    $deadline = (Get-Date).AddSeconds(5)
+    do {
+        Start-Sleep -Milliseconds 300
+        $capture = & $PSMUX capture-pane -t $S25 -p 2>&1
+        $captureText = ($capture -join "`n")
+    } while ($captureText -notmatch '(?m)^AFTER_CTRLC_25E' -and (Get-Date) -lt $deadline)
+    if ($captureText -match '(?m)^AFTER_CTRLC_25E') {
+        Write-Pass "#25e: Ctrl+C forwarded (the shell ran a command right after the interrupt)"
     } else {
         Write-Fail "#25e: Ctrl+C may not have been forwarded. Capture: $($captureText.Substring(0, [Math]::Min(200, $captureText.Length)))"
     }

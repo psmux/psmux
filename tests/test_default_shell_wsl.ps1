@@ -273,9 +273,8 @@ $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
 if ($output -match '(?m)^PSMUX=[^\r\n]+') {
     Write-Pass "PSMUX_SESSION is accessible in WSL pane"
 } else {
-    Write-Info "PSMUX_SESSION not directly visible in WSL (may need WSLENV)"
-    # This is expected on some configs — don't fail, just note it
-    Write-Pass "WSL env var test completed (PSMUX_SESSION may require WSLENV config)"
+    Write-Fail "PSMUX_SESSION is not visible in the WSL pane (empty or unset; WSLENV may not carry it)"
+    Write-Info "  Output: $($output.Trim())"
 }
 
 # Verify the pane is really running Linux. Poll up to 90 s: WSL shuts an
