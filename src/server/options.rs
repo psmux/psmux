@@ -1188,6 +1188,8 @@ pub(crate) fn get_option_value(app: &AppState, name: &str) -> String {
         "priority" => app.priority.clone(),
         "prediction-dimming" => if app.prediction_dimming { "on".into() } else { "off".into() },
         "allow-predictions" => if app.allow_predictions { "on".into() } else { "off".into() },
+        // env-shim had no arm, so `show-options -gv env-shim` printed nothing.
+        "env-shim" => if app.env_shim { "on".into() } else { "off".into() },
         "cursor-style" => std::env::var("PSMUX_CURSOR_STYLE").unwrap_or_else(|_| "default".to_string()),
         "cursor-blink" => if crate::rendering::cursor_blink_option()
             .unwrap_or(crate::rendering::CURSOR_BLINK_DEFAULT_BLINKS) { "on".into() } else { "off".into() },
@@ -1483,6 +1485,7 @@ pub(crate) fn is_boolean_option(name: &str) -> bool {
             | "visual-bell"
             | "prediction-dimming"
             | "allow-predictions"
+            | "env-shim"
             | "cursor-blink"
             | "warm"
             | "alternate-screen"
@@ -1880,6 +1883,11 @@ pub(crate) fn apply_set_option(
         }
         "allow-predictions" => {
             app.allow_predictions = matches!(value, "on" | "true" | "1" | "yes");
+        }
+        // A runtime `set -g env-shim off` was stored as a plain option and
+        // never reached app.env_shim, so new windows kept the shim.
+        "env-shim" => {
+            app.env_shim = matches!(value, "on" | "true" | "1" | "yes");
         }
         "cursor-style" => { std::env::set_var("PSMUX_CURSOR_STYLE", value); }
         "cursor-blink" => {
@@ -2442,3 +2450,7 @@ mod tests_terminal_features_array;
 #[cfg(test)]
 #[path = "../../tests-rs/test_user_keys_array.rs"]
 mod tests_user_keys_array;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_env_shim_option.rs"]
+mod tests_env_shim_option;

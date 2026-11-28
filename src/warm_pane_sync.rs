@@ -226,6 +226,13 @@ pub fn for_post_config(app: &AppState) -> WarmPaneSync {
         return WarmPaneSync::Respawn("post-config: env-shim off");
     }
 
+    // The Claude Code options set environment variables at spawn time and
+    // default on: a config that turns either off leaves the early pane with
+    // the variables of the default.
+    if !app.claude_code_fix_tty || !app.claude_code_force_interactive {
+        return WarmPaneSync::Respawn("post-config: claude-code option off");
+    }
+
     // Config flipped allow-predictions on — the early pwsh got the
     // wrong PSReadLine init.
     if app.allow_predictions {

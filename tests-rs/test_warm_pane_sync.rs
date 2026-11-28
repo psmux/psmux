@@ -294,6 +294,18 @@ fn post_config_env_shim_off_respawns() {
     assert!(matches!(for_post_config(&app), WarmPaneSync::Respawn(_)));
 }
 
+// `set -g claude-code-fix-tty off` in the config: the early first pane kept
+// PSMUX_CLAUDE_TEAMMATE_MODE=tmux (measured in a VM).
+#[test]
+fn post_config_claude_code_options_off_respawn() {
+    let mut app = fresh_app();
+    app.claude_code_fix_tty = false;
+    assert!(matches!(for_post_config(&app), WarmPaneSync::Respawn(_)));
+    let mut app = fresh_app();
+    app.claude_code_force_interactive = false;
+    assert!(matches!(for_post_config(&app), WarmPaneSync::Respawn(_)));
+}
+
 #[test]
 fn option_env_shim_requires_respawn() {
     let app = fresh_app();
