@@ -131,6 +131,17 @@ for ($i = 1; $i -le $ShardCount; $i++) {
         Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }
     }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
+    # Suites that need a small diag helper (key_diag, enter_diag, ...) look in
+    # target\<profile>\examples and would otherwise try to cargo build it; the
+    # guests have no Rust, so copy the prebuilt helpers from the host repo.
+    foreach ($prof in 'debug', 'release') {
+        $exDir = Join-Path $repoRoot "target\$prof\examples"
+        $exes = @(Get-ChildItem $exDir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -notmatch '-[0-9a-f]{16}$' })
+        if ($exes) {
+            Invoke-Command -Session $s -ArgumentList $prof { param($p) New-Item -ItemType Directory -Force "C:\psmux\target\$p\examples" | Out-Null }
+            foreach ($x in $exes) { Copy-Item $x.FullName -Destination "C:\psmux\target\$prof\examples\$($x.Name)" -ToSession $s }
+        }
+    }
     # Some suites look only where cargo install puts psmux, so put it there too.
     $guestCargoBin = Invoke-Command -Session $s { $d = Join-Path $env:USERPROFILE '.cargo\bin'; New-Item -ItemType Directory -Force $d | Out-Null; $d }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination (Join-Path $guestCargoBin $b) -ToSession $s }
