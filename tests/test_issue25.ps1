@@ -254,7 +254,7 @@ Start-Sleep -Seconds 1
 # Capture pane to see if the process was interrupted
 $capture = & $PSMUX capture-pane -t $SESSION_NAME -p 2>&1
 $captureText = ($capture -join "`n")
-if ($captureText -match "STARTED" -or $captureText -match "PS ") {
+if ($captureText -match '(?m)^STARTED' -or $captureText -match "PS ") {
     Write-Pass "Ctrl+C forwarded to PTY (process interrupted or prompt visible)"
 } else {
     Write-Info "Capture output: $captureText"

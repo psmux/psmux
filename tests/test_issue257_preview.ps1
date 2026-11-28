@@ -230,7 +230,7 @@ Remove-Item "$psmuxDir\$SESSION_E.*" -Force -EA SilentlyContinue
 & $PSMUX new-session -d -s $SESSION_E
 Start-Sleep -Seconds 2
 # Print a colored marker (red on default)
-& $PSMUX send-keys -t $SESSION_E "Write-Host 'ESCMARKER' -ForegroundColor Red" Enter
+& $PSMUX send-keys -t $SESSION_E "Write-Host ('ESC'+'MARKER') -ForegroundColor Red" Enter
 Start-Sleep -Seconds 2
 
 $capE = & $PSMUX capture-pane -e -p -t $SESSION_E 2>&1 | Out-String

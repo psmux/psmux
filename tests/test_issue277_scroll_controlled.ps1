@@ -121,7 +121,7 @@ Start-Sleep -Seconds 4
 
 # Verify we have content
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match "SCROLL_LINE") {
+if ($cap -match "SCROLL_LINE_\d") {
     Write-Pass "Scrollback content generated"
 } else {
     Write-Fail "No scrollback content"
