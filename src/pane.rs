@@ -2031,9 +2031,11 @@ pub fn spawn_warm_pane_from(pty_system: &dyn portable_pty::PtySystem, p: &WarmSp
     // operating system's share of `proc`; see portable_pty::last_spawn_create_us
     // for why a surge has to be judged on what is left.
     crate::warm_trace!(
-        "pool: spawned spare pane={} pid={:?} in {:.1}ms (pty {:.1}ms, proc {:.1}ms, console wait {:.1}ms, in CreateProcessW {:.1}ms)",
+        "pool: spawned spare pane={} pid={:?} env_shim={} boot={} in {:.1}ms (pty {:.1}ms, proc {:.1}ms, console wait {:.1}ms, in CreateProcessW {:.1}ms)",
         pane_id,
         child_pid,
+        p.env_shim,
+        p.boot != BootCommand::DefaultShell,
         t0.elapsed().as_micros() as f64 / 1000.0,
         t_openpty.as_micros() as f64 / 1000.0,
         t_spawn.as_micros() as f64 / 1000.0,

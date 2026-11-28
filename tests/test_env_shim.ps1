@@ -73,23 +73,29 @@ function Wait-Prompt {
 }
 
 # The OUTPUT lines of a command that writes "<marker>:..." lines, waiting up to
-# $TimeoutMs for one (or for -Until). Lines are joined (-J) and the echoed
-# command line, which starts with the prompt and holds every marker string the
-# command could print, is left out: matching it used to score an unfinished
-# command as a result (3.2 read "func_exists" off the echo while "no_func"
-# was split across the wrap). On timeout the raw capture comes back, so a SKIP
-# still shows what was on screen.
+# $TimeoutMs for one (or for -Until). The echoed command holds every marker
+# string the command could print, so it must never count: its prompt line is
+# dropped, and so is every line left by its wrap. -J does not join those under
+# ConPTY (the console host redraws each row on its own), so a wrapped echo
+# leaves a line that can START with a marker, such as "M:no'}"; an output line
+# never carries the quotes, braces, $env: or Write-Host of the command text.
+# That remnant was test 3.3's intermittent FAIL, and the sweep's 3.2 FAIL.
+# On timeout the raw capture comes back (so a SKIP shows the screen), or
+# $null with -NullOnTimeout.
 function Wait-Output {
-    param([string]$Marker, [string]$Until = '', [string]$Name = $SESSION, [int]$TimeoutMs = 20000)
+    param([string]$Marker, [string]$Until = '', [string]$Name = $SESSION, [int]$TimeoutMs = 20000, [switch]$NullOnTimeout)
     $want = if ($Until) { $Until } else { '^\s*' + [regex]::Escape($Marker) + ':' }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $raw = ''
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
         $raw = & $PSMUX capture-pane -t $Name -p -J 2>&1 | Out-String
-        $out = @($raw -split "`r?`n" | Where-Object { $_ -notmatch '^\s*PS [^>]*>' })
+        $out = @($raw -split "`r?`n" | Where-Object {
+            $_ -notmatch '^\s*PS [^>]*>' -and $_ -notmatch "['{}]|\`$env:|Write-Host"
+        })
         if (@($out | Where-Object { $_ -match $want }).Count) { return ($out -join "`n") }
         Start-Sleep -Milliseconds 100
     }
+    if ($NullOnTimeout) { return $null }
     return $raw
 }
 
@@ -491,6 +497,37 @@ set -g env-shim on
     Stop-TestSession
 } catch {
     Write-Fail "3.3 failed: $_"
+    Stop-TestSession
+}
+
+# --- Test 3.5: an echoed command is never read as its output ---
+# With the prompt "PS C:\> " (8 columns) the 3.3 command puts its second
+# marker at column 69 + the marker's length; a marker as long as the pane is
+# wide minus 69 makes the wrap land right before it, leaving a row that starts
+# "<marker>:no'}". The command is typed but NOT run, so any marker "output"
+# found is the echo.
+Write-Test "3.5 an echoed command is never read as its output"
+try {
+    $proc = Start-TestSession
+    & $PSMUX send-keys -t $SESSION "Set-Location C:\; Clear-Host" Enter 2>&1 | Out-Null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt 10000 -and ((& $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String) -notmatch 'PS C:\\>')) { Start-Sleep -Milliseconds 100 }
+    $width = (& $PSMUX display-message -t $SESSION -p '#{pane_width}' 2>&1 | Out-String).Trim()
+    $len = [Math]::Max(9, [int]$width - 69)
+    $marker = "SHIMEXP_" + ('7' * ($len - 8))
+    & $PSMUX send-keys -t $SESSION "if(Get-Command env -EA 0){Write-Host '${marker}:yes'}else{Write-Host '${marker}:no'}" 2>&1 | Out-Null
+    $got = Wait-Output $marker -TimeoutMs 3000 -NullOnTimeout
+    $screen = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $remnant = $screen -match "(?m)^${marker}:no"
+    if ($null -eq $got) {
+        Write-Pass "the typed, unrun command gave no output line (wrapped remnant on screen: $remnant, width $width)"
+    } else {
+        Write-Fail "the echo was read as output: $got"
+    }
+    & $PSMUX send-keys -t $SESSION C-c 2>&1 | Out-Null
+    Stop-TestSession
+} catch {
+    Write-Fail "3.5 failed: $_"
     Stop-TestSession
 }
 

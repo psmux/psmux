@@ -2949,6 +2949,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 Ok(wp) if p.boot == crate::pane::BootCommand::DefaultShell => {
                     app.warm_pane.push(wp);
                     let sync = crate::warm_pane_sync::for_post_config(&app);
+                    crate::warm_trace!("pool: post-config early pane={} spawned env_shim={} config env_shim={} -> {}", p.pane_id, p.env_shim, app.env_shim, match &sync {
+                        crate::warm_pane_sync::WarmPaneSync::Respawn(r) | crate::warm_pane_sync::WarmPaneSync::RespawnKeepInflight(r) => r,
+                        crate::warm_pane_sync::WarmPaneSync::Patch(_) => "patch",
+                        crate::warm_pane_sync::WarmPaneSync::Noop => "noop",
+                    });
                     crate::warm_pane_sync::apply(&mut app, &*pty_system, sync);
                 }
                 Ok(mut wp) => {
