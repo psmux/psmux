@@ -55,9 +55,9 @@ $P0 = $paneList[0]; $P1 = $paneList[1]; $P2 = $paneList[2]
 
 # === TEST 1: Baseline - all panes responsive ===
 Log "=== Test 1: Baseline responsiveness ==="
-& $PSMUX send-keys -t "${SESSION}:.${P0}" "echo PANE0_BASELINE" Enter
-& $PSMUX send-keys -t "${SESSION}:.${P1}" "echo PANE1_BASELINE" Enter
-& $PSMUX send-keys -t "${SESSION}:.${P2}" "echo PANE2_BASELINE" Enter
+& $PSMUX send-keys -t "${SESSION}:.${P0}" "echo ('PANE0_'+'BASELINE')" Enter
+& $PSMUX send-keys -t "${SESSION}:.${P1}" "echo ('PANE1_'+'BASELINE')" Enter
+& $PSMUX send-keys -t "${SESSION}:.${P2}" "echo ('PANE2_'+'BASELINE')" Enter
 Start-Sleep -Seconds 2
 
 $cap0 = & $PSMUX capture-pane -t "${SESSION}:.${P0}" -p 2>&1 | Out-String
@@ -145,7 +145,7 @@ Log "=== Test 9: Stop spammer and verify recovery ==="
 # Send Ctrl+C to pane 0
 & $PSMUX send-keys -t "${SESSION}:.${P0}" "C-c" 2>&1 | Out-Null
 Start-Sleep -Seconds 2
-& $PSMUX send-keys -t "${SESSION}:.${P0}" "echo PANE0_RECOVERED" Enter
+& $PSMUX send-keys -t "${SESSION}:.${P0}" "echo ('PANE0_'+'RECOVERED')" Enter
 Start-Sleep -Seconds 2
 
 $cap0_recovered = & $PSMUX capture-pane -t "${SESSION}:.${P0}" -p 2>&1 | Out-String

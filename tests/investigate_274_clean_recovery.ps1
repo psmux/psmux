@@ -65,13 +65,13 @@ $lastLines = ($cap0 -split "`n" | Where-Object { $_.Trim() -ne "" } | Select-Obj
 Log "Pane 0 last 10 lines:"
 $lastLines | ForEach-Object { Log ("  | " + $_) }
 
-if ($cap0 -match "CTRL_C_RECOVERED_") {
+if ($cap0 -match "(?m)^CTRL_C_RECOVERED_") {
     Log "PASS: Pane 0 recovered after Ctrl+C, marker found"
 } else {
     Log "FAIL: marker NOT in pane 0"
     # Try a longer scrollback capture
     $capFull = & $PSMUX capture-pane -t "${SESSION}:0.0" -p -S -100 2>&1 | Out-String
-    if ($capFull -match "CTRL_C_RECOVERED_") {
+    if ($capFull -match "(?m)^CTRL_C_RECOVERED_") {
         Log "  But marker found in extended scrollback - send-keys IS working, capture viewport just delayed"
     } else {
         Log "  Marker NOT in scrollback either - real wedge"
@@ -82,7 +82,7 @@ if ($cap0 -match "CTRL_C_RECOVERED_") {
 & $PSMUX send-keys -t "${SESSION}:0.1" "Write-Host PANE1_OK_$(Get-Random)" Enter
 Start-Sleep -Seconds 2
 $cap1 = & $PSMUX capture-pane -t "${SESSION}:0.1" -p 2>&1 | Out-String
-if ($cap1 -match "PANE1_OK_") {
+if ($cap1 -match "(?m)^PANE1_OK_") {
     Log "PASS: Pane 1 (never spammed) responds normally"
 } else {
     Log "FAIL: Pane 1 not responding"

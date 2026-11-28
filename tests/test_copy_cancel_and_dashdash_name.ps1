@@ -174,7 +174,7 @@ if (-not $cli) {
     & $PSMUX send-keys -t $SB "echo STILL_ALIVE" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $cap = (& $PSMUX capture-pane -t $SB -p 2>&1 | Out-String)
-    if ($cap -match "STILL_ALIVE") { Write-Pass "pane still accepts input after the click" }
+    if ($cap -match "(?m)^STILL_ALIVE") { Write-Pass "pane still accepts input after the click" }
     else { Write-Fail "pane stopped echoing after the click" }
     try { Stop-Process -Id $cpid -Force -EA SilentlyContinue } catch {}
 }
