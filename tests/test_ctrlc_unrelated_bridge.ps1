@@ -67,7 +67,7 @@ function New-Pane([string]$S) {
         & $PSMUX -L $SOCK send-keys -t $S "echo PANE_READY_$S" Enter 2>&1 | Out-Null
         Start-Sleep -Milliseconds 600
         $c = & $PSMUX -L $SOCK capture-pane -t $S -p 2>&1 | Out-String
-        if ($c -match "PANE_READY_$S") { return $true }
+        if ($c -match "(?m)^PANE_READY_$S") { return $true }
     }
     return $false
 }
@@ -94,7 +94,7 @@ if (-not (New-Pane "iCCa1")) {
     & $PSMUX -L $SOCK send-keys -t "iCCa1" "echo CC_CANCELLED" Enter
     Start-Sleep -Seconds 4
     $cap = & $PSMUX -L $SOCK capture-pane -t "iCCa1" -p 2>&1 | Out-String
-    if ($cap -match "CC_CANCELLED") {
+    if ($cap -match "(?m)^CC_CANCELLED") {
         Write-Pass "Start-Sleep interrupted while an unrelated bridge (age ${age}s) was alive"
     } else {
         Write-Fail "pane stayed blocked - the boot-window guard fired for a stale bridge"
@@ -145,7 +145,7 @@ if (-not (New-Pane "iCCa3")) {
     & $PSMUX -L $SOCK send-keys -t "iCCa3" "echo CC_CANCELLED_3" Enter
     Start-Sleep -Seconds 4
     $cap = & $PSMUX -L $SOCK capture-pane -t "iCCa3" -p 2>&1 | Out-String
-    if ($cap -match "CC_CANCELLED_3") { Write-Pass "interrupt works with no fresh bridge alive" }
+    if ($cap -match "(?m)^CC_CANCELLED_3") { Write-Pass "interrupt works with no fresh bridge alive" }
     else { Write-Fail "interrupt failed with no fresh bridge alive"; Write-Host $cap }
 }
 Remove-Pane "iCCa3"

@@ -196,7 +196,7 @@ try {
     & $PSMUX split-window -v -t $SESSION 2>&1 | Out-Null
     Start-Sleep -Seconds 5
 
-    & $PSMUX send-keys -t $SESSION 'Write-Output "PLAIN_OK=yes"' Enter
+    & $PSMUX send-keys -t $SESSION 'Write-Output ("PLAIN_"+"OK=yes")' Enter
     Start-Sleep -Seconds 2
     $cap = Capture-Pane $SESSION
     $capFlat = ($cap -replace "`r?`n", "")

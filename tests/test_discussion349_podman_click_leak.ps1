@@ -103,7 +103,7 @@ Write-Host "`n[Test 4] container still healthy after clicks" -ForegroundColor Ye
 & $PSMUX send-keys -t $SESSION "echo DISC349_CLICK_ALIVE" Enter
 Start-Sleep -Seconds 2
 $cap3 = (& $PSMUX capture-pane -t $SESSION -p 2>&1) | Out-String
-if ($cap3 -match 'DISC349_CLICK_ALIVE') { Write-Pass "container shell still executes commands" }
+if ($cap3 -match '(?m)^DISC349_CLICK_ALIVE') { Write-Pass "container shell still executes commands" }
 else { Write-Fail "container shell unresponsive after clicks" }
 
 & $PSMUX send-keys -t $SESSION "exit" Enter 2>&1 | Out-Null
