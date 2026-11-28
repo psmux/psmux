@@ -92,7 +92,7 @@ if ($val -eq $markerValue) {
 & $exe send-keys -t $SESSION "echo PLUGIN_SESSION_OK" Enter
 Start-Sleep -Milliseconds 800
 $cap = & $exe capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match "PLUGIN_SESSION_OK") { Pass "session is functional after plugin load" }
+if ($cap -match "(?m)^PLUGIN_SESSION_OK") { Pass "session is functional after plugin load" }
 else { Fail "session not functional after plugin load" }
 
 # ---- Test 4: plugin with org/name format also resolves ----
