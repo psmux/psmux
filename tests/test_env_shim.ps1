@@ -80,6 +80,9 @@ function Wait-Prompt {
 # leaves a line that can START with a marker, such as "M:no'}"; an output line
 # never carries the quotes, braces, $env: or Write-Host of the command text.
 # That remnant was test 3.3's intermittent FAIL, and the sweep's 3.2 FAIL.
+# A command still being typed leaves a remnant cut short before its quote
+# ("M:n"), so nothing is read until the shell is idle again: the last row is a
+# bare prompt, which a command still typing or running never leaves.
 # On timeout the raw capture comes back (so a SKIP shows the screen), or
 # $null with -NullOnTimeout.
 function Wait-Output {
@@ -92,7 +95,9 @@ function Wait-Output {
         $out = @($raw -split "`r?`n" | Where-Object {
             $_ -notmatch '^\s*PS [^>]*>' -and $_ -notmatch "['{}]|\`$env:|Write-Host"
         })
-        if (@($out | Where-Object { $_ -match $want }).Count) { return ($out -join "`n") }
+        $rows = @($raw -split "`r?`n" | Where-Object { $_.Trim() })
+        $idle = $rows.Count -and $rows[-1] -match '^\s*PS [^>]*>\s*$'
+        if ($idle -and @($out | Where-Object { $_ -match $want }).Count) { return ($out -join "`n") }
         Start-Sleep -Milliseconds 100
     }
     if ($NullOnTimeout) { return $null }
