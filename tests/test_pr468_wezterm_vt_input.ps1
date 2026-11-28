@@ -45,7 +45,7 @@ if ($panes -eq "2") { Write-Pass "A: split-window works (2 panes)" } else { Writ
 & $PSMUX send-keys -t $SA "echo PR468_LOCAL_OK" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 $cap = & $PSMUX capture-pane -t $SA -p 2>&1 | Out-String
-if ($cap -match "PR468_LOCAL_OK") { Write-Pass "A: pane echo works" } else { Write-Fail "A: pane echo not captured" }
+if ($cap -match "(?m)^PR468_LOCAL_OK") { Write-Pass "A: pane echo works" } else { Write-Fail "A: pane echo not captured" }
 Cleanup $SA
 
 # ---------------------------------------------------------------------------
@@ -75,7 +75,7 @@ if ($sn -eq $SB) { Write-Pass "B: server responsive (display-message)" } else { 
 & $PSMUX send-keys -t $SB "echo PR468_WEZ_OK" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 $capB = & $PSMUX capture-pane -t $SB -p 2>&1 | Out-String
-if ($capB -match "PR468_WEZ_OK") { Write-Pass "B: pane echo works under WezTerm env" } else { Write-Fail "B: pane echo not captured under WezTerm env" }
+if ($capB -match "(?m)^PR468_WEZ_OK") { Write-Pass "B: pane echo works under WezTerm env" } else { Write-Fail "B: pane echo not captured under WezTerm env" }
 
 # TUI: split via CLI to prove rendering path is live
 & $PSMUX split-window -h -t $SB 2>&1 | Out-Null
