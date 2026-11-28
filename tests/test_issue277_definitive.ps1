@@ -110,7 +110,7 @@ Write-Host "`n[Test 1] Baseline: pane-scroll up enters copy mode" -ForegroundCol
 Start-Sleep -Seconds 5
 
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match "SCROLL_LINE_") {
+if ($cap -match "(?m)^SCROLL_LINE_") {
     Write-Info "Scrollback content confirmed"
 } else {
     Write-Fail "No scrollback content (test environment issue)"
