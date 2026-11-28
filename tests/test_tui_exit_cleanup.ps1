@@ -130,7 +130,7 @@ Add-Result "Clean exit: shell prompt visible" $hasPrompt
 psmux send-keys -t tui_clean "echo cursor_test_ok" Enter
 Start-Sleep -Seconds 1
 $cap2 = psmux capture-pane -t tui_clean -p 2>&1 | Out-String
-Add-Result "Clean exit: typing works" ($cap2 -match 'cursor_test_ok')
+Add-Result "Clean exit: typing works" ($cap2 -match '(?m)^cursor_test_ok')
 
 psmux send-keys -t tui_clean "echo arrow_ABC" ""
 Start-Sleep -Milliseconds 500
@@ -169,7 +169,7 @@ Add-Result "Crash exit: prompt visible after Ctrl+C" $hasPrompt2
 psmux send-keys -t tui_crash "echo crash_test_ok" Enter
 Start-Sleep -Seconds 1
 $cap5 = psmux capture-pane -t tui_crash -p 2>&1 | Out-String
-Add-Result "Crash exit: typing works" ($cap5 -match 'crash_test_ok')
+Add-Result "Crash exit: typing works" ($cap5 -match '(?m)^crash_test_ok')
 
 psmux send-keys -t tui_crash "echo crash_DEF" ""
 Start-Sleep -Milliseconds 500
@@ -185,7 +185,7 @@ Add-Result "Crash exit: arrow keys work" ($cap6 -match 'crash_YDEF')
 # On ConPTY (Windows), a crashed TUI that never sent RMCUP will leave alt-screen
 # content visible because ConPTY never receives the restore sequence.  This is
 # expected behaviour (same as tmux).  Verify the shell IS responsive instead.
-$shellResponsive = $cap5 -match 'crash_test_ok' -and ($cap4 -match 'PS [A-Z]:\\')
+$shellResponsive = $cap5 -match '(?m)^crash_test_ok' -and ($cap4 -match 'PS [A-Z]:\\')
 Add-Result "Crash exit: shell responsive despite TUI remnants" $shellResponsive
 
 psmux kill-session -t tui_crash 2>$null
@@ -224,7 +224,7 @@ if ($pstopPath) {
     psmux send-keys -t tui_pstop "echo pstop_test_ok" Enter
     Start-Sleep -Seconds 1
     $capP2 = psmux capture-pane -t tui_pstop -p 2>&1 | Out-String
-    Add-Result "pstop clean exit: typing works" ($capP2 -match 'pstop_test_ok')
+    Add-Result "pstop clean exit: typing works" ($capP2 -match '(?m)^pstop_test_ok')
     
     psmux send-keys -t tui_pstop "echo pstop_GHI" ""
     Start-Sleep -Milliseconds 500
@@ -271,7 +271,7 @@ if ($pstopPath) {
     psmux send-keys -t tui_pstop_fk "echo fk_test_ok" Enter
     Start-Sleep -Seconds 1
     $capFK2 = psmux capture-pane -t tui_pstop_fk -p 2>&1 | Out-String
-    Add-Result "pstop force-kill: typing works" ($capFK2 -match 'fk_test_ok')
+    Add-Result "pstop force-kill: typing works" ($capFK2 -match '(?m)^fk_test_ok')
     
     psmux kill-session -t tui_pstop_fk 2>$null
     Start-Sleep -Seconds 1
@@ -359,7 +359,7 @@ if ($opencodePath) {
         Start-Sleep -Seconds 1
         if (Test-OcAlive) {
             $capOC2 = psmux capture-pane -t tui_oc -p 2>&1 | Out-String
-            $ocUsable += @{ n = "opencode Ctrl+C: typing works"; p = [bool]($capOC2 -match 'oc_test_ok') }
+            $ocUsable += @{ n = "opencode Ctrl+C: typing works"; p = [bool]($capOC2 -match '(?m)^oc_test_ok') }
         } else { $ocGone = $true }
     }
 
@@ -399,7 +399,7 @@ if ($opencodePath) {
         psmux send-keys -t tui_oc2 "echo oc_recovered_ok" Enter
         Start-Sleep -Seconds 2
         $capOCR = psmux capture-pane -t tui_oc2 -p 2>&1 | Out-String
-        Add-Result "opencode Ctrl+C: psmux still healthy after the shell exited" ($capOCR -match 'oc_recovered_ok')
+        Add-Result "opencode Ctrl+C: psmux still healthy after the shell exited" ($capOCR -match '(?m)^oc_recovered_ok')
 
         # And the arrow-key/terminal-state check that matters is still made, just
         # on a pane that exists: a TUI app must not leave the next shell broken.
@@ -444,9 +444,9 @@ $deadlineM = (Get-Date).AddSeconds(15)
 while ((Get-Date) -lt $deadlineM) {
     Start-Sleep -Milliseconds 500
     $capM = psmux capture-pane -t tui_multi -p 2>&1 | Out-String
-    if ($capM -match 'multi_test_ok') { break }
+    if ($capM -match '(?m)^multi_test_ok') { break }
 }
-Add-Result "Multi TUI: terminal works after 3 launches" ($capM -match 'multi_test_ok')
+Add-Result "Multi TUI: terminal works after 3 launches" ($capM -match '(?m)^multi_test_ok')
 
 $hasMultiGarbage = $capM -match '\[\d{2,};[\d;]+[Mm]'
 Add-Result "Multi TUI: no escape garbage" (-not $hasMultiGarbage)
@@ -521,7 +521,7 @@ if ($pstopPath -and $opencodePath) {
         Start-Sleep -Seconds 2
         if (Test-ComboAlive) {
             $capC = psmux capture-pane -t tui_combo -p 2>&1 | Out-String
-            $comboUsable += @{ n = "Combo test: typing works"; p = [bool]($capC -match 'combo_test_ok') }
+            $comboUsable += @{ n = "Combo test: typing works"; p = [bool]($capC -match '(?m)^combo_test_ok') }
             $comboUsable += @{ n = "Combo test: no garbled text"; p = -not [bool]($capC -match '\[\d{2,};[\d;]+[Mm]') }
         } else { $comboGone = $true }
     }
@@ -561,7 +561,7 @@ if ($pstopPath -and $opencodePath) {
         psmux send-keys -t tui_combo2 "echo combo_recovered_ok" Enter
         Start-Sleep -Seconds 2
         $capR = psmux capture-pane -t tui_combo2 -p 2>&1 | Out-String
-        Add-Result "Combo test: psmux still healthy after the shell exited" ($capR -match 'combo_recovered_ok')
+        Add-Result "Combo test: psmux still healthy after the shell exited" ($capR -match '(?m)^combo_recovered_ok')
         psmux kill-session -t tui_combo2 2>$null
     }
     
@@ -619,7 +619,7 @@ if ($pstopPath) {
     psmux send-keys -t tui_split "echo split_v_ok" Enter
     Start-Sleep -Seconds 1
     $capSV2 = psmux capture-pane -t tui_split -p 2>&1 | Out-String
-    Add-Result "Split-V: typing works" ($capSV2 -match 'split_v_ok')
+    Add-Result "Split-V: typing works" ($capSV2 -match '(?m)^split_v_ok')
     psmux kill-session -t tui_split 2>$null
     Start-Sleep -Seconds 1
 
@@ -638,7 +638,7 @@ if ($pstopPath) {
     psmux send-keys -t tui_splith "echo split_h_ok" Enter
     Start-Sleep -Seconds 1
     $capSH2 = psmux capture-pane -t tui_splith -p 2>&1 | Out-String
-    Add-Result "Split-H: typing works" ($capSH2 -match 'split_h_ok')
+    Add-Result "Split-H: typing works" ($capSH2 -match '(?m)^split_h_ok')
     psmux kill-session -t tui_splith 2>$null
     Start-Sleep -Seconds 1
 
@@ -687,7 +687,7 @@ if ($pstopPath) {
     psmux send-keys -t tui_newwin "echo newwin_ok" Enter
     Start-Sleep -Seconds 1
     $capNW2 = psmux capture-pane -t tui_newwin -p 2>&1 | Out-String
-    Add-Result "New-window: typing works" ($capNW2 -match 'newwin_ok')
+    Add-Result "New-window: typing works" ($capNW2 -match '(?m)^newwin_ok')
     psmux kill-session -t tui_newwin 2>$null
     Start-Sleep -Seconds 1
 
@@ -708,7 +708,7 @@ if ($pstopPath) {
     psmux send-keys -t tui_nwsplit "echo nwsplit_ok" Enter
     Start-Sleep -Seconds 1
     $capNWS2 = psmux capture-pane -t tui_nwsplit -p 2>&1 | Out-String
-    Add-Result "New-win+split: typing works" ($capNWS2 -match 'nwsplit_ok')
+    Add-Result "New-win+split: typing works" ($capNWS2 -match '(?m)^nwsplit_ok')
     psmux kill-session -t tui_nwsplit 2>$null
     Start-Sleep -Seconds 1
 } else {
