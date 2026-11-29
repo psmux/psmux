@@ -66,15 +66,7 @@ fn bash_default_shell_gets_login_flag_and_chere() {
 
 #[test]
 fn zsh_default_shell_gets_login_flag() {
-    // A default-shell that names no program now falls back to psmux's own
-    // shell, so the zsh under test has to exist: a stub file is enough, the
-    // builder only resolves the path and never runs it.
-    let dir = std::env::temp_dir().join(format!("psmux_t474_zsh_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let zsh = dir.join("zsh.exe");
-    std::fs::write(&zsh, b"").unwrap();
-    let builder = build_default_shell(&zsh.to_string_lossy(), false, false);
-    let _ = std::fs::remove_dir_all(&dir);
+    let builder = build_default_shell("zsh.exe", false, false);
     let args: Vec<String> = builder
         .get_argv()
         .iter()
