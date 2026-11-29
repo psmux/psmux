@@ -321,7 +321,15 @@ impl Drop for PsuedoCon {
 /// Whether this process's pseudo consoles are served by the inbox console host
 /// of Windows 10: kernel32's implementation on a build before 22000.
 fn inbox_host_of_windows_10() -> bool {
-    CONPTY.source == ConPtySource::Kernel32 && os_build_number().is_some_and(|b| b < 22000)
+    host_needs_input_hold(CONPTY.source, os_build_number())
+}
+
+/// The rule behind [`inbox_host_of_windows_10`], apart from the process state
+/// it reads: only kernel32's pseudo console on a known build below 22000.  An
+/// OpenConsole from PSMUX_CONPTY_DIR, Windows 11, and a build that cannot be
+/// read are left as they were.
+fn host_needs_input_hold(source: ConPtySource, build: Option<u32>) -> bool {
+    source == ConPtySource::Kernel32 && build.is_some_and(|b| b < 22000)
 }
 
 /// Returns true if the current Windows build supports ConPTY passthrough mode.
@@ -756,6 +764,28 @@ mod tests {
         // The other flags are load-bearing and must stay.
         assert_ne!(base_flags() & PSEUDOCONSOLE_RESIZE_QUIRK, 0);
         assert_ne!(base_flags() & PSEUDOCONSOLE_WIN32_INPUT_MODE, 0);
+    }
+
+    /// #1131: the input hold is for the inbox conhost of Windows 10 only.
+    /// Windows 11 builds, OpenConsole and an unreadable build keep the old
+    /// behaviour, so nothing changes for them.
+    #[test]
+    fn input_hold_is_only_for_the_windows_10_inbox_host() {
+        use ConPtySource::*;
+        for (source, build, want) in [
+            (Kernel32, Some(17763), true),  // Windows 10 1809, Server 2019
+            (Kernel32, Some(19045), true),  // Windows 10 22H2
+            (Kernel32, Some(20348), true),  // Server 2022
+            (Kernel32, Some(21999), true),
+            (Kernel32, Some(22000), false), // Windows 11 21H2
+            (Kernel32, Some(22631), false),
+            (Kernel32, Some(26200), false),
+            (Kernel32, None, false),
+            (Directory, Some(19045), false), // OpenConsole on Windows 10
+            (Directory, Some(26200), false),
+        ] {
+            assert_eq!(host_needs_input_hold(source, build), want, "{source:?} build {build:?}");
+        }
     }
 
     /// Unset PSMUX_CONPTY_DIR is the default and must still be kernel32.
