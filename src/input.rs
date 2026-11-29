@@ -2604,9 +2604,19 @@ pub(crate) fn ctrl_key_win32_seq(c: char, shift: bool) -> Option<String> {
     }
     let scan = crate::platform::mouse_inject::vk_to_scan(vk);
     let ctrl_state = LEFT_CTRL_PRESSED | if shift { SHIFT_PRESSED } else { 0 };
-    // UnicodeChar 0: a real Ctrl+digit press carries no character, and Far
-    // dispatches on the virtual key.
-    Some(win32_input_key_seq(vk, scan, 0, ctrl_state))
+    Some(win32_input_key_seq(vk, scan, ctrl_digit_record_char(c, shift), ctrl_state))
+}
+
+/// The character a real keyboard puts in the record of Ctrl (+ Shift) + `c`
+/// for the keys [`ctrl_key_win32_seq`] writes.  Measured with ToUnicodeEx on
+/// the US layout (0409): Ctrl+Shift+6 is Ctrl+^ and carries 0x1E, the C0 code
+/// tmux writes for C-^; every other Ctrl+digit and Ctrl+Shift+2 (Ctrl+@, NUL)
+/// carry 0.  Ctrl+Space keeps the 0 it has always been written with.  Far and
+/// PSReadLine dispatch on the virtual key, but a reader that takes the
+/// character saw NUL for Ctrl+^.
+#[cfg(windows)]
+pub(crate) fn ctrl_digit_record_char(c: char, shift: bool) -> u16 {
+    if shift && c == '6' { 0x1E } else { 0 }
 }
 
 /// Deliver Ctrl (+ Shift) + `c` to `p` as a real console key record when `p`
@@ -2685,7 +2695,7 @@ pub(crate) fn legacy_host_key_record(name: &str) -> Option<(u16, u16, u32)> {
                 return None;
             }
             let shift = if mods.contains(KeyModifiers::SHIFT) { SHIFT_PRESSED } else { 0 };
-            Some((vk, 0, LEFT_CTRL_PRESSED | shift))
+            Some((vk, ctrl_digit_record_char(c, shift != 0), LEFT_CTRL_PRESSED | shift))
         }
         KeyCode::Char(c) if mods == KeyModifiers::CONTROL && legacy_host_misreads_ctrl_letter(c) => {
             let c = c.to_ascii_lowercase();
@@ -5178,6 +5188,10 @@ mod tests_win10_extended_keys;
 #[cfg(all(test, windows))]
 #[path = "../tests-rs/test_typed_ctrl_letter_record.rs"]
 mod tests_typed_ctrl_letter_record;
+
+#[cfg(all(test, windows))]
+#[path = "../tests-rs/test_ctrl_shift_6_record_char.rs"]
+mod tests_ctrl_shift_6_record_char;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_input.rs"]
