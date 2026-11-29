@@ -84,7 +84,11 @@ if ($LASTEXITCODE -ne 0 -and "$out" -match "can't find pane") {
     Write-Fail "respawn-pane -t $id (gone pane) rc=$LASTEXITCODE out='$out' (expected can't find pane)"
 }
 
-$id2 = (& $PSMUX split-window -P -F '#{pane_id}' -t $SESSION -- cat 2>&1 | Out-String).Trim()
+# A pane started with no command runs the default shell, and respawn-pane with
+# no command reruns what the pane was created with (tmux semantics), so this
+# pane must be created without `-- cat` for the check below to be about the
+# default shell.
+$id2 = (& $PSMUX split-window -P -F '#{pane_id}' -t $SESSION 2>&1 | Out-String).Trim()
 Start-Sleep -Seconds 2
 & $PSMUX respawn-pane -k -t $id2 2>&1 | Out-Null
 Start-Sleep -Seconds 3
