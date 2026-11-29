@@ -318,6 +318,12 @@ impl Drop for PsuedoCon {
     }
 }
 
+/// Whether this process's pseudo consoles are served by the inbox console host
+/// of Windows 10: kernel32's implementation on a build before 22000.
+fn inbox_host_of_windows_10() -> bool {
+    CONPTY.source == ConPtySource::Kernel32 && os_build_number().is_some_and(|b| b < 22000)
+}
+
 /// Returns true if the current Windows build supports ConPTY passthrough mode.
 /// PSEUDOCONSOLE_PASSTHROUGH_MODE requires Windows 11 22H2 (build 22621+).
 /// On older Windows versions, the flag may be silently accepted but produce
@@ -464,6 +470,80 @@ impl PsuedoCon {
             result
         );
         Ok(())
+    }
+
+    /// The process of the console host that serves this pseudo console.
+    ///
+    /// An HPCON points at `{ hSignal, hPtyReference, hConPtyProcess }`, the
+    /// layout in Windows Terminal's winconpty.h, which kernel32 shares:
+    /// measured on 19045 and 26300 for kernel32, and on 26300 for
+    /// OpenConsole's conpty.dll, the third handle is the conhost (or
+    /// OpenConsole) that CreatePseudoConsole started.  The handle stays the
+    /// HPCON's and is not closed here.  `None` when the third handle does not
+    /// name a console host.
+    pub(crate) fn host_process(&self) -> Option<HANDLE> {
+        if self.con.is_null() || self.con == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let host = unsafe { *(self.con as *const HANDLE).add(2) };
+        if host.is_null() || host == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        if unsafe { winapi::um::winbase::QueryFullProcessImageNameW(host, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+            return None;
+        }
+        let image = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+        (image.ends_with("\\conhost.exe") || image.ends_with("\\openconsole.exe")).then_some(host)
+    }
+
+    /// Hands the console host a handle to the write end of its own input
+    /// pipe, so the host never reads that pipe as broken.
+    ///
+    /// The inbox console host of Windows 10 can deadlock while it shuts down
+    /// (measured on 19045, conhost 10.0.19041.5198; the code is the same in
+    /// the public source of that time, microsoft/terminal v0.7.3451.0).  Once
+    /// both of its pipes are broken, the thread that met the second break
+    /// ends the host (VtIo::_ShutdownIfNeeded, ServiceLocator::RundownAndExit),
+    /// and RundownAndExit first waits for the frame in progress
+    /// (Renderer::TriggerTeardown, WaitForPaintCompletionAndDisable(INFINITE)).
+    /// When that thread is the paint thread, inside the frame whose write has
+    /// just failed, it waits for its own frame, and the signal and I/O threads
+    /// then wait behind it: the host never exits.  The stacks of such a host,
+    /// read with its public symbols, show exactly that.
+    ///
+    /// It takes a program that still writes once the owner is gone, so one
+    /// outside the pane's job, which is what a Store pwsh starts (see
+    /// PaneJob).  `ping -t` there prints its statistics when the host tells it
+    /// to close: a server ended by TerminateProcess left that pane's conhost
+    /// running in 9 of 10 rounds, with no client and no owner.  A program that
+    /// writes nothing on its way out (`waitfor`) left it in 0 of 6, and so did
+    /// `ping -t` under Windows PowerShell and cmd, 0 of 8 each, whose programs
+    /// are in the job and end before they can write.
+    ///
+    /// With its input pipe held open the host is never in that state: a write
+    /// that fails drops the renderer and nothing more, and the host leaves
+    /// through its signal thread when the signal pipe breaks, as it does when
+    /// ClosePseudoConsole closes it or the owner dies, after the same
+    /// CTRL_CLOSE round: 0 of 5 rounds left a conhost, and `ping` ended as
+    /// before.  The handle carries no access and the host never uses it; it
+    /// goes when the host does.
+    pub(crate) fn keep_input_open_in_host(&self, input_write: HANDLE) -> bool {
+        let Some(host) = self.host_process() else { return false };
+        let mut held: HANDLE = ptr::null_mut();
+        unsafe { DuplicateHandle(GetCurrentProcess(), input_write, host, &mut held, 0, 0, 0) != 0 }
+    }
+
+    /// Does [`Self::keep_input_open_in_host`] for a host that needs it.
+    /// `PSMUX_NO_HOST_INPUT_HOLD=1` skips it, for diagnosis.
+    pub(crate) fn keep_input_open_on_windows_10(&self, input_write: HANDLE) {
+        if !inbox_host_of_windows_10() || std::env::var_os("PSMUX_NO_HOST_INPUT_HOLD").is_some_and(|v| v == "1") {
+            return;
+        }
+        let t = super::spawn_trace::now_us();
+        let ok = self.keep_input_open_in_host(input_write);
+        super::spawn_trace::step(t, || format!("openpty.host_holds_input ok={}", ok));
     }
 
     pub fn spawn_command(&self, cmd: CommandBuilder) -> anyhow::Result<WinChild> {

@@ -52,7 +52,9 @@ pub struct WinChild {
 /// inherited job, so a server wide job let pane processes escape.  Nor is the
 /// conhost put in a job: a conhost the kernel terminates skips the CTRL_CLOSE
 /// round it does when it exits on its own, and a client that ignores console
-/// errors (`ping -t`) then ran on.
+/// errors (`ping -t`) then ran on.  That exit could deadlock on Windows 10
+/// while such a client was still writing, and the conhost then stayed; see
+/// `PsuedoCon::keep_input_open_in_host` for what keeps it from that.
 ///
 /// BREAKAWAY_OK lets a process the pane starts leave on purpose
 /// (CREATE_BREAKAWAY_FROM_JOB): a psmux server started from inside a pane does,
