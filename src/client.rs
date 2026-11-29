@@ -5387,11 +5387,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 paste_seen_len = paste_pend.len();
                 paste_last_growth = if paste_pend.is_empty() { None } else { Some(Instant::now()) };
             }
-            // While a paste is held, the reader stamps each console record
-            // with when it arrived, so a key written after the paste is told
-            // apart from the paste's own backlog (issue #766, see
-            // `ssh_input::arrival`).
-            crate::ssh_input::arrival::set_tracking(!paste_pend.is_empty());
             if let Some(start) = paste_pend_start {
                 let elapsed = start.elapsed();
                 if paste_confirmed {
@@ -5789,21 +5784,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 paste_last_growth = if paste_pend.is_empty() { None } else { Some(Instant::now()) };
                             }
                             let quiet = paste_last_growth.map_or(Duration::MAX, |t| t.elapsed());
-                            // Keys are read many to a loop pass, so the top of
-                            // the loop is not enough: from the key after a
-                            // paste's head on, every record read is stamped.
-                            crate::ssh_input::arrival::set_tracking(!paste_pend.is_empty());
-                            // The gap as the console delivered it: where the
-                            // client drains a backlog more slowly than the
-                            // paste arrived, the key written after it is read
-                            // right behind the paste's last character, and
-                            // only its arrival shows the gap (issue #766).
-                            let arrived_after = crate::ssh_input::arrival::gap_before_last().unwrap_or_default();
-                            if stage2_paste_ended_by_new_key(paste_stage2, !paste_pend.is_empty(), quiet.max(arrived_after)) {
+                            if stage2_paste_ended_by_new_key(paste_stage2, !paste_pend.is_empty(), quiet) {
                                 if input_log_enabled() {
                                     input_log("paste", &format!(
-                                        "stage2 paste ended by a key after {} ms quiet ({} ms between arrivals), sending {} chars as send-paste before it",
-                                        quiet.as_millis(), arrived_after.as_millis(), paste_pend.len()));
+                                        "stage2 paste ended by a key after {} ms quiet, sending {} chars as send-paste before it",
+                                        quiet.as_millis(), paste_pend.len()));
                                 }
                                 paste_gesture.record(&paste_pend);
                                 let encoded = base64_encode(&paste_pend);
