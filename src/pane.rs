@@ -850,8 +850,10 @@ fn default_shell_name(command: Option<&str>, configured_shell: Option<&str>) -> 
             .and_then(|s| s.to_str())
             .unwrap_or(cmd)
             .to_string()
-    } else if let Some(shell) = configured_shell {
-        // Use configured default-shell name (space-aware)
+    } else if let Some(shell) = configured_shell.filter(|s| default_shell_resolves(s)) {
+        // Use configured default-shell name (space-aware). One that names no
+        // program is not what runs: the pane gets the default shell (see
+        // build_default_shell), so it takes the default shell's name below.
         let (prog, _) = resolve_shell_program(shell);
         std::path::Path::new(&prog)
             .file_stem()

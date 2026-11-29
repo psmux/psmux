@@ -41,7 +41,8 @@ function Test-DefaultShellPane([string]$ns, [string]$target, [string]$what) {
 }
 
 # 1. Cold: the config names the missing shell, new-session -d.
-Set-Content $env:PSMUX_CONFIG_FILE "set -g default-shell $MISSING"
+# automatic-rename off: the window names checked below are the ones given at creation.
+Set-Content $env:PSMUX_CONFIG_FILE "set -g default-shell $MISSING`nset -g automatic-rename off"
 $ns = "dsu1_$PID"; $namespaces += $ns
 $out = (& $PSMUX -L $ns new-session -d -s s -x 100 -y 20 2>&1 | Out-String).Trim()
 if ($LASTEXITCODE -eq 0) { Write-Pass "cold new-session succeeds" } else { Write-Fail "cold new-session rc=$LASTEXITCODE : $out" }
@@ -52,6 +53,12 @@ Test-DefaultShellPane $ns 's:1' 'the new window'
 $out = (& $PSMUX -L $ns split-window -t s:1 2>&1 | Out-String).Trim()
 if ($LASTEXITCODE -eq 0) { Write-Pass "split-window succeeds" } else { Write-Fail "split-window rc=$LASTEXITCODE : $out" }
 Test-DefaultShellPane $ns 's:1.1' 'the split pane'
+# The windows are named after the shell that runs, not the configured name.
+foreach ($w in 0, 1) {
+    $name = (& $PSMUX -L $ns display-message -p -t "s:$w" '#{window_name}' 2>&1 | Out-String).Trim()
+    if ($name -match '^(pwsh|powershell)$') { Write-Pass "window $w is named '$name'" }
+    else { Write-Fail "window $w is named '$name', expected the default shell's name" }
+}
 # A start directory on the fallback pane gets the PowerShell re-home, not
 # bash's: the pane must answer in it.
 $dir = Join-Path $work "start dir"; New-Item -ItemType Directory -Force $dir | Out-Null
