@@ -75,6 +75,7 @@ impl PtySystem for ConPtySystem {
             stdout_write,
         )?;
         super::spawn_trace::step(t_con, || "openpty.CreatePseudoConsole");
+        con.keep_input_open_on_windows_10(std::os::windows::io::AsRawHandle::as_raw_handle(&stdin_write) as _);
 
         let master = ConPtyMasterPty {
             inner: Arc::new(Mutex::new(Inner {
@@ -287,6 +288,7 @@ fn spawn_in(inner: &mut Inner, cmd: CommandBuilder) -> anyhow::Result<Box<dyn Ch
                     stdin_read,
                     stdout_write,
                 )?;
+                new_con.keep_input_open_on_windows_10(std::os::windows::io::AsRawHandle::as_raw_handle(&stdin_write) as _);
 
                 // Replace the ConPTY and pipe endpoints inside Inner.
                 // At this point nobody has cloned the reader or taken the
@@ -356,6 +358,74 @@ mod tests {
         for d in [msys, cyg, git, plain] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// Whether a pipe's read end still has a writer: PeekNamedPipe fails with
+    /// ERROR_BROKEN_PIPE once every handle to the write end is closed.
+    fn has_a_writer(read_end: &FileDescriptor) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        let mut available = 0u32;
+        unsafe {
+            winapi::um::namedpipeapi::PeekNamedPipe(
+                read_end.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            ) != 0
+        }
+    }
+
+    /// An HPCON names the console host that serves it, and the host can be
+    /// handed the write end of its own input pipe: the pipe then still has a
+    /// writer when the owner's handle is gone.  Without that it reads as
+    /// broken, which is half of what deadlocks the Windows 10 host (see
+    /// PsuedoCon::keep_input_open_in_host).
+    #[test]
+    fn a_console_host_can_hold_its_input_pipe_open() {
+        use std::os::windows::io::AsRawHandle;
+        for hold in [false, true] {
+            let (stdin_read, stdin_write) = create_pipe_with_buffer(4096).unwrap();
+            let (_stdout_read, stdout_write) = create_pipe_with_buffer(4096).unwrap();
+            let watch = stdin_read.try_clone().unwrap();
+            let con = PsuedoCon::new(COORD { X: 80, Y: 24 }, stdin_read, stdout_write).unwrap();
+            let host = con.host_process().expect("the HPCON names its console host");
+            let host_pid = unsafe { winapi::um::processthreadsapi::GetProcessId(host) };
+            assert_ne!(host_pid, 0);
+            assert_ne!(host_pid, std::process::id(), "the host is a process of its own");
+            if hold {
+                assert!(con.keep_input_open_in_host(stdin_write.as_raw_handle() as _), "the host took the handle");
+            }
+            assert!(has_a_writer(&watch), "the owner still holds the write end");
+            drop(stdin_write);
+            assert_eq!(has_a_writer(&watch), hold, "hold={hold}: the input pipe after the owner's write end closed");
+        }
+    }
+
+    /// A console host that holds its input pipe open still ends when its
+    /// pseudo console is closed: the signal pipe alone tells it, on every
+    /// Windows.
+    #[test]
+    fn a_host_that_holds_its_input_open_ends_with_its_pseudo_console() {
+        use std::os::windows::io::AsRawHandle;
+        let (stdin_read, stdin_write) = create_pipe_with_buffer(4096).unwrap();
+        let (stdout_read, stdout_write) = create_pipe_with_buffer(4096).unwrap();
+        let con = PsuedoCon::new(COORD { X: 80, Y: 24 }, stdin_read, stdout_write).unwrap();
+        assert!(con.keep_input_open_in_host(stdin_write.as_raw_handle() as _), "the host took the handle");
+        let host_pid = unsafe { winapi::um::processthreadsapi::GetProcessId(con.host_process().unwrap()) };
+        // A handle of our own to wait on: the HPCON's closes with it.
+        let waiter = unsafe {
+            winapi::um::processthreadsapi::OpenProcess(winapi::um::winnt::SYNCHRONIZE, 0, host_pid)
+        };
+        assert!(!waiter.is_null(), "a handle to the host");
+        // The far ends go first, as a dying owner's do, then the pseudo console.
+        drop(stdin_write);
+        drop(stdout_read);
+        drop(con);
+        let waited = unsafe { winapi::um::synchapi::WaitForSingleObject(waiter, 10_000) };
+        unsafe { winapi::um::handleapi::CloseHandle(waiter) };
+        assert_eq!(waited, 0, "the console host (pid {host_pid}) still runs 10 s after its pseudo console was closed");
     }
 
     fn master_for_test(cygwin_child: bool) -> ConPtyMasterPty {
