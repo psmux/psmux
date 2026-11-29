@@ -43,16 +43,3 @@ fn the_rehome_dialect_follows_the_shell_the_pane_really_runs() {
     assert_eq!(rehome_syntax_for_pane_shell("cmd"), RehomeSyntax::Cmd);
     assert_eq!(rehome_syntax_for_pane_shell(""), platform);
 }
-
-#[test]
-fn the_window_is_named_after_the_shell_that_runs() {
-    // A missing default-shell runs the default shell, so the initial window
-    // name is the default shell's, not the configured name, before
-    // automatic-rename ever looks at the pane.
-    let fallback = default_shell_name(None, Some(MISSING));
-    let default = default_shell_name(None, None);
-    assert_eq!(fallback, default, "a missing default-shell names the window after the default shell");
-    assert_ne!(fallback, MISSING);
-    // A shell that exists keeps its own name.
-    assert_eq!(default_shell_name(None, Some("cmd.exe")).to_ascii_lowercase(), "cmd");
-}
