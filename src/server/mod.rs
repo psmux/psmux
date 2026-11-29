@@ -190,6 +190,8 @@ fn shutdown_this_server(app: &mut AppState, session_guard: &mut Option<crate::pl
     // TerminateProcess is synchronous on Windows — processes are already dead.
     // Minimal delay for OS handle cleanup.
     std::thread::sleep(std::time::Duration::from_millis(10));
+    // Let one-shot replies already answered finish their close first.
+    crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
     std::process::exit(0);
 }
 
@@ -4403,6 +4405,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             crate::warm_pane_sync::reap_inflight_spares();
                             std::thread::sleep(std::time::Duration::from_millis(10));
                             app.pipe_panes.clear();
+                            // Let one-shot replies already answered finish their close first.
+                            crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
                             std::process::exit(0);
                         }
                     }
@@ -5830,6 +5834,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // are already dead.  Minimal delay for OS handle cleanup.
                     std::thread::sleep(std::time::Duration::from_millis(10));
                     app.pipe_panes.clear();
+                    // Let one-shot replies already answered finish their close first.
+                    crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
                     std::process::exit(0);
                 }
                 CtrlReq::HasSession(resp) => {
@@ -7789,6 +7795,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         crate::warm_pane_sync::reap_inflight_spares();
                         std::thread::sleep(std::time::Duration::from_millis(10));
                         app.pipe_panes.clear();
+                        // Let one-shot replies already answered finish their close first.
+                        crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
                         std::process::exit(0);
                     }
                 }
@@ -7889,6 +7897,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         crate::warm_pane_sync::reap_inflight_spares();
                         std::thread::sleep(std::time::Duration::from_millis(10));
                         app.pipe_panes.clear();
+                        // Let one-shot replies already answered finish their close first.
+                        crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
                         std::process::exit(0);
                     }
                 }
@@ -7945,6 +7955,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         crate::warm_pane_sync::reap_inflight_spares();
                         std::thread::sleep(std::time::Duration::from_millis(10));
                         app.pipe_panes.clear();
+                        // Let one-shot replies already answered finish their close first.
+                        crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
                         std::process::exit(0);
                     }
                 }
@@ -9866,6 +9878,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 tree::pane_kill::flush(Duration::from_secs(3));
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 app.pipe_panes.clear();
+                // Let one-shot replies already answered finish their close first.
+                crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
                 std::process::exit(0);
             }
         }

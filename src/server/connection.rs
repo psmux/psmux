@@ -250,6 +250,75 @@ fn refuse_auth(write_stream: &mut ReplyStream, r: &mut io::BufReader<TcpStream>,
     }
 }
 
+/// One-shot connections still on their way to a graceful close.
+///
+/// A command whose own hook ends the server (`set-hook after-split-window
+/// kill-session`) gets its reply from the server loop, which then runs the
+/// hook and exits. The connection thread was still between that reply and its
+/// shutdown/drain/close, so process exit tore the socket down and the client
+/// read a reset after the OK ack: `split-window` printed "no reply from server
+/// (the connection was reset after it answered)" and exited 1, 7 of 15 times.
+/// tmux finishes the command for its client before the session goes, and the
+/// client exits 0. So every server exit first lets these connections finish,
+/// for a bounded time (see [`wait_one_shot_replies`]).
+static ONE_SHOT_OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The first command line of each counted connection, for the server log when
+/// an exit gives up waiting on one.
+static ONE_SHOT_LINES: std::sync::Mutex<Vec<(std::thread::ThreadId, String)>> = std::sync::Mutex::new(Vec::new());
+
+thread_local! {
+    static ONE_SHOT_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Counts this thread's one-shot connection until it is dropped.
+struct OneShotGuard;
+
+impl OneShotGuard {
+    fn new(first_line: &str) -> Self {
+        if let Ok(mut v) = ONE_SHOT_LINES.lock() { v.push((std::thread::current().id(), first_line.trim().chars().take(80).collect())); }
+        ONE_SHOT_COUNTED.with(|c| c.set(true));
+        ONE_SHOT_OPEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        OneShotGuard
+    }
+}
+
+impl Drop for OneShotGuard {
+    fn drop(&mut self) {
+        release_one_shot();
+    }
+}
+
+/// Stop counting this thread's connection: for a handler that holds its
+/// connection open on purpose until the server exits (kill-server), which an
+/// exit must not wait for.
+fn release_one_shot() {
+    ONE_SHOT_COUNTED.with(|c| {
+        if c.replace(false) {
+            let me = std::thread::current().id();
+            if let Ok(mut v) = ONE_SHOT_LINES.lock() { v.retain(|(t, _)| *t != me); }
+            ONE_SHOT_OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+}
+
+/// Before the server exits: wait until every counted one-shot connection has
+/// closed, or `budget` has passed. Returns at once when none is open.
+pub(crate) fn wait_one_shot_replies(budget: Duration) {
+    let deadline = std::time::Instant::now() + budget;
+    while ONE_SHOT_OPEN.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let left = ONE_SHOT_OPEN.load(std::sync::atomic::Ordering::SeqCst);
+    if left > 0 && crate::debug_log::server_log_enabled() {
+        let lines = ONE_SHOT_LINES.lock().map(|v| v.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+        crate::debug_log::server_log("exit", &format!("gave up waiting on {left} one-shot connection(s): {lines}"));
+    }
+}
+
+/// How long a server exit waits for one-shot replies to close.
+pub(crate) const ONE_SHOT_EXIT_BUDGET: Duration = Duration::from_millis(300);
+
 /// A command's failure reply on a one-shot connection: `ERROR: <message>`, or
 /// `ERROR <message>` as the switch-client handlers answer.
 pub(crate) fn is_error_reply(text: &str) -> bool {
@@ -2457,6 +2526,8 @@ if r.read_line(&mut line).is_err() {
     return;
 }
 
+// A one-shot connection is counted until it closes (see ONE_SHOT_OPEN).
+let _one_shot = if line.trim() == "PERSISTENT" { None } else { Some(OneShotGuard::new(&line)) };
 // Check if client requests persistent connection mode
 if line.trim() == "PERSISTENT" {
     persistent = true;
@@ -4688,6 +4759,10 @@ match cmd {
         }
     }
     "kill-session" | "kill-ses" => {
+        // Like kill-server, this connection may be the one ending this
+        // server (directly, or through send_control_to_port to its own port),
+        // and it reads until the server is gone: the exit must not wait on it.
+        release_one_shot();
         // If -t <target> is given, kill that session instead of self.
         // The target may be specified without the -L socket-name namespace
         // prefix (e.g. "worker1" instead of "ns1__worker1"), so if the raw
@@ -6795,6 +6870,9 @@ match cmd {
             let all = args.iter().any(|a| *a == "-a" || *a == "--all");
             let _ = tx.send(CtrlReq::KillServerScoped(all));
         } else {
+            // The exit must not wait for this connection: it is held open
+            // until the server is gone, on purpose.
+            release_one_shot();
             let _ = tx.send(CtrlReq::KillServer);
             // Hold this one-shot connection open until the server exits: the
             // caller reads it until EOF and force-kills the pid 50ms after,
