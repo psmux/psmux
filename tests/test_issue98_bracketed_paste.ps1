@@ -22,6 +22,10 @@ function Write-Test { param($msg) Write-Host "[TEST] $msg" -ForegroundColor Whit
 
 $PSMUX = (Resolve-Path "$PSScriptRoot\..\target\release\psmux.exe" -ErrorAction SilentlyContinue).Path
 if (-not $PSMUX) { $PSMUX = (Resolve-Path "$PSScriptRoot\..\target\debug\psmux.exe" -ErrorAction SilentlyContinue).Path }
+# No build tree next to the tests (a copied tests folder, a test VM): the
+# binary the runner names, then psmux on PATH.
+if (-not $PSMUX -and $env:PSMUX_TEST_BIN) { $PSMUX = $env:PSMUX_TEST_BIN }
+if (-not $PSMUX) { $PSMUX = (Get-Command psmux -EA SilentlyContinue).Source }
 if (-not $PSMUX) { Write-Error "psmux binary not found. Build first: cargo build --release"; exit 1 }
 Write-Info "Using: $PSMUX"
 
