@@ -46,6 +46,11 @@ $WHEEL = Join-Path $root "wheel.exe"
 & $csc /nologo /out:$WHEEL "$PSScriptRoot\mouse_injector.cs" 2>&1 | Out-Null
 if (-not (Test-Path $CHILD) -or -not (Test-Path $CLICK) -or -not (Test-Path $DRAG) -or -not (Test-Path $WHEEL)) { Write-Host "could not build the C# helpers" -ForegroundColor Red; exit 1 }
 Write-Info ("psmux: {0}  ({1})" -f $PSMUX, ((& $PSMUX -V) -join ' '))
+# Windows 10 (a build before 22000 without PSMUX_CONPTY_DIR): the inbox host
+# hands a VT reader no mouse at all, so A's program cannot get a wheel report
+# there whatever psmux does; the tiled program must still get none.
+$build = [Environment]::OSVersion.Version.Build
+$win10 = $build -lt 22000 -and -not $env:PSMUX_CONPTY_DIR
 
 $MOUSE_ON = '\e[?1000h\e[?1006hready'
 $LOG_T = Join-Path $root "tiled.txt"
@@ -156,13 +161,15 @@ mode con cols=100 lines=30
     & $WHEEL $script:client up 2 30 12 | Out-Null
     Start-Sleep -Milliseconds 900
     $v = (Wheel-Reports $LOG_A '6[45]') - $vBefore
-    Check ($v -ge 2) "a vertical notch reaches A's program ($v reports)" "A's program got $v vertical wheel reports, want 2"
+    if ($win10) { Write-Info "Windows 10 inbox host: A's program gets no mouse here ($v vertical reports), not checked" }
+    else { Check ($v -ge 2) "a vertical notch reaches A's program ($v reports)" "A's program got $v vertical wheel reports, want 2" }
     $hBefore = Wheel-Reports $LOG_A '6[67]'
     & $WHEEL $script:client right 2 30 12 | Out-Null
     & $WHEEL $script:client left 1 30 12 | Out-Null
     Start-Sleep -Milliseconds 900
-    $h = (Wheel-Reports $LOG_A '6[67]') - $hBefore
-    Check ($h -ge 3) "a sideways notch reaches A's program ($h reports)" "A's program got $h horizontal wheel reports, want 3"
+    $hw = (Wheel-Reports $LOG_A '6[67]') - $hBefore
+    if ($win10) { Write-Info "Windows 10 inbox host: A's program gets no mouse here ($hw horizontal reports), not checked" }
+    else { Check ($hw -ge 3) "a sideways notch reaches A's program ($hw reports)" "A's program got $hw horizontal wheel reports, want 3" }
     $t = (Wheel-Reports $LOG_T '6[4-7]') - $tBefore
     Check ($t -eq 0) "the tiled program under A got no wheel" "the tiled program got $t wheel reports meant for A"
 
