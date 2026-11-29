@@ -119,12 +119,6 @@ set -g default-shell nu
 set -g default-shell wsl
 ```
 
-A bare name such as `bash` or `nu` is looked up on `PATH`. If `default-shell` names a program that
-cannot be found (for example a bare `bash` on a machine where Git for Windows is installed but put no
-`bash.exe` on `PATH`), new panes get psmux's default shell (pwsh, else Windows PowerShell) instead
-of failing, as tmux falls back to `/bin/sh`. Use the full path, such as
-`"C:/Program Files/Git/bin/bash.exe"`, to be sure of the shell you get.
-
 **Behaviour change:** a command string given to `split-window`, `new-window`,
 `respawn-pane` or `display-popup` now runs through `default-shell` when it is set, as in tmux. A binding written
 in PowerShell syntax needs `default-shell pwsh` or an explicit `pwsh -Command`. With
