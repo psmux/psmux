@@ -1074,8 +1074,23 @@ pub(crate) fn rehome_command(dir: &str, syntax: RehomeSyntax) -> String {
 /// [`rehome_syntax_for_shell`] from the effective `default-shell`); typing the
 /// wrong dialect leaves stray text on screen and the pane in the wrong
 /// directory (#600).
+/// The directory a claimed spare moves to for a requested `-c` directory.
+///
+/// A directory the pane cannot enter (it does not exist, or it is a UNC
+/// path) goes to the home directory, exactly as a cold spawn resolves it
+/// ([`crate::util::usable_start_dir`]) and as tmux does (spawn.c falls back
+/// to $HOME when the chdir fails). The spare used to be sent a `cd` to the
+/// missing directory, which failed, so the pane stayed wherever the pool had
+/// started it: the server's own working directory. `None` (home unusable
+/// too) leaves the spare where it is, as a cold spawn then sets no directory.
+pub(crate) fn rehome_target(dir: &str) -> Option<String> {
+    crate::util::usable_start_dir(dir).map(|p| p.to_string_lossy().into_owned())
+}
+
 pub(crate) fn silent_rehome(pane: &mut Pane, dir: &str, syntax: RehomeSyntax) {
     use std::io::Write as _;
+    let Some(target) = rehome_target(dir) else { return };
+    let dir: &str = &target;
     let cd_cmd = rehome_command(dir, syntax);
     // Remember where the pane was ASKED to be, and where its process actually
     // is right now, which is wherever the pool spawned it, i.e. the server's
@@ -2031,9 +2046,11 @@ pub fn spawn_warm_pane_from(pty_system: &dyn portable_pty::PtySystem, p: &WarmSp
     // operating system's share of `proc`; see portable_pty::last_spawn_create_us
     // for why a surge has to be judged on what is left.
     crate::warm_trace!(
-        "pool: spawned spare pane={} pid={:?} in {:.1}ms (pty {:.1}ms, proc {:.1}ms, console wait {:.1}ms, in CreateProcessW {:.1}ms)",
+        "pool: spawned spare pane={} pid={:?} env_shim={} boot={} in {:.1}ms (pty {:.1}ms, proc {:.1}ms, console wait {:.1}ms, in CreateProcessW {:.1}ms)",
         pane_id,
         child_pid,
+        p.env_shim,
+        p.boot != BootCommand::DefaultShell,
         t0.elapsed().as_micros() as f64 / 1000.0,
         t_openpty.as_micros() as f64 / 1000.0,
         t_spawn.as_micros() as f64 / 1000.0,
@@ -5983,3 +6000,6 @@ mod test_issue1115_cat_blocker_shell;
 #[cfg(test)]
 #[path = "../tests-rs/test_default_shell_runs_commands.rs"]
 mod test_default_shell_runs_commands;
+#[cfg(test)]
+#[path = "../tests-rs/test_rehome_missing_dir_home.rs"]
+mod test_rehome_missing_dir_home;

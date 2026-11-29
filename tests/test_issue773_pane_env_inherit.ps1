@@ -29,6 +29,24 @@
 # Run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests\test_issue773_pane_env_inherit.ps1
 
 $ErrorActionPreference = "Continue"
+
+# A long Windows user name gives an 8.3 %TEMP% (C:\Users\PSMUXT~1\...), while
+# psmux reports a directory in its long form, as the OS does for a process
+# cwd. Use the long form of %TEMP% (and %TMP%, which GetTempPath reads) so the
+# paths this suite builds and the paths psmux reports are spelled the same.
+if (-not ('LongPathT' -as [type])) {
+    Add-Type -Namespace '' -Name LongPathT -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetLongPathName(string s, System.Text.StringBuilder l, uint n);
+'@
+}
+foreach ($tv in 'TEMP', 'TMP') {
+    $tp = [Environment]::GetEnvironmentVariable($tv, 'Process')
+    if ($tp) {
+        $sb = New-Object System.Text.StringBuilder 1024
+        if ([LongPathT]::GetLongPathName($tp, $sb, 1024) -gt 0) { [Environment]::SetEnvironmentVariable($tv, $sb.ToString(), 'Process') }
+    }
+}
 $PSMUX = if ($env:PSMUX_TEST_BIN) { $env:PSMUX_TEST_BIN } else {
     $local = Resolve-Path "$PSScriptRoot\..\target\release\psmux.exe" -EA SilentlyContinue
     if ($local) { $local.Path } else { (Get-Command psmux -EA Stop).Source }

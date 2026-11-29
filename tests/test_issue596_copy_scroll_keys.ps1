@@ -32,6 +32,16 @@ $pass = 0
 $fail = 0
 $skip = 0
 
+# Where a one line scroll leaves the copy cursor's row. tmux's scroll-up and
+# scroll-down step window_copy_cursor_up and _down with scroll_only: vi keys
+# keep the cursor on its line, so it moves a row the other way as the view
+# moves, and emacs keys keep its screen row (tmux 3.8, measured). The cursor
+# is parked mid pane, so no edge stops it.
+function ScrollRow($mode, $row, [bool]$up) {
+    if ($mode -ne 'vi') { return $row }
+    if ($up) { return $row + 1 } else { return $row - 1 }
+}
+
 function Write-Pass($m) { Write-Host "[PASS] $m" -ForegroundColor Green; $script:pass++ }
 function Write-Fail($m) { Write-Host "[FAIL] $m" -ForegroundColor Red; $script:fail++ }
 function Write-Skip($m) { Write-Host "[SKIP] $m" -ForegroundColor Yellow; $script:skip++ }
@@ -123,24 +133,24 @@ foreach ($mode in @("vi", "emacs")) {
         Write-Fail "$mode : C-n expected row $($b.copy_cursor_row + 1) / offset $($b.scroll_offset), got row $($a.copy_cursor_row) / offset $($a.scroll_offset)"
     }
 
-    # C-Up: viewport up one line, cursor still.
+    # C-Up: viewport up one line; the cursor keeps its line (vi) or row (emacs).
     $b = $a
     & $PSMUX -L $SOCK send-keys -t $S "C-Up" 2>&1 | Out-Null; Start-Sleep -Milliseconds 250
     $a = Get-Leaf $S
-    if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-        Write-Pass "$mode : C-Up scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+    if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq (ScrollRow $mode $b.copy_cursor_row $true)) {
+        Write-Pass "$mode : C-Up scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
     } else {
-        Write-Fail "$mode : C-Up expected offset $($b.scroll_offset + 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+        Write-Fail "$mode : C-Up expected offset $($b.scroll_offset + 1) / row $(ScrollRow $mode $b.copy_cursor_row $true), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
     }
 
-    # C-Down: viewport back down one line, cursor still.
+    # C-Down: viewport back down one line, the same way.
     $b = $a
     & $PSMUX -L $SOCK send-keys -t $S "C-Down" 2>&1 | Out-Null; Start-Sleep -Milliseconds 250
     $a = Get-Leaf $S
-    if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-        Write-Pass "$mode : C-Down scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+    if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq (ScrollRow $mode $b.copy_cursor_row $false)) {
+        Write-Pass "$mode : C-Down scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
     } else {
-        Write-Fail "$mode : C-Down expected offset $($b.scroll_offset - 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+        Write-Fail "$mode : C-Down expected offset $($b.scroll_offset - 1) / row $(ScrollRow $mode $b.copy_cursor_row $false), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
     }
 
     # ── vi only scroll keys: C-y / C-e and K / J ──
@@ -169,19 +179,19 @@ foreach ($mode in @("vi", "emacs")) {
         $b = $a
         & $PSMUX -L $SOCK send-keys -t $S "K" 2>&1 | Out-Null; Start-Sleep -Milliseconds 250
         $a = Get-Leaf $S
-        if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-            Write-Pass "vi : K scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+        if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq (ScrollRow 'vi' $b.copy_cursor_row $true)) {
+            Write-Pass "vi : K scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
         } else {
-            Write-Fail "vi : K expected offset $($b.scroll_offset + 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+            Write-Fail "vi : K expected offset $($b.scroll_offset + 1) / row $(ScrollRow 'vi' $b.copy_cursor_row $true), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
         }
 
         $b = $a
         & $PSMUX -L $SOCK send-keys -t $S "J" 2>&1 | Out-Null; Start-Sleep -Milliseconds 250
         $a = Get-Leaf $S
-        if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-            Write-Pass "vi : J scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+        if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq (ScrollRow 'vi' $b.copy_cursor_row $false)) {
+            Write-Pass "vi : J scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
         } else {
-            Write-Fail "vi : J expected offset $($b.scroll_offset - 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+            Write-Fail "vi : J expected offset $($b.scroll_offset - 1) / row $(ScrollRow 'vi' $b.copy_cursor_row $false), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
         }
     } else {
         # emacs: C-e is still end-of-line, C-y / J / K are inert.
@@ -300,20 +310,20 @@ set PSMUX_NO_WARM=1
                 $b = $a
                 Send-TuiKeys "{RAW:26:00:0008}"; Start-Sleep -Milliseconds 500
                 $a = Get-Leaf $S
-                if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-                    Write-Pass "TUI Ctrl+Up scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+                if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq (ScrollRow 'vi' $b.copy_cursor_row $true)) {
+                    Write-Pass "TUI Ctrl+Up scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
                 } else {
-                    Write-Fail "TUI Ctrl+Up expected offset $($b.scroll_offset + 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+                    Write-Fail "TUI Ctrl+Up expected offset $($b.scroll_offset + 1) / row $(ScrollRow 'vi' $b.copy_cursor_row $true), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
                 }
 
                 # Ctrl+Down: VK_DOWN with LEFT_CTRL_PRESSED.
                 $b = $a
                 Send-TuiKeys "{RAW:28:00:0008}"; Start-Sleep -Milliseconds 500
                 $a = Get-Leaf $S
-                if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-                    Write-Pass "TUI Ctrl+Down scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+                if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq (ScrollRow 'vi' $b.copy_cursor_row $false)) {
+                    Write-Pass "TUI Ctrl+Down scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
                 } else {
-                    Write-Fail "TUI Ctrl+Down expected offset $($b.scroll_offset - 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+                    Write-Fail "TUI Ctrl+Down expected offset $($b.scroll_offset - 1) / row $(ScrollRow 'vi' $b.copy_cursor_row $false), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
                 }
 
                 # vi only scroll keys through real keystrokes. mode-keys defaults to
@@ -341,19 +351,19 @@ set PSMUX_NO_WARM=1
                 $b = $a
                 Send-TuiKeys "K"; Start-Sleep -Milliseconds 500
                 $a = Get-Leaf $S
-                if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-                    Write-Pass "TUI Shift+K scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+                if ($a.scroll_offset -eq ($b.scroll_offset + 1) -and $a.copy_cursor_row -eq (ScrollRow 'vi' $b.copy_cursor_row $true)) {
+                    Write-Pass "TUI Shift+K scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
                 } else {
-                    Write-Fail "TUI Shift+K expected offset $($b.scroll_offset + 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+                    Write-Fail "TUI Shift+K expected offset $($b.scroll_offset + 1) / row $(ScrollRow 'vi' $b.copy_cursor_row $true), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
                 }
 
                 $b = $a
                 Send-TuiKeys "J"; Start-Sleep -Milliseconds 500
                 $a = Get-Leaf $S
-                if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq $b.copy_cursor_row) {
-                    Write-Pass "TUI Shift+J scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row stayed $($a.copy_cursor_row)"
+                if ($a.scroll_offset -eq ($b.scroll_offset - 1) -and $a.copy_cursor_row -eq (ScrollRow 'vi' $b.copy_cursor_row $false)) {
+                    Write-Pass "TUI Shift+J scrolled $($b.scroll_offset) -> $($a.scroll_offset), cursor row now $($a.copy_cursor_row)"
                 } else {
-                    Write-Fail "TUI Shift+J expected offset $($b.scroll_offset - 1) / row $($b.copy_cursor_row), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
+                    Write-Fail "TUI Shift+J expected offset $($b.scroll_offset - 1) / row $(ScrollRow 'vi' $b.copy_cursor_row $false), got offset $($a.scroll_offset) / row $($a.copy_cursor_row)"
                 }
 
                 # Repeat the whole quartet to rule out a one shot fluke.

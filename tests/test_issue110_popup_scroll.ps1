@@ -79,7 +79,7 @@ try {
     Start-Sleep -Seconds 2
     $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
 
-    if ($cap -match "AFTER_POPUP_OK") {
+    if ($cap -match "(?m)^AFTER_POPUP_OK") {
         Write-Pass "1: Session functional after popup"
     } else {
         Write-Fail "1: Session not functional after popup. Got:`n$cap"
@@ -167,7 +167,7 @@ try {
     Start-Sleep -Seconds 2
     $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
 
-    if ($cap -match "MULTI_POPUP_OK") {
+    if ($cap -match "(?m)^MULTI_POPUP_OK") {
         Write-Pass "4: Session works after 3 sequential popups"
     } else {
         Write-Fail "4: Session broken after multiple popups. Got:`n$cap"

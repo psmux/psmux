@@ -550,7 +550,7 @@ To get tmux-style survival for intentionally backgrounded processes, opt out wit
 set -g @kill-descendants off
 ```
 
-Explicit `kill-pane`, `kill-window`, and `kill-session` always terminate the pane's full process tree regardless of this option. See the Dead Panes section in [configuration.md](configuration.md) for details.
+Explicit `kill-pane`, `kill-window`, `kill-session` and `kill-server` always terminate the pane's full process tree regardless of this option. If the server crashes, every pane's tree ends with it, as tmux's panes get SIGHUP; only a program started with `Start-Process` from the Store pwsh runs outside that tree and survives. See the Background Processes section in [configuration.md](configuration.md) for details.
 
 ### `default-terminal`: keep `xterm-256color` on Windows
 

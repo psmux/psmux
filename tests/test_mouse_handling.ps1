@@ -139,7 +139,7 @@ Start-Sleep -Milliseconds 500
 Psmux send-keys -t $SESSION "echo AFTER_MOUSE_CMDS" Enter
 Start-Sleep -Milliseconds 500
 $capture = (Psmux capture-pane -t $SESSION -p)
-$hasMarker = $capture | Where-Object { $_ -match "AFTER_MOUSE_CMDS" }
+$hasMarker = $capture | Where-Object { $_ -match "(?m)^AFTER_MOUSE_CMDS" }
 if ($hasMarker) { Write-Pass "Pane functional after mouse protocol area" } else { Write-Fail "Pane not functional" }
 
 # ============================================================

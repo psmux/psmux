@@ -121,7 +121,7 @@ if ($cmd -match "bash") {
 # Send a command and verify it works
 & $PSMUX send-keys -t $session 'echo ISSUE99_WORKS' Enter 2>&1 | Out-Null
 $output = Wait-PaneOutput $session '(?m)^ISSUE99_WORKS'
-if ($output -match "ISSUE99_WORKS") {
+if ($output -match "(?m)^ISSUE99_WORKS") {
     Write-Pass "Bash pane executes commands correctly"
 } else {
     Write-Fail "Bash pane did not produce expected output"
@@ -165,6 +165,15 @@ Start-Sleep -Seconds 1
 Write-Host ""
 Write-Test "3. default-shell with bare name: bash"
 
+# A bare `bash` is found on PATH like any program (on a typical host it is
+# System32's WSL launcher). Git for Windows puts only Git\cmd on PATH, which
+# holds no bash, so where nothing named bash is on PATH (a clean VM with Git
+# installed) tests 3 and 8 have nothing to run and are skipped.
+$bareBash = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $bareBash) {
+    Write-Host "[SKIP] no bash on PATH: a bare 'bash' default-shell cannot resolve here (tests 3 and 8)" -ForegroundColor Yellow
+} else {
+Write-Info "  bare 'bash' resolves to $($bareBash.Source)"
 Set-Content -Path $confPath -Value 'set -g default-shell bash'
 
 $session = "issue99_test3"
@@ -186,6 +195,7 @@ if ($LASTEXITCODE -eq 0) {
 
 & $PSMUX kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
+}
 
 # ============================================================
 # Test 4: new-window also uses bash when default-shell is set
@@ -310,7 +320,7 @@ Start-Sleep -Seconds 3
 # Check PSMUX_SESSION is set
 & $PSMUX send-keys -t $session 'echo "PSMUX=$PSMUX_SESSION"' Enter 2>&1 | Out-Null
 $output = Wait-PaneOutput $session '(?m)^PSMUX=.+'
-if ($output -match "PSMUX=.+") {
+if ($output -match "(?m)^PSMUX=.+") {
     Write-Pass "PSMUX_SESSION is set in bash pane"
 } else {
     Write-Fail "PSMUX_SESSION not set in bash pane"
@@ -320,7 +330,7 @@ if ($output -match "PSMUX=.+") {
 # Check TMUX is set
 & $PSMUX send-keys -t $session 'echo "TMUX_VAR=$TMUX"' Enter 2>&1 | Out-Null
 $output = Wait-PaneOutput $session '(?m)^TMUX_VAR=.+'
-if ($output -match "TMUX_VAR=.+") {
+if ($output -match "(?m)^TMUX_VAR=.+") {
     Write-Pass "TMUX env var is set in bash pane"
 } else {
     Write-Fail "TMUX env var not set in bash pane"
@@ -400,6 +410,9 @@ Start-Sleep -Seconds 1
 Write-Host ""
 Write-Test "8. Runtime set-option with bare bash name"
 
+if (-not $bareBash) {
+    Write-Host "[SKIP] no bash on PATH (see test 3)" -ForegroundColor Yellow
+} else {
 $session = "issue99_test8"
 & $PSMUX new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 3
@@ -420,6 +433,7 @@ if ($cmd.Trim() -match "bash|wsl|conhost") {
 
 & $PSMUX kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
+}
 
 # ============================================================
 # CLEANUP — restore original config

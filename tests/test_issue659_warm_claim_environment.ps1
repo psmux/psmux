@@ -74,7 +74,22 @@ foreach ($v in 'PSMUX_SESSION_NAME','PSMUX_SESSION','PSMUX_PANE','TMUX','TMUX_PA
 $NS        = "e659"                       # isolated namespace, never the default one
 $PSMUX_DIR = Split-Path $PSMUX -Parent
 $DATA      = Join-Path $env:USERPROFILE ".psmux"
-$rig       = Join-Path $env:TEMP ("psmux659-" + [guid]::NewGuid().ToString('N').Substring(0,8))
+# A long Windows user name gives an 8.3 %TEMP% (C:\Users\PSMUXT~1\...), while a
+# pane reports its directory in the long form. Derive every path from the long
+# form of %TEMP% so the comparisons below compare the same spelling.
+if (-not ('LongPath402' -as [type])) {
+    Add-Type -Namespace '' -Name LongPath402 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetLongPathName(string s, System.Text.StringBuilder l, uint n);
+'@
+}
+function Get-LongPath([string]$p) {
+    $sb = New-Object System.Text.StringBuilder 1024
+    if ([LongPath402]::GetLongPathName($p, $sb, 1024) -gt 0) { return $sb.ToString() }
+    return $p
+}
+$tempLong = Get-LongPath $env:TEMP
+$rig       = Join-Path $tempLong ("psmux659-" + [guid]::NewGuid().ToString('N').Substring(0,8))
 $seedCwd   = Join-Path $rig 'seed'
 $clientCwd = Join-Path $rig 'client'
 $probe     = Join-Path $rig 'probe.ps1'

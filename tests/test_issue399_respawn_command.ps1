@@ -84,14 +84,18 @@ if ($LASTEXITCODE -ne 0 -and "$out" -match "can't find pane") {
     Write-Fail "respawn-pane -t $id (gone pane) rc=$LASTEXITCODE out='$out' (expected can't find pane)"
 }
 
-$id2 = (& $PSMUX split-window -P -F '#{pane_id}' -t $SESSION -- cat 2>&1 | Out-String).Trim()
+# A pane started with no command runs the default shell, and respawn-pane with
+# no command reruns what the pane was created with (tmux semantics), so this
+# pane must be created without `-- cat` for the check below to be about the
+# default shell.
+$id2 = (& $PSMUX split-window -P -F '#{pane_id}' -t $SESSION 2>&1 | Out-String).Trim()
 Start-Sleep -Seconds 2
 & $PSMUX respawn-pane -k -t $id2 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 & $PSMUX send-keys -t $id2 "echo SHELL_ALIVE_MARKER" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 $cap2 = & $PSMUX capture-pane -t $id2 -p 2>&1 | Out-String
-if ($cap2 -match "SHELL_ALIVE_MARKER") { Write-Pass "default-shell respawn still works (no regression)" }
+if ($cap2 -match '(?m)^SHELL_ALIVE_MARKER') { Write-Pass "default-shell respawn still works (no regression)" }
 else { Write-Fail "default-shell respawn broke" }
 
 Cleanup

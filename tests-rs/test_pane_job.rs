@@ -112,6 +112,22 @@ fn a_held_pane_child_keeps_running() {
 }
 
 #[test]
+fn a_released_pane_job_lets_what_the_pane_started_outlive_the_drop() {
+    // `@kill-descendants off`: a pane whose shell exits on its own releases its
+    // job before psmux drops it, so a program it backgrounded keeps running.
+    // Before, the armed job ended it on the drop anyway.
+    let _env = crate::util::lock_test_env();
+    let (pair, mut child, cmd_pid, ping_pid) = spawn_cmd_ping();
+    assert!(portable_pty::win::release_pane_job(child.as_mut()), "the pane child has a job to release");
+    drop(child);
+    std::thread::sleep(Duration::from_millis(1000));
+    let survived = process_is_alive(ping_pid);
+    crate::platform::process_kill::kill_pid_tree(cmd_pid);
+    drop(pair);
+    assert!(survived, "after release_pane_job the dropped child's ping keeps running");
+}
+
+#[test]
 fn the_pane_job_can_be_turned_off() {
     // PSMUX_NO_PANE_JOB=1 is the diagnosis switch: the child then outlives the
     // drop exactly as it did before the job existed.

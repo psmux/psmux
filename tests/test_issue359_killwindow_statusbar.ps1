@@ -76,49 +76,47 @@ $h=[IntPtr]::Zero; for($i=0;$i -lt 25;$i++){$h=[W359]::Find([uint32]$cpid);if($h
 & $PSMUX select-window -t "${S}:0" 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
-# capture ONLY the top status row (thin strip) to avoid pane-cursor noise
-function CaptureRow($file){
-  [W359]::ShowWindow($h,3)|Out-Null;[W359]::BringWindowToTop($h)|Out-Null;[W359]::SetForegroundWindow($h)|Out-Null
-  [W359]::SetWindowPos($h,[IntPtr](-1),0,0,0,0,3)|Out-Null; Start-Sleep -Milliseconds 700
-  $r=New-Object W359+RECT;[W359]::GetWindowRect($h,[ref]$r)|Out-Null
-  $w=$r.Right-$r.Left
-  [W359]::SetWindowPos($h,[IntPtr](-2),0,0,0,0,3)|Out-Null
-  $b=New-Object System.Drawing.Bitmap $w,30
-  $g=[System.Drawing.Graphics]::FromImage($b)
-  $g.CopyFromScreen($r.Left,$r.Top+44,0,0,(New-Object System.Drawing.Size($w,30)),[System.Drawing.CopyPixelOperation]::SourceCopy)
-  $g.Dispose();$b.Save($file,[System.Drawing.Imaging.ImageFormat]::Png);$b.Dispose()
-}
-function DiffFraction($f1,$f2){
-  $a=[System.Drawing.Bitmap]::FromFile($f1); $b=[System.Drawing.Bitmap]::FromFile($f2)
-  $w=[Math]::Min($a.Width,$b.Width); $hh=[Math]::Min($a.Height,$b.Height)
-  $diff=0; $tot=$w*$hh
-  for($y=0;$y -lt $hh;$y+=2){ for($x=0;$x -lt $w;$x+=2){
-    $pa=$a.GetPixel($x,$y); $pb=$b.GetPixel($x,$y)
-    if([Math]::Abs($pa.R-$pb.R)+[Math]::Abs($pa.G-$pb.G)+[Math]::Abs($pa.B-$pb.B) -gt 60){ $diff++ }
-  }}
-  $a.Dispose(); $b.Dispose()
-  return [double]$diff / ($tot/4.0)
+# Read the status row the attached client drew, from its console buffer
+# (tests/conread.cs): a screen capture at a fixed pixel offset depends on the
+# window's title bar height and missed the status row on some hosts (it took
+# the bottom 4 pixels of it plus the first pane row, a 0.06% to 0.14% diff
+# with the window list correctly updated).
+$csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$CONREAD = "$OUT\conread359.exe"
+if (-not (Test-Path $CONREAD)) { & $csc /nologo /optimize /out:$CONREAD "$PSScriptRoot\conread.cs" 2>&1 | Out-Null }
+function StatusRow {
+  for ($k = 0; $k -lt 10; $k++) {
+    $o = @(& $CONREAD $cpid -c 2>$null)
+    # Line 0 is the CURSOR line; the status bar is on top (status-position top).
+    if ($o.Count -gt 1) { return "$($o[1])" }
+    Start-Sleep -Milliseconds 100
+  }
+  return ''
 }
 
 # settle paint, baseline
-& $INJ $cpid "^b{SLEEP:250}{ESC}" 2>&1 | Out-Null
+if (Test-Path $INJ) { & $INJ $cpid "^b{SLEEP:250}{ESC}" 2>&1 | Out-Null }
 Start-Sleep -Milliseconds 1200
-CaptureRow "$OUT\base.png"
-# kill middle window from separate process; NO input to the attached client
-& $PSMUX kill-window -t "${S}:1" 2>&1 | Out-Null
-Start-Sleep -Seconds 2
-CaptureRow "$OUT\afterkill.png"
-
-# With the bug present the status bar does not repaint at all -> the captured row
-# is pixel-frozen (diff ~0%). With the fix the bar repaints (window list text
-# changes, plus the clock ticks), giving a clear non-zero diff. 0.2% cleanly
-# separates "frozen" (bug) from "repainted" (fixed).
-$frac = DiffFraction "$OUT\base.png" "$OUT\afterkill.png"
-Write-Host ("  status-row pixel diff after kill (no input): {0:P2}" -f $frac)
-if ($frac -gt 0.002) {
-    Write-Pass "Layer2: status bar repainted on its own after kill-window (diff $([math]::Round($frac*100,2))%)"
+$base = StatusRow
+Write-Host "  status row before: [$($base.Trim())]"
+if ($base -notmatch '1:w1') {
+    Write-Fail "Layer2: could not read the window list from the attached client (row: [$($base.Trim())])"
 } else {
-    Write-Fail "Layer2: status bar STALE after kill-window (diff $([math]::Round($frac*100,2))%) -- bug #359 present"
+    # kill middle window from separate process; NO input to the attached client
+    & $PSMUX kill-window -t "${S}:1" 2>&1 | Out-Null
+    $row = ''
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt 3000) {
+        $row = StatusRow
+        if ($row -notmatch 'w1' -and $row -match '0:w0' -and $row -match '2:w2') { break }
+        Start-Sleep -Milliseconds 100
+    }
+    Write-Host "  status row after:  [$($row.Trim())] ($($sw.ElapsedMilliseconds) ms)"
+    if ($row -notmatch 'w1' -and $row -match '0:w0' -and $row -match '2:w2') {
+        Write-Pass "Layer2: status bar repainted on its own after kill-window ($($sw.ElapsedMilliseconds) ms, no input)"
+    } else {
+        Write-Fail "Layer2: status bar STALE after kill-window -- bug #359 present (row: [$($row.Trim())])"
+    }
 }
 
 & $PSMUX kill-session -t $S 2>&1 | Out-Null

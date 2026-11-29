@@ -11,6 +11,14 @@ $PSMUX = if ($env:PSMUX_BIN) { $env:PSMUX_BIN } else { (Get-Command psmux -EA St
 $SESSION = "scroll_ctrl_277"
 $psmuxDir = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPROFILE\.psmux" }
 $mouseInjector = "$env:TEMP\psmux_mouse_injector.exe"
+# Build the injector when no earlier suite has left it in TEMP (a fresh VM or
+# a run with -Only this suite), from tests\mouse_injector.cs as the other
+# wheel suites do.
+if (-not (Test-Path $mouseInjector)) {
+    $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (-not (Test-Path $csc)) { $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) "csc.exe" }
+    & $csc /nologo /optimize "/out:$mouseInjector" (Join-Path $PSScriptRoot "mouse_injector.cs") 2>&1 | Out-Null
+}
 # The alt-screen app here is a Python detector reading its input as VT bytes.
 # The Windows 10 inbox conhost (build 19045) keeps its ?1049h and mouse DECSET
 # to itself and drops an SGR report written to the pane, so it gets no wheel
@@ -113,7 +121,7 @@ Start-Sleep -Seconds 4
 
 # Verify we have content
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match "SCROLL_LINE") {
+if ($cap -match "SCROLL_LINE_\d") {
     Write-Pass "Scrollback content generated"
 } else {
     Write-Fail "No scrollback content"

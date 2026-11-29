@@ -33,7 +33,7 @@ function Stop-MarkerProcs($token) {
 # marker process from a second window's shell, exit that shell, report whether
 # the marker survived. Cleans up the session; caller cleans up the marker.
 function Invoke-Scenario {
-    param([string]$Session, [string]$Token, [string]$OptionValue)
+    param([string]$Session, [string]$Token, [string]$OptionValue, [string]$Shell)
     & $PSMUX kill-session -t $Session 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
     & $PSMUX new-session -d -s $Session 2>&1 | Out-Null
@@ -43,6 +43,10 @@ function Invoke-Scenario {
     if ($OptionValue) {
         & $PSMUX set-option -t $Session -g "@kill-descendants" $OptionValue 2>&1 | Out-Null
         Start-Sleep -Milliseconds 500
+    }
+    if ($Shell) {
+        & $PSMUX set-option -t $Session -g default-shell $Shell 2>&1 | Out-Null
+        Start-Sleep -Milliseconds 300
     }
     & $PSMUX new-window -t $Session 2>&1 | Out-Null
     Start-Sleep -Seconds 2
@@ -74,6 +78,19 @@ $resB = Invoke-Scenario -Session "kdesc_off" -Token $tokenB -OptionValue "off"
 if ($resB -eq "SURVIVED") { Write-Pass "off preserves backgrounded descendant (tmux semantics)" }
 else { Write-Fail "off expected SURVIVED, got: $resB" }
 Stop-MarkerProcs $tokenB
+
+# --- Part B2: off, from an unpackaged shell (Windows PowerShell) ---
+# The pane's armed job (KILL_ON_JOB_CLOSE) ended the grandchild when the pane
+# was dropped, @kill-descendants off or not, whenever the pane shell's children
+# stay in its job: every unpackaged shell. Only a Store pwsh's Start-Process
+# children escaped it, which is why Part B passed on a host with Store pwsh as
+# the default shell and failed in a VM with an MSI pwsh.
+Write-Host "`n[Test B2] @kill-descendants off from Windows PowerShell: grandchild survives" -ForegroundColor Yellow
+$tokenB2 = "KDESC_OFF_WP_$(Get-Random)"
+$resB2 = Invoke-Scenario -Session "kdesc_offwp" -Token $tokenB2 -OptionValue "off" -Shell "powershell"
+if ($resB2 -eq "SURVIVED") { Write-Pass "off preserves the descendant of an unpackaged shell" }
+else { Write-Fail "off from Windows PowerShell expected SURVIVED, got: $resB2" }
+Stop-MarkerProcs $tokenB2
 
 # --- Part C: option round-trips through set-option/show-options ---
 Write-Host "`n[Test C] option round-trip via show-options" -ForegroundColor Yellow

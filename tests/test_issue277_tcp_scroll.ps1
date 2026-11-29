@@ -72,7 +72,7 @@ Start-Sleep -Seconds 5
 
 # Verify scrollback exists
 $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($cap -match "SLINE_") {
+if ($cap -match "(?m)^SLINE_\d+") {
     Write-Host "  [INFO] Scrollback content present" -ForegroundColor DarkGray
 } else {
     Write-Fail "No scrollback content generated"

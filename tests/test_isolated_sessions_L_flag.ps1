@@ -53,7 +53,7 @@ if ($ls -match '\(attached\)') { Write-Pass "bare -L session is attached" } else
 & $PSMUX -L $NSBARE send-keys -t 0 "echo BARE_MARK_4242" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $cap = & $PSMUX -L $NSBARE capture-pane -t 0 -p 2>&1 | Out-String
-if ($cap -match 'BARE_MARK_4242') { Write-Pass "commands run inside bare -L session" } else { Write-Fail "no output in bare -L session" }
+if ($cap -match '(?m)^BARE_MARK_4242') { Write-Pass "commands run inside bare -L session" } else { Write-Fail "no output in bare -L session" }
 try { Stop-Process -Id $p.Id -Force -EA SilentlyContinue } catch {}
 & $PSMUX -L $NSBARE kill-server 2>&1 | Out-Null
 
@@ -79,8 +79,8 @@ Write-Host "`n[Test 4] command output stays isolated" -ForegroundColor Yellow
 Start-Sleep -Seconds 2
 $rcap = & $PSMUX -L $NS1 capture-pane -t db -p 2>&1 | Out-String
 $bcap = & $PSMUX -L $NS2 capture-pane -t web -p 2>&1 | Out-String
-if ($rcap -match 'NS1_DB_111' -and $rcap -notmatch 'NS2_WEB_222') { Write-Pass "$NS1/db has only its own output" } else { Write-Fail "$NS1/db output leaked" }
-if ($bcap -match 'NS2_WEB_222' -and $bcap -notmatch 'NS1_DB_111') { Write-Pass "$NS2/web has only its own output" } else { Write-Fail "$NS2/web output leaked" }
+if ($rcap -match '(?m)^NS1_DB_111' -and $rcap -notmatch 'NS2_WEB_222') { Write-Pass "$NS1/db has only its own output" } else { Write-Fail "$NS1/db output leaked" }
+if ($bcap -match '(?m)^NS2_WEB_222' -and $bcap -notmatch 'NS1_DB_111') { Write-Pass "$NS2/web has only its own output" } else { Write-Fail "$NS2/web output leaked" }
 
 # === TEST 5: multiple sessions within one namespace ===
 Write-Host "`n[Test 5] multiple sessions per namespace" -ForegroundColor Yellow
@@ -96,7 +96,7 @@ if (-not $pa.HasExited) { Write-Pass "attach window alive" } else { Write-Fail "
 & $PSMUX -L $NS1 send-keys -t db "echo REATTACH_333" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $rcap2 = & $PSMUX -L $NS1 capture-pane -t db -p 2>&1 | Out-String
-if ($rcap2 -match 'REATTACH_333') { Write-Pass "attached session is interactive" } else { Write-Fail "attach not driving session" }
+if ($rcap2 -match '(?m)^REATTACH_333') { Write-Pass "attached session is interactive" } else { Write-Fail "attach not driving session" }
 try { Stop-Process -Id $pa.Id -Force -EA SilentlyContinue } catch {}
 
 # === TEST 7: kill-session within a namespace ===

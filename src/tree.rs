@@ -971,6 +971,11 @@ pub fn prune_exited(
                         // processes (see AppState::kill_descendants_on_exit).
                         if kill_descendants {
                             crate::platform::process_kill::kill_process_tree(&mut p.child);
+                        } else {
+                            // The pane's armed job would end them all the same
+                            // when the pane is dropped below.
+                            #[cfg(windows)]
+                            portable_pty::win::release_pane_job(p.child.as_mut());
                         }
                         (None, 0)
                     }

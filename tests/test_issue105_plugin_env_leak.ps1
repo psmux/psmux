@@ -78,7 +78,7 @@ try {
     # Try to read $env:@plugin — should be empty/error
     # PowerShell can't even reference $env:@plugin without ${} syntax,
     # so we check if the variable exists via Get-ChildItem
-    & $PSMUX send-keys -t $SESSION 'Get-ChildItem env: | Where-Object { $_.Name -match "plugin" } | ForEach-Object { Write-Output "LEAKED=$($_.Name)=$($_.Value)" }; Write-Output "CHECK_DONE"' Enter
+    & $PSMUX send-keys -t $SESSION 'Get-ChildItem env: | Where-Object { $_.Name -match "plugin" } | ForEach-Object { Write-Output "LEAKED=$($_.Name)=$($_.Value)" }; Write-Output ("CHECK_"+"DONE")' Enter
     Start-Sleep -Seconds 3
     $cap = Capture-Pane $SESSION
 
@@ -108,7 +108,7 @@ try {
     & $PSMUX split-window -h -t $SESSION 2>&1 | Out-Null
     Start-Sleep -Seconds 4
 
-    & $PSMUX send-keys -t $SESSION 'Get-ChildItem env: | Where-Object { $_.Name -match "custom" } | ForEach-Object { Write-Output "LEAKED=$($_.Name)=$($_.Value)" }; Write-Output "CHECK_DONE"' Enter
+    & $PSMUX send-keys -t $SESSION 'Get-ChildItem env: | Where-Object { $_.Name -match "custom" } | ForEach-Object { Write-Output "LEAKED=$($_.Name)=$($_.Value)" }; Write-Output ("CHECK_"+"DONE")' Enter
     Start-Sleep -Seconds 3
     $cap = Capture-Pane $SESSION
 
@@ -277,7 +277,7 @@ try {
     & $PSMUX split-window -h -t $SESSION 2>&1 | Out-Null
     Start-Sleep -Seconds 4
 
-    & $PSMUX send-keys -t $SESSION 'Get-ChildItem env: | Where-Object { $_.Name -match "plugin" } | ForEach-Object { Write-Output "LEAKED=$($_.Name)" }; Write-Output "APPEND_CHECK"' Enter
+    & $PSMUX send-keys -t $SESSION 'Get-ChildItem env: | Where-Object { $_.Name -match "plugin" } | ForEach-Object { Write-Output "LEAKED=$($_.Name)" }; Write-Output ("APPEND_"+"CHECK")' Enter
     Start-Sleep -Seconds 3
     $cap = Capture-Pane $SESSION
 

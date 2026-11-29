@@ -89,8 +89,8 @@ Start-Sleep -Seconds 2
 
 $cap1 = & $PSMUX capture-pane -t "${SESSION}:0.1" -p 2>&1 | Out-String
 $cap2 = & $PSMUX capture-pane -t "${SESSION}:0.2" -p 2>&1 | Out-String
-if ($cap1 -match "PANE1_AFTER_3MIN") { Log "Pane 1 still responsive" } else { Log "Pane 1 NOT responsive" }
-if ($cap2 -match "PANE2_AFTER_3MIN") { Log "Pane 2 still responsive" } else { Log "Pane 2 NOT responsive" }
+if ($cap1 -match "(?m)^PANE1_AFTER_3MIN") { Log "Pane 1 still responsive" } else { Log "Pane 1 NOT responsive" }
+if ($cap2 -match "(?m)^PANE2_AFTER_3MIN") { Log "Pane 2 still responsive" } else { Log "Pane 2 NOT responsive" }
 
 # Try fresh attach
 Log "Testing fresh attach"

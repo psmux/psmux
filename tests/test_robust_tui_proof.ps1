@@ -207,7 +207,7 @@ try {
     & psmux -L $NS send-keys -t $sessA Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $capA = (& psmux -L $NS capture-pane -p -t $sessA 2>&1) -join "`n"
-    if ($capA -match "TUI_MARKER") {
+    if ($capA -match '(?m)^TUI_MARKER') {
         Write-Pass "A4: send-keys 'echo TUI_MARKER' Enter -> capture-pane contains TUI_MARKER"
     } else {
         Write-Fail "A4: send-keys 'echo TUI_MARKER' -> capture-pane did NOT contain TUI_MARKER"

@@ -299,7 +299,7 @@ if ($LASTEXITCODE -ne 0) {
 
     # TUI Check 3: send-keys + capture-pane to verify pane is functional
     Write-Host "`n[TUI 3] send-keys + capture-pane" -ForegroundColor Yellow
-    & $PSMUX send-keys -t $SESSION_TUI "echo PANE_FUNCTIONAL_221" Enter 2>&1 | Out-Null
+    & $PSMUX send-keys -t $SESSION_TUI "echo ('PANE_FUNCTIONAL'+'_221')" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $captured = & $PSMUX capture-pane -t $SESSION_TUI -p 2>&1 | Out-String
     if ($captured -match "PANE_FUNCTIONAL_221") { Write-Pass "TUI: pane captures output" }

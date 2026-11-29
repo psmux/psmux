@@ -108,7 +108,7 @@ Log ("After fresh attach, pane count = " + $paneCount2 + " (took " + $sw.Elapsed
 & $PSMUX send-keys -t "${SESSION}:0.1" "echo MARKER_AFTER_FRESH_ATTACH" Enter
 Start-Sleep -Seconds 2
 $cap = & $PSMUX capture-pane -t "${SESSION}:0.1" -p 2>&1 | Out-String
-if ($cap -match "MARKER_AFTER_FRESH_ATTACH") {
+if ($cap -match "(?m)^MARKER_AFTER_FRESH_ATTACH") {
     Log "PASS: send-keys delivered after fresh attach"
 } else {
     Log "FAIL: send-keys not delivered after fresh attach"

@@ -44,7 +44,6 @@ fn ordinary_control_bytes_are_unchanged_on_a_latched_pane() {
     let (mut app, recorder) = fixture(true);
     pane(&mut app).win32_input_latched = true;
     for (key, byte) in [
-        ("C-w", 0x17),
         ("C-c", 0x03),
         ("C-/", 0x1f),
         ("C-S--", 0x1f),
@@ -53,6 +52,11 @@ fn ordinary_control_bytes_are_unchanged_on_a_latched_pane() {
         send_key_to_active(&mut app, key).unwrap();
         assert_eq!(recorder.take(), [byte], "{key}");
     }
+    // A Ctrl+letter other than C-c goes as the record `send-keys C-w` writes
+    // (#305) on this host, latched or not: the bare byte reached a record
+    // reader as another key for C-h, C-i, C-j and C-m.
+    send_key_to_active(&mut app, "C-w").unwrap();
+    assert_eq!(recorder.take(), crate::input::ctrl_letter_win32_seq('w').unwrap().into_bytes(), "C-w");
 }
 
 #[test]

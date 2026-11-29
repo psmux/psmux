@@ -1350,7 +1350,9 @@ set -g @kill-descendants off
 
 Notes:
 
-- This only affects panes whose shell exits on its own. Explicit `kill-pane`, `kill-window`, and `kill-session` always terminate the pane's full process tree.
+- This only affects panes whose shell exits on its own. Explicit `kill-pane`, `kill-window`, `kill-session` and `kill-server` always terminate the pane's full process tree.
+- It works the same whatever the pane's shell is (Windows PowerShell, or pwsh from the Store or an MSI). Up to psmux 3.4.0 it only worked from the Store pwsh: from any other shell the background children were ended anyway.
+- When the server itself goes away without a clean shutdown (it crashes, or is ended with Task Manager), psmux cannot run any code, so each pane's process tree ends with it, like a tmux server's panes getting SIGHUP. A program a pane started with `Start-Process` is part of that tree from Windows PowerShell and from an MSI pwsh, whatever `@kill-descendants` says. From the Store pwsh it is not: Windows starts it outside the pane's process tree, so it keeps running. A program that has to outlive a crashed server should be started detached on purpose, for example as a scheduled task or a service.
 - With `remain-on-exit on` the pane is kept instead of pruned, so no sweep happens either way until the pane is actually closed.
 - Recognized off values: `off`, `0`, `false`, `no`. Anything else, including unset, keeps the sweep enabled.
 

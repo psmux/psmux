@@ -116,7 +116,11 @@ P set-option -g scroll-enter-copy-mode on | Out-Null
 Wheel-Up 5
 $mode = (P display-message -t $SESS -p '#{pane_in_mode}')
 $sp1 = (P display-message -t $SESS -p '#{scroll_position}')
-& $INJ $client.Id "l" | Out-Null
+# h (cursor-left) moves the cursor without moving the view. l would not do:
+# after the wheel the cursor sits at the end of a line on the last row, and
+# cursor-right goes on from there to the next line, which scrolls the view
+# down a line, as tmux 3.8 does (15 then 14).
+& $INJ $client.Id "h" | Out-Null
 Start-Sleep -Milliseconds 800
 $mode2 = (P display-message -t $SESS -p '#{pane_in_mode}')
 $sp2 = (P display-message -t $SESS -p '#{scroll_position}')

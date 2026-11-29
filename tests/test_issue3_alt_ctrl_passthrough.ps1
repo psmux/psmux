@@ -45,6 +45,15 @@ function Wait-Session($name, $timeout = 12) {
     return $false
 }
 
+# The handler builds its marker from two halves, so the bind command that is
+# echoed on the screen never contains it: before, the check matched the echo
+# itself whenever the 140 column wrap left the word whole (it depends on the
+# length of the prompt's path), and passed with the key never delivered.
+# Wrapped lines are joined before the check, so the inserted marker counts
+# wherever the wrap falls.
+function Split-Marker([string]$m) { "'" + $m.Substring(0, 4) + "' + '" + $m.Substring(4) + "'" }
+function Seen([string]$cap, [string]$m) { ($cap -replace '\r?\n', '') -match [regex]::Escape($m) }
+
 function Capture($target) {
     & $PSMUX capture-pane -t $target -p 2>&1 | Out-String
 }
@@ -74,7 +83,7 @@ Cleanup
 if (-not (Wait-Session $SESSION)) { F "L1a: session did not start"; exit 1 }
 Start-Sleep -Seconds 1
 
-$bindAlt = "Set-PSReadLineKeyHandler -Key Alt+x -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert('$MARKER_ALT') }"
+$bindAlt = "Set-PSReadLineKeyHandler -Key Alt+x -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert($(Split-Marker $MARKER_ALT)) }"
 & $PSMUX send-keys -t $SESSION $bindAlt Enter 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1200
 
@@ -86,7 +95,7 @@ $cap1a = Capture $SESSION
 I "Pane (last 6 lines):"
 ($cap1a -split "`n" | Select-Object -Last 6) | ForEach-Object { I "  |$_|" }
 
-if ($cap1a -match [regex]::Escape($MARKER_ALT)) {
+if (Seen $cap1a $MARKER_ALT) {
     P "L1a: Alt+x reached PSReadLine handler - marker '$MARKER_ALT' found"
 } else {
     F "L1a: Alt+x NOT received by handler - marker missing (Alt passthrough broken)"
@@ -105,7 +114,7 @@ if (-not (Wait-Session $SESSION)) { F "L1b: session did not start" }
 else {
     Start-Sleep -Seconds 1
 
-    $bindCtrl = "Set-PSReadLineKeyHandler -Key Ctrl+x -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert('$MARKER_CTRL') }"
+    $bindCtrl = "Set-PSReadLineKeyHandler -Key Ctrl+x -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert($(Split-Marker $MARKER_CTRL)) }"
     & $PSMUX send-keys -t $SESSION $bindCtrl Enter 2>&1 | Out-Null
     Start-Sleep -Milliseconds 1200
 
@@ -116,7 +125,7 @@ else {
     I "Pane (last 6 lines):"
     ($cap1b -split "`n" | Select-Object -Last 6) | ForEach-Object { I "  |$_|" }
 
-    if ($cap1b -match [regex]::Escape($MARKER_CTRL)) {
+    if (Seen $cap1b $MARKER_CTRL) {
         P "L1b: Ctrl+x reached PSReadLine handler - marker '$MARKER_CTRL' found"
     } else {
         F "L1b: Ctrl+x NOT received by handler - marker missing (Ctrl passthrough broken)"
@@ -181,7 +190,7 @@ else {
     P "L2: attached psmux PID=$($proc.Id) alive"
 
     # Register Alt+x handler via send-keys (CLI path — injector garbles long strings)
-    $bindStr = "Set-PSReadLineKeyHandler -Key Alt+x -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert('$MARKER_ALT') }"
+    $bindStr = "Set-PSReadLineKeyHandler -Key Alt+x -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert($(Split-Marker $MARKER_ALT)) }"
     & $PSMUX send-keys -t $SESSION $bindStr Enter 2>&1 | Out-Null
     Start-Sleep -Milliseconds 1800
 
@@ -197,7 +206,7 @@ else {
     I "Pane (last 6 lines):"
     ($cap2 -split "`n" | Select-Object -Last 6) | ForEach-Object { I "  |$_|" }
 
-    if ($cap2 -match [regex]::Escape($MARKER_ALT)) {
+    if (Seen $cap2 $MARKER_ALT) {
         P "L2: Alt+x marker found in pane during attached TUI session"
     } else {
         F "L2: Alt+x marker NOT found during attached TUI session"
@@ -222,7 +231,7 @@ if ($proc3.HasExited) { F "L3: psmux exited before injection" }
 else {
     P "L3: attached psmux PID=$($proc3.Id)"
     $markerCtrlJ = 'CtrlJFired3'
-    $bindCtrlJ = "Set-PSReadLineKeyHandler -Key Ctrl+j -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert('$markerCtrlJ') }"
+    $bindCtrlJ = "Set-PSReadLineKeyHandler -Key Ctrl+j -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::Insert($(Split-Marker $markerCtrlJ)) }"
     # Register via send-keys (reliable for long strings); then inject ^j via WriteConsoleInput
     & $PSMUX send-keys -t $SESSION $bindCtrlJ Enter 2>&1 | Out-Null
     Start-Sleep -Milliseconds 1800
@@ -235,7 +244,7 @@ else {
     I "Pane (last 6 lines):"
     ($cap3 -split "`n" | Select-Object -Last 6) | ForEach-Object { I "  |$_|" }
 
-    if ($cap3 -match [regex]::Escape($markerCtrlJ)) {
+    if (Seen $cap3 $markerCtrlJ) {
         P "L3: injected Ctrl+J reached handler - '$markerCtrlJ' found (Ctrl passthrough confirmed on TUI path)"
     } else {
         F "L3: injected Ctrl+J NOT received - marker missing"

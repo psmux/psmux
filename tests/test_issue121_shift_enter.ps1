@@ -145,7 +145,7 @@ Start-Sleep -Milliseconds 200
 & $PSMUX send-keys -t $SESSION Enter 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1500
 $capture = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($capture -match "test121") {
+if ($capture -match "(?m)^test121") {
     Write-Pass "9: Plain Enter works (echo output captured)"
 } else {
     Write-Fail "9: Plain Enter may not have worked - 'test121' not in capture. Got:`n$capture"

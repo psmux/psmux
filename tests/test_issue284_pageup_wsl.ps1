@@ -100,7 +100,7 @@ Write-Host "`n[Test 6] send-keys Home/End produce correct escape sequences in Po
 Start-Sleep -Seconds 2
 $captured = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
 if ($captured -match "PREFIX_echo TESTMARKER") { Write-Pass "Home key moved cursor to start of line" }
-elseif ($captured -match "TESTMARKER") { Write-Pass "Home key was sent (command executed)" }
+elseif ($captured -match "(?m)^TESTMARKER") { Write-Pass "Home key was sent (command executed)" }
 else { Write-Fail "Home key test inconclusive, capture: $captured" }
 
 # === TEST 7: send-keys End sends correct escape sequence ===

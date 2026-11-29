@@ -78,6 +78,12 @@ function Invoke-CargoTestBounded {
     Push-Location "$PSScriptRoot\.."
     $dir = (Get-Location).Path
     Pop-Location
+    # A machine with the suites but no Rust toolchain (a farm VM gets the
+    # source tree and a built psmux, not cargo) cannot run the unit tests.
+    if (-not (Get-Command cargo -EA SilentlyContinue) -or -not (Test-Path (Join-Path $dir 'Cargo.toml'))) {
+        Write-Host "  [SKIP] ${Label}: cargo or Cargo.toml not available here" -ForegroundColor Yellow
+        return @{ Completed = $false; Output = "" }
+    }
     $job = Start-Job -ScriptBlock {
         param($dir, $filter)
         Set-Location $dir

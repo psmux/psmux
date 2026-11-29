@@ -173,7 +173,7 @@ Write-Host "`n[C] Session functional after OSC 9;4 stream" -ForegroundColor Yell
 & $PSMUX send-keys -t $SESSION 'echo POST_TUI_PROOF' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $capPost = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($capPost -match 'POST_TUI_PROOF') {
+if ($capPost -match '(?m)^POST_TUI_PROOF') {
     Pass "Pane responsive after OSC 9;4 traffic"
 } else {
     FailX "Pane unresponsive after OSC 9;4 traffic"

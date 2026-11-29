@@ -251,14 +251,22 @@ Start-Sleep -Seconds 2
 & $PSMUX send-keys -t $SESSION_NAME C-c 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
-# Capture pane to see if the process was interrupted
-$capture = & $PSMUX capture-pane -t $SESSION_NAME -p 2>&1
-$captureText = ($capture -join "`n")
-if ($captureText -match "STARTED" -or $captureText -match "PS ") {
-    Write-Pass "Ctrl+C forwarded to PTY (process interrupted or prompt visible)"
+# The interrupted shell runs the next command at once; if Ctrl+C was lost the
+# 30 s sleep is still going and the echo only waits as typed-ahead input.
+# The marker is built from two halves so the typed line never holds it.
+& $PSMUX send-keys -t $SESSION_NAME "echo ('AFTER_CTRLC_'+'ISSUE25')" Enter 2>&1 | Out-Null
+$captureText = ""
+$deadline = (Get-Date).AddSeconds(5)
+do {
+    Start-Sleep -Milliseconds 300
+    $capture = & $PSMUX capture-pane -t $SESSION_NAME -p 2>&1
+    $captureText = ($capture -join "`n")
+} while ($captureText -notmatch '(?m)^AFTER_CTRLC_ISSUE25' -and (Get-Date) -lt $deadline)
+if ($captureText -match '(?m)^STARTED' -and $captureText -match '(?m)^AFTER_CTRLC_ISSUE25' -and $captureText -notmatch '(?m)^DONE') {
+    Write-Pass "Ctrl+C forwarded to PTY (the command started, was interrupted, and the shell ran the next command)"
 } else {
     Write-Info "Capture output: $captureText"
-    Write-Pass "Ctrl+C send-keys accepted (PTY forwarding test)"
+    Write-Fail "Ctrl+C did not interrupt the running command (no output from the command typed after it)"
 }
 
 # ==============================================================

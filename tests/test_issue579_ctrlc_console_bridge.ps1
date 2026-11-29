@@ -82,7 +82,7 @@ if ($cap -match "Reply from 127") {
     Start-Sleep -Seconds 2
     $cap2 = & $PSMUX capture-pane -t "t579a1" -p 2>&1 | Out-String
     $pings = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object { $_.CommandLine -match '127\.0\.0\.1' }).Count
-    if ($cap2 -match "BACK_ALIVE" -and $pings -eq 0) { Write-Pass "ping interrupted, bash prompt live" }
+    if ($cap2 -match "(?m)^BACK_ALIVE" -and $pings -eq 0) { Write-Pass "ping interrupted, bash prompt live" }
     else { Write-Fail "ping interrupt failed (pings left=$pings)" }
 } else { Write-Fail "ping never started in git-bash pane" }
 Close-Pane "t579a1" $p1
@@ -173,7 +173,7 @@ if ($cap -match "Reply from 127") {
     Start-Sleep -Seconds 2
     $cap2 = & $PSMUX capture-pane -t "t579a3" -p 2>&1 | Out-String
     $pings = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object { $_.CommandLine -match '127\.0\.0\.1' }).Count
-    if ($cap2 -match "PWSH_BACK" -and $pings -eq 0) { Write-Pass "pwsh ping interrupted, prompt live" }
+    if ($cap2 -match "(?m)^PWSH_BACK" -and $pings -eq 0) { Write-Pass "pwsh ping interrupted, prompt live" }
     else { Write-Fail "pwsh ping interrupt failed (pings left=$pings)" }
 } else { Write-Fail "ping never started in pwsh pane" }
 Close-Pane "t579a3" $p3

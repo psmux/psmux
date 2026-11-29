@@ -253,7 +253,7 @@ try {
     Start-Sleep -Seconds 2
     $cap = Capture-Pane $SESSION
 
-    if ($cap -match "ALIVE_AFTER_KILL") {
+    if ($cap -match "(?m)^ALIVE_AFTER_KILL") {
         Write-Pass "4: send-keys works after killing non-active pane"
     } else {
         Write-Fail "4: send-keys output not found. Got:`n$cap"
@@ -354,10 +354,10 @@ try {
     Start-Sleep -Seconds 2
     $cap = Capture-Pane $SESSION
 
-    if ($cap -match "GRID_OK" -and $count -eq 3) {
+    if ($cap -match "(?m)^GRID_OK" -and $count -eq 3) {
         Write-Pass "6: 4→3 panes, active pane accepts input after non-active kill"
     } else {
-        Write-Fail "6: panes=$count, output match=$(if($cap -match 'GRID_OK'){'yes'}else{'no'})"
+        Write-Fail "6: panes=$count, output match=$(if($cap -match '(?m)^GRID_OK'){'yes'}else{'no'})"
     }
 } catch {
     if ($_.ToString() -ne "skip") { Write-Fail "6: Exception: $_" }
@@ -403,10 +403,10 @@ try {
     Start-Sleep -Seconds 2
     $cap = Capture-Pane $SESSION
 
-    if ($count2 -eq 1 -and $cap -match "LAST_PANE_OK") {
+    if ($count2 -eq 1 -and $cap -match "(?m)^LAST_PANE_OK") {
         Write-Pass "7: Progressive kill down to 1 pane, still functional"
     } else {
-        Write-Fail "7: count=$count2, output match=$(if($cap -match 'LAST_PANE_OK'){'yes'}else{'no'})"
+        Write-Fail "7: count=$count2, output match=$(if($cap -match '(?m)^LAST_PANE_OK'){'yes'}else{'no'})"
     }
 } catch {
     if ($_.ToString() -ne "skip") { Write-Fail "7: Exception: $_" }

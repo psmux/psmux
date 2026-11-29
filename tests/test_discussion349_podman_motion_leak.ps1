@@ -119,7 +119,7 @@ Write-Host "`n[Test 4] container session healthy after motion storm" -Foreground
 & $PSMUX send-keys -t $SESSION "echo DISC349_ALIVE" Enter
 Start-Sleep -Seconds 2
 $cap3 = (& $PSMUX capture-pane -t $SESSION -p 2>&1) | Out-String
-if ($cap3 -match 'DISC349_ALIVE') { Write-Pass "container shell still executes commands" }
+if ($cap3 -match '(?m)^DISC349_ALIVE') { Write-Pass "container shell still executes commands" }
 else { Write-Fail "container shell unresponsive after motion" }
 
 & $PSMUX has-session -t $SESSION 2>$null

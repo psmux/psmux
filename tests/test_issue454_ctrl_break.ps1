@@ -84,7 +84,7 @@ else { Write-Fail "session died on Ctrl+Break" }
 & $PSMUX send-keys -t $s1 "echo SHELL_ALIVE_1" Enter
 Start-Sleep -Seconds 2
 $cap1 = & $PSMUX capture-pane -t $s1 -p 2>&1 | Out-String
-if ($cap1 -match "SHELL_ALIVE_1") { Write-Pass "shell still executes commands after Ctrl+Break" }
+if ($cap1 -match "(?m)^SHELL_ALIVE_1") { Write-Pass "shell still executes commands after Ctrl+Break" }
 else { Write-Fail "shell unresponsive after Ctrl+Break" }
 & $PSMUX kill-session -t $s1 2>&1 | Out-Null
 try { if (-not $p1.HasExited) { Stop-Process -Id $p1.Id -Force -EA SilentlyContinue } } catch {}
@@ -125,7 +125,7 @@ else { Write-Fail "immune program still running after Ctrl+Break ($($immStillUp.
 & $PSMUX send-keys -t $s2 "echo SHELL_BACK_2" Enter
 Start-Sleep -Seconds 2
 $cap2b = & $PSMUX capture-pane -t $s2 -p 2>&1 | Out-String
-if ($cap2b -match "SHELL_BACK_2") { Write-Pass "shell returned to prompt after killing the program" }
+if ($cap2b -match "(?m)^SHELL_BACK_2") { Write-Pass "shell returned to prompt after killing the program" }
 else { Write-Fail "shell did not return to prompt" }
 & $PSMUX kill-session -t $s2 2>&1 | Out-Null
 try { if (-not $p2.HasExited) { Stop-Process -Id $p2.Id -Force -EA SilentlyContinue } } catch {}

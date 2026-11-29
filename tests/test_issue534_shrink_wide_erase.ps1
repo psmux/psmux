@@ -152,7 +152,7 @@ if (Test-Alive $SESSION) {
         } else {
             Write-Fail "Pane did not grow back, still $w columns"
         }
-        & $PSMUX send-keys -t "${SESSION}.0" "echo REGROW_MARKER" Enter 2>&1 | Out-Null
+        & $PSMUX send-keys -t "${SESSION}.0" "echo ('REGROW'+'_MARKER')" Enter 2>&1 | Out-Null
         Start-Sleep -Seconds 3
         # Strip line breaks before matching so a wrap cannot fake a failure.
         $cap = (& $PSMUX capture-pane -t "${SESSION}.0" -p 2>&1 | Out-String) -replace "`r|`n",""

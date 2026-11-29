@@ -36,12 +36,23 @@ Write-Host "binary: $PSMUX" -ForegroundColor Cyan
 
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) { $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) "csc.exe" }
+if (-not (Test-Path $csc)) { Write-Host "SKIP: no csc.exe (.NET Framework 4 compiler) here, so the click and key injectors cannot be built" -ForegroundColor Yellow; exit 0 }
 $clickInj = Join-Path $TMP "click.exe"
 $keyInj = Join-Path $TMP "keys.exe"
 foreach ($pair in @(@($clickInj,"click_injector.cs"),@($keyInj,"injector.cs"))) {
     $src = Join-Path $PSScriptRoot $pair[1]
-    if (-not (Test-Path $pair[0])) { & $csc /nologo /optimize /out:$($pair[0]) $src 2>&1 | Out-Null }
-    if (-not (Test-Path $pair[0])) { Write-Host "FATAL: cannot compile $($pair[1])" -ForegroundColor Red; exit 1 }
+    # A copy of this suite without its helper sources used to report only
+    # "cannot compile", which reads like a broken compiler.
+    if (-not (Test-Path $src)) { Write-Host "SKIP: $($pair[1]) is not next to this suite ($src); run it from a full tests folder" -ForegroundColor Yellow; exit 0 }
+    # $TMP outlives the run, so an exe built from an older source would be
+    # reused forever; rebuild whenever the source is newer.
+    if ((Test-Path $pair[0]) -and (Get-Item $pair[0]).LastWriteTimeUtc -lt (Get-Item $src).LastWriteTimeUtc) { Remove-Item $pair[0] -Force }
+    if (-not (Test-Path $pair[0])) { $cscOut = & $csc /nologo /optimize /out:$($pair[0]) $src 2>&1 }
+    if (-not (Test-Path $pair[0])) {
+        Write-Host "SKIP: csc could not build $($pair[1]):" -ForegroundColor Yellow
+        $cscOut | Select-Object -First 15 | ForEach-Object { Write-Host "  $_" }
+        exit 0
+    }
 }
 
 $conf = Join-Path $TMP "cancelname.conf"
@@ -174,7 +185,7 @@ if (-not $cli) {
     & $PSMUX send-keys -t $SB "echo STILL_ALIVE" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
     $cap = (& $PSMUX capture-pane -t $SB -p 2>&1 | Out-String)
-    if ($cap -match "STILL_ALIVE") { Write-Pass "pane still accepts input after the click" }
+    if ($cap -match "(?m)^STILL_ALIVE") { Write-Pass "pane still accepts input after the click" }
     else { Write-Fail "pane stopped echoing after the click" }
     try { Stop-Process -Id $cpid -Force -EA SilentlyContinue } catch {}
 }

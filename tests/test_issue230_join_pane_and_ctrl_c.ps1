@@ -499,7 +499,7 @@ Start-Sleep -Seconds 5
 
 # Verify it is running
 $capPS = & $PSMUX capture-pane -t $S -p 2>&1 | Out-String
-$psRunning = $capPS -match "RUNNING"
+$psRunning = $capPS -match "(?m)^RUNNING \d"
 Write-Host "    PS loop running: $psRunning"
 
 # Send C-c
@@ -511,7 +511,7 @@ $capPSAfter = & $PSMUX capture-pane -t $S -p 2>&1 | Out-String
 & $PSMUX send-keys -t $S "echo AFTER_CTRL_C" Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $capPSFinal = & $PSMUX capture-pane -t $S -p 2>&1 | Out-String
-$psPromptBack = $capPSFinal -match "AFTER_CTRL_C"
+$psPromptBack = $capPSFinal -match "(?m)^AFTER_CTRL_C"
 
 if ($psPromptBack) {
     Write-Pass "send-keys C-c stopped PowerShell loop (prompt returned, echo worked)"

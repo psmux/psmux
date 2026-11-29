@@ -54,7 +54,12 @@ $script:Opened = @()
 $script:Namespaces = @()
 
 function Start-Client($ns, [string[]]$cmd) {
-    $argv = @('-L', $ns, '-f', $conf, 'new-session', '-s', 'p', '-x', '100', '-y', '30', '--') + $cmd
+    # Start-Process joins -ArgumentList without quoting, so a path with a
+    # space (pwsh in C:\Program Files\PowerShell\7) reached psmux as two
+    # arguments and the pane never started pwsh: Test 3 failed with "pwsh
+    # never printed PSRL_READY" wherever pwsh is not the Store install.
+    $argv = @('-L', $ns, '-f', $conf, 'new-session', '-s', 'p', '-x', '100', '-y', '30', '--') +
+        @($cmd | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
     $p = Start-Process -FilePath $PSMUX -PassThru -ArgumentList $argv
     $script:Opened += $p
     $script:Namespaces += $ns

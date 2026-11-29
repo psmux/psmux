@@ -2949,6 +2949,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 Ok(wp) if p.boot == crate::pane::BootCommand::DefaultShell => {
                     app.warm_pane.push(wp);
                     let sync = crate::warm_pane_sync::for_post_config(&app);
+                    crate::warm_trace!("pool: post-config early pane={} spawned env_shim={} config env_shim={} -> {}", p.pane_id, p.env_shim, app.env_shim, match &sync {
+                        crate::warm_pane_sync::WarmPaneSync::Respawn(r) | crate::warm_pane_sync::WarmPaneSync::RespawnKeepInflight(r) => r,
+                        crate::warm_pane_sync::WarmPaneSync::Patch(_) => "patch",
+                        crate::warm_pane_sync::WarmPaneSync::Noop => "noop",
+                    });
                     crate::warm_pane_sync::apply(&mut app, &*pty_system, sync);
                 }
                 Ok(mut wp) => {
@@ -5328,13 +5333,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                                     // tmux's control byte.
                                                     send_text_to_active(&mut app, &String::from(ctrl as char))?;
                                                 } else {
-                                                    let vk = crate::platform::mouse_inject::char_to_vk(c);
-                                                    let scan = crate::platform::mouse_inject::vk_to_scan(vk);
-                                                    let u_char = (c.to_ascii_lowercase() as u16) & 0x1F;
-                                                    const LEFT_CTRL_PRESSED: u32 = 0x0008;
-                                                    let seq = crate::input::win32_input_key_seq(
-                                                        vk, scan, u_char, LEFT_CTRL_PRESSED,
-                                                    );
+                                                    let seq = crate::input::ctrl_letter_win32_seq(c)
+                                                        .unwrap_or_else(|| String::from(ctrl as char));
                                                     send_text_to_active(&mut app, &seq)?;
                                                     // Writing this LATCHES the receiving ConPTY into
                                                     // win32 input mode for good: conhost stops

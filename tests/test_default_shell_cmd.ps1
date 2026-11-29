@@ -101,7 +101,7 @@ if ($cmd -match "cmd") {
 & $PSMUX send-keys -t $session 'echo CMD_TEST_WORKS' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
-if ($output -match "CMD_TEST_WORKS") {
+if ($output -match '(?m)^CMD_TEST_WORKS') {
     Write-Pass "cmd.exe pane executes commands correctly"
 } else {
     Write-Fail "cmd.exe pane did not produce expected output"
@@ -230,7 +230,9 @@ Start-Sleep -Seconds 3
 & $PSMUX send-keys -t $session 'echo PSMUX=%PSMUX_SESSION%' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
-if ($output -match "PSMUX=.+") {
+# cmd.exe prints an unset variable as its own name, so the literal
+# %PSMUX_SESSION% means the variable is NOT set.
+if ($output -match '(?m)^PSMUX=[^\r\n]+' -and $output -notmatch '(?m)^PSMUX=%PSMUX_SESSION%') {
     Write-Pass "PSMUX_SESSION is set in cmd.exe pane"
 } else {
     Write-Fail "PSMUX_SESSION not set in cmd.exe pane"
@@ -240,7 +242,7 @@ if ($output -match "PSMUX=.+") {
 & $PSMUX send-keys -t $session 'echo TMUX_VAR=%TMUX%' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
 $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
-if ($output -match "TMUX_VAR=.+") {
+if ($output -match '(?m)^TMUX_VAR=[^\r\n]+' -and $output -notmatch '(?m)^TMUX_VAR=%TMUX%') {
     Write-Pass "TMUX env var is set in cmd.exe pane"
 } else {
     Write-Fail "TMUX env var not set in cmd.exe pane"

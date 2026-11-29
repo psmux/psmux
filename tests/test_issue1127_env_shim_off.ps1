@@ -19,6 +19,9 @@
 #   * The line read by `source-file`: the config parser set app.env_shim, but
 #     the check that respawns the pool after a sourced file did not look at it.
 #
+# 3fc05c6a and d2e59b17 fixed the config file, source-file and run-time cases
+# upstream. The claim is the case left, and the suite keeps checking all four.
+#
 # Every check asks a pane whether the function exists once its prompt is up.
 # The spare pool stays on (no PSMUX_NO_WARM), since that is where the stale
 # panes came from.
