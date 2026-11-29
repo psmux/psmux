@@ -9,6 +9,10 @@
 // (the Windows 10 inbox host, and some VMs), in which case nothing reading
 // records can tell the CR from a newline at the end of the paste.
 // The first line, "ready", tells conpty_paste766 the reader is up.
+// records766.exe <logfile> single: read the way crossterm 0.29 and the #742
+// tap do, one record per round of WaitForSingleObject(0),
+// GetNumberOfConsoleInputEvents, PeekConsoleInputW(1) and ReadConsoleInputW(1),
+// to time what one record a read costs on a host.
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -19,6 +23,10 @@ class Records766
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetStdHandle(int n);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetConsoleMode(IntPtr h, out uint mode);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetConsoleMode(IntPtr h, uint mode);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool PeekConsoleInputW(IntPtr h, [Out] INPUT_RECORD[] buf, uint len, out uint read);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetNumberOfConsoleInputEvents(IntPtr h, out uint n);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool ReadConsoleInputW(IntPtr h, [Out] INPUT_RECORD[] buf, uint len, out uint read);
 
@@ -44,10 +52,18 @@ class Records766
         // Records, not VT: line, echo, processed input and VT input off.
         SetConsoleMode(hin, mode & ~0x0207u);
         File.AppendAllText(log, Now() + " ready\n");
-        var recs = new INPUT_RECORD[512];
+        bool single = args.Length > 1 && args[1] == "single";
+        var recs = new INPUT_RECORD[single ? 1 : 512];
+        var peek = new INPUT_RECORD[1];
         while (true)
         {
             uint n;
+            if (single)
+            {
+                WaitForSingleObject(hin, 0xFFFFFFFF);
+                uint c; GetNumberOfConsoleInputEvents(hin, out c);
+                uint pn; PeekConsoleInputW(hin, peek, 1, out pn);
+            }
             if (!ReadConsoleInputW(hin, recs, (uint)recs.Length, out n) || n == 0) break;
             var sb = new StringBuilder();
             long t = Now();
