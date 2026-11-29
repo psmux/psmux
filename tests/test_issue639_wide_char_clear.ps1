@@ -250,7 +250,11 @@ if (-not (Test-Path $csc)) {
 }
 $capSrc = Join-Path $PSScriptRoot "conptycap.cs"
 $capExe = Join-Path $work "conptycap.exe"
-if ((Test-Path $capSrc) -and (Test-Path $csc) -and -not (Test-Path $capExe)) {
+# Built on every run. The folder outlives the run, and an exe an older checkout
+# left there ran that checkout's conptycap: on a Windows 10 guest, one from
+# before it closed its pseudo console.
+Remove-Item $capExe -Force -EA SilentlyContinue
+if ((Test-Path $capSrc) -and (Test-Path $csc)) {
     & $csc -nologo -optimize "-out:$capExe" $capSrc 2>&1 | Out-Null
 }
 $python = (Get-Command python -EA SilentlyContinue)
