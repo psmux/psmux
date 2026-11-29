@@ -39,6 +39,25 @@ fn temp_dir() -> PathBuf {
     p
 }
 
+/// The anchor verdict for the `.pid` next to `port_path`, with the name
+/// lookup injected and no creation time known.
+///
+/// `pid_anchor_verdict_with` also asks the system whether the PID has exited
+/// before it reads the injected name, and takes the PID's creation time after
+/// it. The PIDs below are made up, but `OpenProcess` ignores the low two bits
+/// of a process ID, so 4245 opens whatever process 4244 is on the machine.
+/// When that one had just exited, or was started after the `.pid` file was
+/// written, the verdict was "reap" whatever the name said, and a case that
+/// expects a kept server failed now and then.
+fn verdict_with_name<F>(port_path: &Path, name_of: F) -> Option<bool>
+where
+    F: Fn(u32) -> Option<String>,
+{
+    let pid_path = port_path.with_extension("pid");
+    let (pid, creation) = parse_pid_file_contents(&std::fs::read_to_string(&pid_path).ok()?)?;
+    pid_anchor_verdict_for(&pid_path, pid, creation, name_of, |_pid: u32| -> Option<u64> { None })
+}
+
 /// The snapshot fallback finds THIS process by PID.
 ///
 /// Self-lookup goes through the handle path, so this is really asserting that
@@ -108,7 +127,7 @@ fn anchor_keeps_a_live_server_when_only_the_handle_path_fails() {
     // before the fix, and what it still returns across an integrity boundary.
     let handle_only = |_pid: u32| -> Option<String> { None };
     assert_eq!(
-        pid_anchor_verdict_with(&port_path, handle_only),
+        verdict_with_name(&port_path, handle_only),
         Some(false),
         "regression fixture: an unnameable PID is the verdict that reaped a \
          live server"
@@ -117,7 +136,7 @@ fn anchor_keeps_a_live_server_when_only_the_handle_path_fails() {
     // With the snapshot second opinion the same PID names a psmux server.
     let with_snapshot = |_pid: u32| -> Option<String> { Some("psmux".to_string()) };
     assert_eq!(
-        pid_anchor_verdict_with(&port_path, with_snapshot),
+        verdict_with_name(&port_path, with_snapshot),
         Some(true),
         "a server the snapshot can still see must be kept, not reaped"
     );
@@ -134,7 +153,7 @@ fn anchor_still_reaps_a_pid_that_is_gone_everywhere() {
 
     let nowhere = |_pid: u32| -> Option<String> { None };
     assert_eq!(
-        pid_anchor_verdict_with(&port_path, nowhere),
+        verdict_with_name(&port_path, nowhere),
         Some(false),
         "a PID that is neither openable nor in the table is a dead server"
     );
@@ -151,7 +170,7 @@ fn anchor_still_reaps_a_pid_recycled_by_another_image() {
 
     let other_image = |_pid: u32| -> Option<String> { Some("notepad".to_string()) };
     assert_eq!(
-        pid_anchor_verdict_with(&port_path, other_image),
+        verdict_with_name(&port_path, other_image),
         Some(false),
         "a PID recycled by an unrelated application is not our server"
     );
@@ -175,7 +194,7 @@ fn anchor_accepts_every_server_image_spelling() {
     for spelling in ["psmux", "PSMUX", "tmux", "pmux"] {
         let name_of = move |_pid: u32| -> Option<String> { Some(spelling.to_string()) };
         assert_eq!(
-            pid_anchor_verdict_with(&port_path, name_of),
+            verdict_with_name(&port_path, name_of),
             Some(true),
             "{spelling} names a psmux server image and must be kept"
         );
