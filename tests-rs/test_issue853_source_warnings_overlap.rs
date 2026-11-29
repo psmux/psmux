@@ -50,7 +50,14 @@ fn app_with_window() -> AppState {
     app
 }
 
+static NEXT_CONF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A file of its own for each test, removed when the guard drops.
+///
+/// Numbered, not named by the clock: the tests start together on threads of
+/// their own and use the same tags, the clock steps by 100 ns on Windows, so
+/// two of them could make the same path, and the first to finish removed the
+/// file the other was about to read ("cannot source ...: os error 2").
 struct TempConf(std::path::PathBuf);
 impl TempConf {
     fn new(tag: &str, content: &str) -> Self {
@@ -58,7 +65,7 @@ impl TempConf {
             "psmux_test_swo_{}_{}_{}.conf",
             std::process::id(),
             tag,
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            NEXT_CONF.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
         std::fs::write(&path, content).unwrap();
         TempConf(path)
@@ -105,7 +112,7 @@ fn a_source_that_runs_while_a_job_does_adds_to_the_list() {
     start_source_a(&mut app, &a);
     let parsed_b = source_runtime(&mut app, &b.path());
     assert!(parsed_b.lines.is_empty(), "B has no job");
-    assert_eq!(names(&app.config_warnings), ["no-such-a1", "no-such-b"]);
+    assert_eq!(names(&app.config_warnings), ["no-such-a1", "no-such-b"], "{:?}", app.config_warnings);
 }
 
 #[test]
@@ -113,9 +120,9 @@ fn each_source_reports_only_its_own_warnings_to_its_client() {
     let (a, b) = (file_a(), file_b());
     let mut app = app_with_window();
     let parsed_a = start_source_a(&mut app, &a);
-    assert_eq!(names(&parsed_a.errors), ["no-such-a1"]);
+    assert_eq!(names(&parsed_a.errors), ["no-such-a1"], "{:?}", parsed_a.errors);
     let parsed_b = source_runtime(&mut app, &b.path());
-    assert_eq!(names(&parsed_b.errors), ["no-such-b"], "not A's, though they are in the list");
+    assert_eq!(names(&parsed_b.errors), ["no-such-b"], "not A's, though they are in the list: {:?}", parsed_b.errors);
 }
 
 #[test]
@@ -129,7 +136,7 @@ fn a_job_that_finishes_adds_its_own_and_keeps_the_others() {
     let new_from = warnings.len();
     warnings.push(format!("{}:3: unknown option: no-such-a2", a.path()));
     finish_source_job_warnings(&mut app, &warnings, new_from);
-    assert_eq!(names(&app.config_warnings), ["no-such-a1", "no-such-b", "no-such-a2"]);
+    assert_eq!(names(&app.config_warnings), ["no-such-a1", "no-such-b", "no-such-a2"], "{:?}", app.config_warnings);
     assert_eq!(app.source_jobs_running, 0);
 }
 
@@ -157,7 +164,7 @@ fn with_no_job_running_a_new_source_starts_the_list_over() {
     source_runtime(&mut app, &b.path());
     finish_source_job_warnings(&mut app, &parsed_a.errors, parsed_a.errors.len());
     source_runtime(&mut app, &c.path());
-    assert_eq!(names(&app.config_warnings), ["no-such-c"]);
+    assert_eq!(names(&app.config_warnings), ["no-such-c"], "{:?}", app.config_warnings);
 }
 
 #[test]
