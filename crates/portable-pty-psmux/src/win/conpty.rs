@@ -132,7 +132,7 @@ pub const CYGWIN_RESIZE_PRIME: &[u8] = b"\x1b[16;42;0;1;16;1_\x1b[16;42;0;0;16;1
 /// Whether the prime does its job on this Windows: build 22000 (Windows 11)
 /// or later.
 ///
-/// Measured on Windows 10 19045 (desktop-87gbu41), bare ConPTY, Git bash on
+/// Measured on a Windows 10 19045 machine, bare ConPTY, Git bash on
 /// MSYS 3.6.3 and on MSYS 3.6.7: the first key after a resize is lost there
 /// too (6/15), and the Shift press does not prevent it (6/20, 7/20 with
 /// psmux's ConPTY flags; psmux with OpenConsole as the host: 5/20 against
