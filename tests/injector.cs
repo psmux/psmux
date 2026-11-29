@@ -93,14 +93,47 @@ class Injector
         return ok && written == 2;
     }
 
+    // The control character a real keyboard puts in the record for Ctrl+<c>:
+    // a letter gives 0x01..0x1A, and the punctuation C0 keys give the rest of
+    // the C0 block (Ctrl+@ 00, Ctrl+[ 1B, Ctrl+\ 1C, Ctrl+] 1D, Ctrl+^ 1E,
+    // Ctrl+_ 1F).  -1 for a key that has no control character.
+    static int CtrlCharFor(char c)
+    {
+        char u = char.ToUpper(c);
+        if (u >= 'A' && u <= 'Z') return u - 'A' + 1;
+        switch (c)
+        {
+            case '@': return 0x00;
+            case '[': return 0x1B;
+            case '\\': return 0x1C;
+            case ']': return 0x1D;
+            case '^': return 0x1E;
+            case '_': return 0x1F;
+        }
+        return -1;
+    }
+
     static bool SendCtrlCombo(IntPtr h, char letter, List<string> log)
     {
-        ushort vk = (ushort)char.ToUpper(letter);
-        char ctrlChar = (char)(char.ToUpper(letter) - 'A' + 1);
+        // The virtual key comes from the keyboard layout, as for a real key:
+        // the character itself is only the virtual key for a letter.  "^["
+        // used to go in as vk 0x5B, which is VK_LWIN, so no Ctrl+[ ever
+        // reached psmux.  A key that needs Shift on this layout (^ and _ and
+        // @ on US) carries SHIFT_PRESSED as well.
+        int ctrlCode = CtrlCharFor(letter);
+        short scan = VkKeyScanW(letter);
+        if (ctrlCode < 0 || scan == -1)
+        {
+            log.Add(string.Format("  Ctrl+{0} has no control character or no key on this layout", letter));
+            return false;
+        }
+        ushort vk = (ushort)(scan & 0xFF);
+        uint state = LEFT_CTRL_PRESSED | (((scan >> 8) & 1) != 0 ? SHIFT_PRESSED : 0);
+        char ctrlChar = (char)ctrlCode;
         var recs = new INPUT_RECORD[] {
             MakeKey(true,  0x11, '\0',     LEFT_CTRL_PRESSED),
-            MakeKey(true,  vk,   ctrlChar, LEFT_CTRL_PRESSED),
-            MakeKey(false, vk,   ctrlChar, LEFT_CTRL_PRESSED),
+            MakeKey(true,  vk,   ctrlChar, state),
+            MakeKey(false, vk,   ctrlChar, state),
             MakeKey(false, 0x11, '\0',     0)
         };
         uint written;
