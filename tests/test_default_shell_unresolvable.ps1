@@ -58,10 +58,7 @@ $dir = Join-Path $work "start dir"; New-Item -ItemType Directory -Force $dir | O
 & $PSMUX -L $ns new-window -t s -c $dir 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 $cur = (& $PSMUX -L $ns display-message -p -t s:2 '#{pane_current_path}' 2>&1 | Out-String).Trim()
-# Compared by a marker file, not by text: %TEMP% may be an 8.3 short path
-# (PSMUXT~1) while psmux reports the long form.
-$mark = "dsu_mark_$PID.txt"; Set-Content (Join-Path $dir $mark) 'x'
-if ($cur -and (Test-Path -LiteralPath (Join-Path $cur $mark))) { Write-Pass "new-window -c lands in the start directory ($cur)" }
+if ($cur -and ((Resolve-Path $cur -EA SilentlyContinue).Path -eq (Resolve-Path $dir).Path)) { Write-Pass "new-window -c lands in the start directory ($cur)" }
 else { Write-Fail "new-window -c: pane_current_path '$cur', expected '$dir'" }
 & $PSMUX -L $ns kill-server 2>&1 | Out-Null
 
