@@ -78,14 +78,18 @@ function Test-Burst([string]$name, [string]$session, [int]$readDelay) {
     & $PSMUX -L $ns -f (Join-Path $work 'test.conf') new-session -d -s $session -x 80 -y 24 "powershell -NoProfile -ExecutionPolicy Bypass -File `"$writer`" 3" 2>&1 | Out-Null
     $client = Start-Cc $session
     $out = Join-Path $work "$session.out"
-    $file = [IO.FileStream]::new($out, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    # Unbuffered (a buffer size of 1), so each write of the copy below is in
+    # the file at once and nothing here has to flush it. A FileStream is not
+    # thread safe: the copy writes on a pool thread, and a Flush from this
+    # thread while it did dropped or doubled tens to thousands of bytes of
+    # the recording, which read as %output lines lost or out of order.
+    $file = [IO.FileStream]::new($out, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite, 1)
     # $readDelay seconds without reading: the burst starts at 3 s.
     if ($readDelay -gt 0) { Start-Sleep -Seconds $readDelay }
     $copy = $client.StandardOutput.BaseStream.CopyToAsync($file)
     $deadline = (Get-Date).AddSeconds(40)
     do {
         Start-Sleep -Milliseconds 500
-        $file.Flush()
         $rd = [IO.FileStream]::new($out, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite); $done = ([IO.StreamReader]::new($rd)).ReadToEnd() -match "BURST-DONE"; $rd.Close()
     } while (-not $done -and (Get-Date) -lt $deadline)
     Start-Sleep -Milliseconds 500
