@@ -33,8 +33,11 @@ $ESC   = [char]27
 # that reads its mouse as VT bytes gets none from psmux there (Issue #1089 and
 # docs/faq.md). Measured: SGR wheel, press and release reports typed with
 # send-keys -l into a pane whose program reads raw VT input arrived as nothing
-# while the letters around them arrived.
-$Win10 = [Environment]::OSVersion.Version.Build -lt 22000
+# while the letters around them arrived. With PSMUX_CONPTY_DIR the panes run
+# on OpenConsole instead, which delivers those reports on Windows 10 too
+# (measured on 19045 with OpenConsole 1.25.2611.09001), so the inbox host's
+# rule does not apply there.
+$Win10 = [Environment]::OSVersion.Version.Build -lt 22000 -and -not $env:PSMUX_CONPTY_DIR
 
 $ownDataDir = $false
 if (-not $env:PSMUX_DATA_DIR) {
