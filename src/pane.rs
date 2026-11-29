@@ -988,23 +988,6 @@ pub(crate) fn rehome_syntax_for_shell(shell: &str) -> RehomeSyntax {
     platform_default
 }
 
-/// The re-home dialect of the shell a default-shell pane really runs: that of
-/// `shell`, unless `shell` names no program, in which case the pane got
-/// psmux's own default shell (see [`build_default_shell`]) and the platform
-/// default applies. [`rehome_syntax_for_shell`] reads the name alone.
-pub(crate) fn rehome_syntax_for_pane_shell(shell: &str) -> RehomeSyntax {
-    if !shell.trim().is_empty() && !default_shell_resolves(shell) {
-        return if cfg!(windows) { RehomeSyntax::PowerShell } else { RehomeSyntax::Posix };
-    }
-    rehome_syntax_for_shell(shell)
-}
-
-/// Whether a configured default-shell names a program that can be started.
-pub(crate) fn default_shell_resolves(shell: &str) -> bool {
-    let (program, _) = resolve_shell_program(shell.trim());
-    shell_program_exists(&cached_which(&remap_git_bash_launcher(program)))
-}
-
 /// Build the command injected to silently re-home a pane's shell to `dir`.
 ///
 /// The trailing clear (`cls` for PowerShell and cmd, `clear` for POSIX shells)
@@ -1311,7 +1294,7 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
             // that directory is already there and is left alone: see
             // spare_needs_rehome.
             if let Some(dir) = start_dir.filter(|d| spare_needs_rehome(spare_cwd.as_deref(), d)) {
-                let syntax = rehome_syntax_for_pane_shell(configured_shell.unwrap_or(""));
+                let syntax = rehome_syntax_for_shell(configured_shell.unwrap_or(""));
                 silent_rehome(&mut pane, dir, syntax);
             }
             let win_name = default_shell_name(None, configured_shell);
@@ -2427,7 +2410,7 @@ pub fn split_active_placed(app: &mut AppState, kind: LayoutKind, command: Option
             // in the dialect that shell speaks (#600), unless it was started in
             // that directory (spare_needs_rehome).
             if let Some(dir) = start_dir.filter(|d| spare_needs_rehome(spare_cwd.as_deref(), d)) {
-                let syntax = rehome_syntax_for_pane_shell(&app.default_shell);
+                let syntax = rehome_syntax_for_shell(&app.default_shell);
                 silent_rehome(&mut new_pane, dir, syntax);
             }
             let new_leaf = Node::Leaf(new_pane);
@@ -4331,12 +4314,6 @@ pub(crate) fn remap_git_bash_launcher(program: String) -> String {
     program
 }
 
-/// Whether a resolved default-shell program can be started: an existing file,
-/// or a name or path CreateProcess finds (with PATHEXT).
-fn shell_program_exists(program: &str) -> bool {
-    std::path::Path::new(program).is_file() || which::which(program).is_ok()
-}
-
 /// Build a CommandBuilder that launches the given shell path interactively.
 /// Used when `default-shell` / `default-command` is configured.
 /// Supports pwsh, powershell, cmd, bash/zsh (spawned as login shells), and
@@ -4347,22 +4324,6 @@ pub fn build_default_shell(shell_path: &str, env_shim: bool, allow_predictions: 
 
     // Resolve bare names via cached `which` — avoids repeated PATH scans.
     let resolved = cached_which(&program);
-
-    // tmux never fails a spawn over default-shell: one that fails checkshell
-    // is replaced by _PATH_BSHELL (spawn.c, tmux 3.8). A default-shell that
-    // names no program here (a bare `bash` with no bash on PATH, a path to a
-    // shell that is not installed) gets psmux's own default shell the same
-    // way, for new-session, new-window, split-window and the warm spares
-    // alike, where it made every one of them fail with "spawn shell error".
-    if !shell_program_exists(&resolved) {
-        if crate::debug_log::server_log_enabled() {
-            crate::debug_log::server_log(
-                "spawn",
-                &format!("default-shell {shell_path:?} names no program ({resolved:?} not found); using the default shell"),
-            );
-        }
-        return build_command(None, env_shim, allow_predictions);
-    }
 
     let mut builder = CommandBuilder::new(&resolved);
     // Set CWD explicitly — portable_pty on Windows defaults to USERPROFILE
@@ -6042,7 +6003,3 @@ mod test_default_shell_runs_commands;
 #[cfg(test)]
 #[path = "../tests-rs/test_rehome_missing_dir_home.rs"]
 mod test_rehome_missing_dir_home;
-
-#[cfg(test)]
-#[path = "../tests-rs/test_default_shell_fallback.rs"]
-mod tests_default_shell_fallback;
