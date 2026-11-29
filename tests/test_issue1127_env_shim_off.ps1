@@ -21,6 +21,8 @@
 #
 # 3fc05c6a and d2e59b17 fixed the config file, source-file and run-time cases
 # upstream. The claim is the case left, and the suite keeps checking all four.
+# The claim respawns window 0 for it, so part D also checks that the new
+# shell starts in the claiming client's directory, as the re-homed one did.
 #
 # Every check asks a pane whether the function exists once its prompt is up.
 # The spare pool stays on (no PSMUX_NO_WARM), since that is where the stale
@@ -62,7 +64,8 @@ Write-Host "  Data dir: $TMP"
 function P { & $PSMUX -L $NS @args 2>&1 }
 
 # 'func' when the pane's shell has the env function, 'none' when it has not.
-function Ask($target) {
+# With -Expr, the answer of that PowerShell expression instead (one word).
+function Ask($target, $Expr = "`$(if (Get-Command env -EA 0 -CommandType Function) { 'func' } else { 'none' })") {
     $up = $false
     for ($i = 0; $i -lt 120; $i++) {
         if (((P capture-pane -p -t $target) -join "`n") -match 'PS [A-Za-z]:\\[^\r\n]*>') { $up = $true; break }
@@ -72,7 +75,7 @@ function Ask($target) {
     $m = 'ESO' + (Get-Random)
     # The typed line never holds the marker and the answer side by side, so a
     # wrapped echo of it cannot match.
-    P send-keys -t $target "'$m' + ':' + `$(if (Get-Command env -EA 0 -CommandType Function) { 'func' } else { 'none' })" Enter | Out-Null
+    P send-keys -t $target "'$m' + ':' + $Expr" Enter | Out-Null
     for ($i = 0; $i -lt 80; $i++) {
         $c = ((P capture-pane -p -t $target) -join "`n")
         if ($c -match "(?m)^${m}:(\w+)") { return $Matches[1] }
@@ -179,14 +182,25 @@ try {
         if ($standby.Count -eq 0) { Start-Sleep -Milliseconds 250 }
     }
     [IO.File]::WriteAllText($homeConf, "set -g env-shim off`n", [Text.UTF8Encoding]::new($false))
-    P new-session -d -s "${S}2" | Out-Null
+    # The claim runs from a directory of its own: window 0 is respawned, and
+    # the new shell must start where the claiming client is, as the standby's
+    # re-homed one did.
+    $claimDir = Join-Path $TMP 'claimhere'
+    New-Item -ItemType Directory -Force $claimDir | Out-Null
+    New-Item -ItemType File -Force (Join-Path $claimDir 'eso_claim_marker') | Out-Null
+    Push-Location $claimDir
+    try { P new-session -d -s "${S}2" | Out-Null } finally { Pop-Location }
     # A claim leaves no server of the new name: the standby became it.
     $own = @(Get-CimInstance Win32_Process -Filter "Name = 'psmux.exe'" -EA SilentlyContinue |
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($NS) -and $_.CommandLine -match " -s ${S}2( |$)" })
     Check ($standby.Count -gt 0 -and $own.Count -eq 0) "new-session claimed the standby server" "no claim (standby: $($standby.Count), servers of its own: $($own.Count))"
     $got = Ask "${S}2:0"
     Check ($got -eq 'none') "the claimed session's first window has no env function" "the claimed session's first window: $got"
-    $w = ((P new-window -P -F '#{window_index}' -t "${S}2") -join '').Trim()
+    # A file only that directory holds: a short (8.3) and a long spelling of
+    # the same path cannot make it differ.
+    $got = Ask "${S}2:0" "`$(if (Test-Path -LiteralPath '.\eso_claim_marker') { 'here' } else { 'elsewhere' })"
+    Check ($got -eq 'here') "the claimed session's first window starts in the claiming client's directory" "the claimed session's first window: $got"
+    $w =((P new-window -P -F '#{window_index}' -t "${S}2") -join '').Trim()
     $got = Ask "${S}2:$w"
     Check ($got -eq 'none') "its next window has no env function" "its next window: $got"
     $env:USERPROFILE = $savedProfile

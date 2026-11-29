@@ -429,10 +429,15 @@ fn spawn_plugin_scripts(app: &mut AppState) -> Vec<std::process::Child> {
     children
 }
 
+/// What a pane is spawned with, of the options a config file can change:
+/// default-shell, allow-predictions, the two Claude Code options and
+/// env-shim, in that order.
+type SpawnInputs = (String, bool, bool, bool, bool);
+
 /// What a spare shell in the pool was spawned with, of the options a config
 /// file can change: warm_pane_sync::for_option_change respawns the pool for
 /// each of them.
-fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool, bool) {
+fn pool_spawn_inputs(app: &AppState) -> SpawnInputs {
     (
         app.default_shell.clone(),
         app.allow_predictions,
@@ -440,6 +445,39 @@ fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool, bool) {
         app.claude_code_force_interactive,
         app.env_shim,
     )
+}
+
+/// What a claim of a standby respawns once it has loaded the config again.
+#[derive(Debug, PartialEq, Eq)]
+struct ClaimRespawn {
+    /// Window 0, before the reply: the config changed what it was spawned
+    /// with.
+    window0: bool,
+    /// Window 0, after the reply: only PATH changed (#773).
+    window0_after_reply: bool,
+    /// The spare pool, after the reply, and why.
+    pool: Option<&'static str>,
+}
+
+/// A standby spawned its window 0 pane and its pool with the config as it was
+/// when it booted (`at_boot`); the claim loaded the config again (`now`).
+/// tmux has no standby: a new session's first window runs with the config as
+/// it is, so whatever changed what a pane is spawned with respawns both
+/// (#1127). Comparing default-shell alone left env-shim, allow-predictions
+/// and the Claude Code options of the old config in the claimed session.
+fn claim_respawn(at_boot: &SpawnInputs, now: &SpawnInputs, env_adopted: bool, path_changed: bool) -> ClaimRespawn {
+    let spawn_changed = at_boot != now;
+    ClaimRespawn {
+        window0: spawn_changed,
+        window0_after_reply: path_changed && !spawn_changed,
+        pool: if spawn_changed {
+            Some("claim: spawn options changed since the standby booted")
+        } else if env_adopted {
+            Some("claim: client environment adopted")
+        } else {
+            None
+        },
+    }
 }
 
 /// Respawn the spare pool when a sourced file (a runtime `source-file`, or a
@@ -450,7 +488,7 @@ fn pool_spawn_inputs(app: &AppState) -> (String, bool, bool, bool, bool) {
 fn reconcile_pool_after_source(
     app: &mut AppState,
     pty_system: &dyn portable_pty::PtySystem,
-    before: &(String, bool, bool, bool, bool),
+    before: &SpawnInputs,
 ) {
     if pool_spawn_inputs(app) != *before {
         crate::warm_pane_sync::apply(
@@ -6137,8 +6175,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // holds for env-shim, allow-predictions and the Claude Code
                     // options, which the pane also took at its spawn.
                     let spawn_now = pool_spawn_inputs(&app);
-                    let spawn_changed = spawn_now != spawn_at_boot;
-                    if spawn_changed {
+                    let respawn = claim_respawn(&spawn_at_boot, &spawn_now, env_adopted, path_changed);
+                    if respawn.window0 {
                         warm_debug(&format!(
                             "CLAIM: spawn options changed since standby boot ({:?} -> {:?}); respawning window 0 and the pool",
                             spawn_at_boot, spawn_now
@@ -6199,7 +6237,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // CreateProcessW contends with the replacement standby and
                     // the pool refill. Placed after the reply with the pool
                     // refill; no other request runs in between.
-                    if path_changed && !spawn_changed {
+                    if respawn.window0_after_reply {
                         warm_debug("CLAIM: PATH changed by the claim; respawning window 0");
                         let respawn_dir = client_cwd
                             .as_deref()
@@ -6218,15 +6256,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // triggers in warm_pane_sync.  This is AFTER the claim
                     // response on purpose: the client is already unblocked, so
                     // the refill costs the user nothing.
-                    if env_adopted || spawn_changed {
+                    if let Some(reason) = respawn.pool {
                         crate::warm_pane_sync::apply(
                             &mut app,
                             &*pty_system,
-                            crate::warm_pane_sync::WarmPaneSync::Respawn(if spawn_changed {
-                                "claim: spawn options changed since the standby booted"
-                            } else {
-                                "claim: client environment adopted"
-                            }),
+                            crate::warm_pane_sync::WarmPaneSync::Respawn(reason),
                         );
                     }
                     // The config the claim loaded runs its commands now, on
@@ -10087,3 +10121,7 @@ mod tests_control_subscription_targets;
 #[cfg(test)]
 #[path = "../../tests-rs/test_issue1118_prefix_json_escape.rs"]
 mod tests_issue1118_prefix_json_escape;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_issue1127_claim_spawn_inputs.rs"]
+mod tests_issue1127_claim_spawn_inputs;
