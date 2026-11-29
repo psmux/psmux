@@ -1087,6 +1087,37 @@ pub(crate) fn rehome_target(dir: &str) -> Option<String> {
     crate::util::usable_start_dir(dir).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// How long a re-homed pane stays hidden when no clear the squelch accepts
+/// arrives. Every rehome line ends in a clear, so this only matters for a
+/// shell that never runs it; under load (one busy loop per CPU on a 4 CPU
+/// box) pwsh took up to 1.6 s to run the line, and the 500 ms this used to be
+/// then showed the start directory and the injected `cd` for the rest of it.
+pub(crate) const REHOME_SQUELCH_FALLBACK: Duration = Duration::from_millis(3000);
+
+/// The gate a re-homed pane's squelch asks about each screen clear: does it
+/// come after the injected line has run?
+///
+/// ConPTY clears the screen on its own (a repaint is `CSI 2J`, `CSI H` and the
+/// title), and one can arrive while the injected line is still being echoed.
+/// Ending the squelch on it showed the server's start directory and psmux's
+/// own `cd` until the shell got round to running the line. For a shell whose
+/// rehome line moves the Win32 working directory before it clears (PowerShell
+/// calls `SetCurrentDirectory`, cmd's `cd /d` moves it), the line has run once
+/// the process is no longer in `stale`, the directory it was in when the line
+/// was written; a clear before that is not the line's. `read` is the process
+/// reading (`get_foreground_cwd_fresh` in the server); a reading that fails
+/// counts the clear, as every clear counted before.
+pub(crate) fn rehome_clear_gate(
+    pid: u32,
+    stale: String,
+    read: impl Fn(u32) -> Option<String> + Send + Sync + 'static,
+) -> vt100::SquelchClearGate {
+    vt100::SquelchClearGate::new(move || match read(pid) {
+        Some(cwd) => !crate::util::same_dir(&cwd, &stale),
+        None => true,
+    })
+}
+
 pub(crate) fn silent_rehome(pane: &mut Pane, dir: &str, syntax: RehomeSyntax) {
     use std::io::Write as _;
     let Some(target) = rehome_target(dir) else { return };
@@ -1112,21 +1143,33 @@ pub(crate) fn silent_rehome(pane: &mut Pane, dir: &str, syntax: RehomeSyntax) {
         })
         .map(|c| crate::util::normalize_dir_for_display(&c));
     crate::warm_trace!("rehome: pane={} dir={:?} current={:?}", pane.id, dir, stale);
+    let reading_follows_cd = matches!(syntax, RehomeSyntax::PowerShell | RehomeSyntax::Cmd);
+    // A clear only ends the squelch once the line has run (rehome_clear_gate),
+    // where the process reading can tell.
+    let gate = match (reading_follows_cd, pane.child_pid, stale.clone()) {
+        (true, Some(pid), Some(stale)) => Some(rehome_clear_gate(
+            pid,
+            stale,
+            crate::platform::process_info::get_foreground_cwd_fresh,
+        )),
+        _ => None,
+    };
     pane.cwd_hint = Some(crate::types::CwdHint {
         pid: pane.child_pid,
         requested: crate::util::normalize_dir_for_display(dir),
         stale,
         settled: std::sync::atomic::AtomicBool::new(false),
-        reading_follows_cd: matches!(syntax, RehomeSyntax::PowerShell | RehomeSyntax::Cmd),
+        reading_follows_cd,
     });
     // Tell the vt100 parser to watch for the next screen-clear (CSI 2J/3J);
     // its arrival tells the layout serialiser the clear finished (event-driven).
     if let Ok(mut parser) = pane.term.lock() {
         parser.screen_mut().set_squelch_clear_pending(true);
+        parser.screen_mut().set_squelch_clear_gate(gate);
     }
-    // Reveal the pane when that clear arrives, or after 500ms as a fallback for
-    // shells that never emit one — whichever happens first.
-    pane.squelch_until = Some(Instant::now() + Duration::from_millis(500));
+    // Reveal the pane when that clear arrives, or after REHOME_SQUELCH_FALLBACK
+    // for a shell that never runs the line, whichever happens first.
+    pane.squelch_until = Some(Instant::now() + REHOME_SQUELCH_FALLBACK);
     let _ = pane.writer.write_all(cd_cmd.as_bytes());
     let _ = pane.writer.flush();
 }
@@ -5963,6 +6006,10 @@ mod tests_issue600_bash_rehome;
 #[cfg(test)]
 #[path = "../tests-rs/test_nu_rehome.rs"]
 mod tests_nu_rehome;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_rehome_clear_gate.rs"]
+mod tests_rehome_clear_gate;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue672_shell_basename_classify.rs"]

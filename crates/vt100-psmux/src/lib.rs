@@ -75,6 +75,7 @@ pub use cell::Cell;
 pub use image::SixelImage;
 pub use palette::{parse_palette_index, parse_x11_colour, xterm_rgb, ColourPalette};
 pub use parser::Parser;
+pub use screen::SquelchClearGate;
 pub use perform::{
     allow_passthrough, conhost_c0_cells_default, conhost_win10_default, input_buffer_size,
     set_allow_passthrough, set_conhost_c0_cells_default, set_conhost_win10_default,

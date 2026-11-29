@@ -106,6 +106,29 @@ pub enum MouseProtocolEncoding {
     // Urxvt,
 }
 
+/// A test a screen clear has to pass before it counts as the end of a
+/// squelch: see [`Screen::set_squelch_clear_gate`].
+#[derive(Clone)]
+pub struct SquelchClearGate(std::sync::Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl SquelchClearGate {
+    /// Wrap `accept`, which answers whether a clear arriving now is the one
+    /// the squelch waits for.
+    pub fn new(accept: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(accept))
+    }
+
+    fn accepts(&self) -> bool {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for SquelchClearGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SquelchClearGate")
+    }
+}
+
 /// Represents the overall terminal state.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -249,6 +272,12 @@ pub struct Screen {
     /// Set by the server before injecting `cd; cls`.  When true,
     /// the next CSI 2J (erase display mode 2) sets `squelch_cleared`.
     pub(crate) squelch_clear_pending: bool,
+
+    /// While armed, a clear only counts if this accepts it.  The console host
+    /// clears the screen on its own too (a ConPTY repaint is `CSI 2J`, `CSI H`
+    /// and the title), and one can arrive while the injected line is still
+    /// being echoed, before the shell has run any of it.
+    pub(crate) squelch_clear_gate: Option<SquelchClearGate>,
 
     /// Incremented each time the parser encounters a standalone BEL (0x07)
     /// that is NOT an OSC/DCS/APC string terminator.  Use `take_audible_bell()`
@@ -543,6 +572,7 @@ impl Screen {
             palette_generation: 0,
             squelch_cleared: false,
             squelch_clear_pending: false,
+            squelch_clear_gate: None,
             audible_bell_count: 0,
             allow_alternate_screen: true,
             scroll_on_clear: true,
@@ -2055,9 +2085,22 @@ impl Screen {
     }
 
     /// Arm the squelch detector: the next CSI 2J or CSI 3J will
-    /// set `squelch_cleared` to `true`.
+    /// set `squelch_cleared` to `true`.  Disarming drops any gate.
     pub fn set_squelch_clear_pending(&mut self, v: bool) {
         self.squelch_clear_pending = v;
+        if !v {
+            self.squelch_clear_gate = None;
+        }
+    }
+
+    /// Only count a clear the `gate` accepts while the detector is armed; a
+    /// clear it refuses leaves the detector armed for the next one.  Set it
+    /// after arming.  It is asked at the moment the clear is parsed, so it can
+    /// look at the world as it is then (the server asks whether the shell has
+    /// left the directory it was in, which the injected line does before it
+    /// clears).  `None` counts every clear, as before.
+    pub fn set_squelch_clear_gate(&mut self, gate: Option<SquelchClearGate>) {
+        self.squelch_clear_gate = gate;
     }
 
     /// True while the squelch detector is armed and no CSI 2J/3J has arrived
@@ -2070,11 +2113,18 @@ impl Screen {
         self.squelch_clear_pending
     }
 
-    /// Internal: fire the squelch signal if armed.
+    /// Internal: fire the squelch signal if armed and the gate, if any,
+    /// accepts this clear.
     fn check_squelch_signal(&mut self) {
         if self.squelch_clear_pending {
+            if let Some(gate) = &self.squelch_clear_gate {
+                if !gate.accepts() {
+                    return;
+                }
+            }
             self.squelch_cleared = true;
             self.squelch_clear_pending = false;
+            self.squelch_clear_gate = None;
         }
     }
 

@@ -472,18 +472,22 @@ Start-Sleep -Milliseconds 1500   # let the warm pane finish loading before we co
 $testDir = $env:USERPROFILE
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 & $PSMUX new-window -t $session -c $testDir 2>&1 | Out-Null
-$dirResult = Wait-PanePrompt -SessionName $session -TimeoutMs ($PromptTimeoutSec * 1000)
+# Wait for the prompt in the requested directory. capture-pane reads the pane
+# as it is, and for the first tenth of a second or so after the transplant that
+# is the warm shell's prompt in the server's start directory with the injected
+# `cd` being echoed: an attached client is shown a blank pane until the line has
+# run, capture-pane is not (the squelch is a rendering one). The first prompt
+# capture-pane saw was taken as the answer, so the check failed whenever it
+# landed before the echo, and passed on the home path inside the echoed `cd`.
+$homePrompt = 'PS ' + [regex]::Escape($testDir.TrimEnd('\')) + '>'
+$dirResult = Wait-PanePrompt -SessionName $session -TimeoutMs ($PromptTimeoutSec * 1000) -PromptPattern $homePrompt
 $sw.Stop()
 if ($dirResult.Found) {
     Write-Metric "  new-window -c (warm re-home)" $sw.ElapsedMilliseconds
-    # The shell's prompt should reflect the requested directory (re-home worked).
-    if ($dirResult.Output -match [regex]::Escape($testDir.TrimEnd('\'))) {
-        Write-Pass "new-window -c re-homed the shell to $testDir ($($sw.ElapsedMilliseconds)ms)"
-    } else {
-        Write-Fail "new-window -c prompt not at ${testDir}: $($dirResult.Output.Trim())"
-    }
+    Write-Pass "new-window -c re-homed the shell to $testDir ($($sw.ElapsedMilliseconds)ms)"
 } else {
-    Write-Fail "new-window with -c — prompt never appeared"
+    $last = (& $PSMUX capture-pane -t $session -p 2>&1 | Out-String).Trim()
+    Write-Fail "new-window -c prompt never reached ${testDir}: $last"
 }
 
 # The -c consumed the warm pane; a replenished warm pane should still serve the
