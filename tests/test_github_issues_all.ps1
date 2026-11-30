@@ -375,8 +375,20 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     # Echo a marker, start a long sleep, then Ctrl+C should interrupt
     & $PSMUX -L $NS send-keys -t $S25 "echo MARKER_BEFORE_SLEEP" Enter 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    & $PSMUX -L $NS send-keys -t $S25 "Start-Sleep -Seconds 30" Enter 2>&1 | Out-Null
-    Start-Sleep -Seconds 1
+    # The C-c goes only once the sleep runs. One that comes while the shell is
+    # still reading the line or starting it is lost, and the sleep then runs
+    # its 30 s: on Windows 10, 2 of 3 C-c sent right after the Enter were, and
+    # 1 of 3 sent 1 s after it. The line prints a marker just before its
+    # sleep, so the marker on screen says the sleep is running.
+    & $PSMUX -L $NS send-keys -t $S25 "echo ('SLEEP_'+'STARTED'); Start-Sleep -Seconds 30" Enter 2>&1 | Out-Null
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 200
+        $captureText = (& $PSMUX -L $NS capture-pane -t $S25 -p 2>&1) -join "`n"
+    } while ($captureText -notmatch '(?m)^SLEEP_STARTED' -and (Get-Date) -lt $deadline)
+    if ($captureText -notmatch '(?m)^SLEEP_STARTED') {
+        Write-Info "#25e: the sleep's marker did not show within 15 s"
+    }
 
     # Send Ctrl+C to interrupt
     & $PSMUX -L $NS send-keys -t $S25 C-c 2>&1 | Out-Null
