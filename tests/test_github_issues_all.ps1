@@ -32,19 +32,10 @@ if (-not (Test-Path $PSMUX)) {
 Write-Info "Binary: $PSMUX"
 Write-Info "Version: $(& $PSMUX --version 2>&1)"
 
-# --- Kill any existing sessions ---
-Write-Info "Cleaning up existing sessions..."
-taskkill /f /im psmux.exe 2>$null | Out-Null
-taskkill /f /im pmux.exe 2>$null | Out-Null
-taskkill /f /im tmux.exe 2>$null | Out-Null
-Start-Sleep -Seconds 2
-
-# Remove stale port files
-$psmuxDir = "$env:USERPROFILE\.psmux"
-if (Test-Path $psmuxDir) {
-    Get-ChildItem "$psmuxDir\*.port" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Get-ChildItem "$psmuxDir\*.key" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-}
+# Every server of this suite runs under a socket name of its own, so it
+# neither needs nor touches any other psmux on the machine.
+$NS = "gia" + [guid]::NewGuid().ToString('N').Substring(0, 8)
+Write-Info "Socket name: $NS"
 
 # ╔═══════════════════════════════════════════════════════════════════════╗
 # ║ ISSUE #9: Detach is killing entire session                          ║
@@ -55,10 +46,10 @@ $S9 = "issue9_test_$(Get-Random)"
 Write-Test "#9a: Start session, detach via CLI, verify session survives"
 
 # Start a detached session (server stays alive)
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S9 -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S9 -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$ls1 = (& $PSMUX ls 2>&1) -join "`n"
+$ls1 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls1 -match [regex]::Escape($S9)) {
     Write-Pass "#9a: Session '$S9' created successfully"
 } else {
@@ -68,12 +59,12 @@ if ($ls1 -match [regex]::Escape($S9)) {
 # Now "detach" by just connecting another CLI client to list (simulates detach)
 # The real detach test: kill-server shouldn't happen on client disconnect
 Write-Test "#9b: Run a command against the session (simulating a client interaction)"
-$dispMsg = & $PSMUX display-message -t $S9 -p "#{session_name}" 2>&1
+$dispMsg = & $PSMUX -L $NS display-message -t $S9 -p "#{session_name}" 2>&1
 Write-Info "display-message output: $dispMsg"
 
 Write-Test "#9c: Session still alive after client CLI commands"
 Start-Sleep -Seconds 1
-$ls2 = (& $PSMUX ls 2>&1) -join "`n"
+$ls2 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls2 -match [regex]::Escape($S9)) {
     Write-Pass "#9c: Session persists after client interaction"
 } else {
@@ -81,9 +72,9 @@ if ($ls2 -match [regex]::Escape($S9)) {
 }
 
 Write-Test "#9d: Kill session explicitly — should work"
-& $PSMUX kill-session -t $S9 2>&1 | Out-Null
+& $PSMUX -L $NS kill-session -t $S9 2>&1 | Out-Null
 Start-Sleep -Seconds 2
-$ls3 = (& $PSMUX ls 2>&1) -join "`n"
+$ls3 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls3 -notmatch [regex]::Escape($S9)) {
     Write-Pass "#9d: kill-session removed the session"
 } else {
@@ -120,22 +111,22 @@ $S19 = "issue19_test_$(Get-Random)"
 
 Write-Test "#19a: Config file is loaded (check status-right reflects config)"
 # Start session normally, then source the config file
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S19 `
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S19 `
     -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$ls19 = (& $PSMUX ls 2>&1) -join "`n"
+$ls19 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls19 -match [regex]::Escape($S19)) {
     Write-Pass "#19a: Session started with custom config"
     # Now source the config file to apply bindings
-    & $PSMUX source-file -t $S19 $testConfigFile 2>&1 | Out-Null
+    & $PSMUX -L $NS source-file -t $S19 $testConfigFile 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
 } else {
     Write-Fail "#19a: Could not start session. Output: $ls19"
 }
 
 Write-Test "#19b: Check if bindings are registered (list-keys)"
-$keys = & $PSMUX list-keys -t $S19 2>&1
+$keys = & $PSMUX -L $NS list-keys -t $S19 2>&1
 $keysText = ($keys -join "`n")
 Write-Info "list-keys output (first 500 chars): $($keysText.Substring(0, [Math]::Min(500, $keysText.Length)))"
 
@@ -164,14 +155,14 @@ foreach ($bt in $bindingTests) {
 
 Write-Test "#19d: Test bind-key at runtime via command prompt (send-keys :)"
 # Use the command interface to add a binding at runtime
-& $PSMUX send-keys -t $S19 ":" 2>&1 | Out-Null  # This doesn't actually enter command mode via CLI
+& $PSMUX -L $NS send-keys -t $S19 ":" 2>&1 | Out-Null  # This doesn't actually enter command mode via CLI
 
 # Try setting a binding via the server-side set-option / bind-key command
-$bindResult = & $PSMUX bind-key -t $S19 "v" "split-window -v" 2>&1
+$bindResult = & $PSMUX -L $NS bind-key -t $S19 "v" "split-window -v" 2>&1
 Write-Info "bind-key runtime result: $bindResult"
 
 # Re-check keys
-$keys2 = & $PSMUX list-keys -t $S19 2>&1
+$keys2 = & $PSMUX -L $NS list-keys -t $S19 2>&1
 $keys2Text = ($keys2 -join "`n")
 if ($keys2Text -match "split-window") {
     Write-Pass "#19d: Runtime bind-key command registered"
@@ -180,7 +171,7 @@ if ($keys2Text -match "split-window") {
 }
 
 # Cleanup
-& $PSMUX kill-session -t $S19 2>&1 | Out-Null
+& $PSMUX -L $NS kill-session -t $S19 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 Remove-Item -Recurse -Force $testConfigDir -ErrorAction SilentlyContinue
 
@@ -190,22 +181,22 @@ Remove-Item -Recurse -Force $testConfigDir -ErrorAction SilentlyContinue
 Write-Section 22 "Exit of last window should be fast"
 
 $S22 = "issue22_test_$(Get-Random)"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S22 -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S22 -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$ls22 = (& $PSMUX ls 2>&1) -join "`n"
+$ls22 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls22 -notmatch [regex]::Escape($S22)) {
     Write-Fail "#22: Could not start session for timing test"
 } else {
     # Create 3 windows then kill them one by one, timing each
-    & $PSMUX new-window -t $S22 2>&1 | Out-Null
+    & $PSMUX -L $NS new-window -t $S22 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    & $PSMUX new-window -t $S22 2>&1 | Out-Null
+    & $PSMUX -L $NS new-window -t $S22 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
 
     Write-Test "#22a: Time killing non-last window"
     $sw1 = [System.Diagnostics.Stopwatch]::StartNew()
-    & $PSMUX kill-window -t "${S22}:2" 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-window -t "${S22}:2" 2>&1 | Out-Null
     $sw1.Stop()
     $time1 = $sw1.ElapsedMilliseconds
     Write-Info "Non-last window kill: ${time1}ms"
@@ -213,7 +204,7 @@ if ($ls22 -notmatch [regex]::Escape($S22)) {
 
     Write-Test "#22b: Time killing second-to-last window"
     $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
-    & $PSMUX kill-window -t "${S22}:1" 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-window -t "${S22}:1" 2>&1 | Out-Null
     $sw2.Stop()
     $time2 = $sw2.ElapsedMilliseconds
     Write-Info "Second-to-last window kill: ${time2}ms"
@@ -221,7 +212,7 @@ if ($ls22 -notmatch [regex]::Escape($S22)) {
 
     Write-Test "#22c: Time killing LAST window (the slow one per issue)"
     $sw3 = [System.Diagnostics.Stopwatch]::StartNew()
-    & $PSMUX kill-session -t $S22 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-session -t $S22 2>&1 | Out-Null
     $sw3.Stop()
     $time3 = $sw3.ElapsedMilliseconds
     Write-Info "Last window / session kill: ${time3}ms"
@@ -258,24 +249,24 @@ Start-Sleep -Seconds 1
 Write-Section 25 "Window switching, tab color, copy mode, Ctrl+C"
 
 $S25 = "issue25_test_$(Get-Random)"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S25 -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S25 -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$ls25 = (& $PSMUX ls 2>&1) -join "`n"
+$ls25 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls25 -notmatch [regex]::Escape($S25)) {
     Write-Fail "#25: Could not start session"
 } else {
     # Create 4 windows (total 5: 0-4 or 1-5 depending on base-index)
     for ($i = 0; $i -lt 4; $i++) {
-        & $PSMUX new-window -t $S25 2>&1 | Out-Null
+        & $PSMUX -L $NS new-window -t $S25 2>&1 | Out-Null
         Start-Sleep -Milliseconds 500
     }
 
     # --- 25a: select-window by index ---
     Write-Test "#25a: select-window -t 1 via CLI"
-    & $PSMUX select-window -t "${S25}:1" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:1" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25 -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25 -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "1") {
         Write-Pass "#25a: select-window -t 1 works"
     } else {
@@ -283,9 +274,9 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     }
 
     Write-Test "#25a2: select-window -t 3"
-    & $PSMUX select-window -t "${S25}:3" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:3" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25 -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25 -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "3") {
         Write-Pass "#25a2: select-window -t 3 works"
     } else {
@@ -294,13 +285,13 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
 
     # --- 25b: last-window tracking ---
     Write-Test "#25b: last-window should return to previous window"
-    & $PSMUX select-window -t "${S25}:1" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:1" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
-    & $PSMUX select-window -t "${S25}:4" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:4" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
-    & $PSMUX last-window -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS last-window -t $S25 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25 -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25 -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "1") {
         Write-Pass "#25b: last-window returned to window 1 (correct)"
     } else {
@@ -309,11 +300,11 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
 
     # --- 25c: next-window / previous-window ---
     Write-Test "#25c: next-window cycles forward"
-    & $PSMUX select-window -t "${S25}:1" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:1" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
-    & $PSMUX next-window -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS next-window -t $S25 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25 -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25 -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "2") {
         Write-Pass "#25c: next-window moved from 1 to 2"
     } else {
@@ -321,9 +312,9 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     }
 
     Write-Test "#25c2: previous-window cycles back"
-    & $PSMUX previous-window -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS previous-window -t $S25 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25 -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25 -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "1") {
         Write-Pass "#25c2: previous-window moved from 2 to 1"
     } else {
@@ -332,9 +323,9 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
 
     # --- 25d: Copy mode enter/exit ---
     Write-Test "#25d: Enter copy mode"
-    & $PSMUX copy-mode -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS copy-mode -t $S25 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $mode = & $PSMUX display-message -t $S25 -p '#{pane_mode}' 2>&1
+    $mode = & $PSMUX -L $NS display-message -t $S25 -p '#{pane_mode}' 2>&1
     Write-Info "pane_mode after copy-mode: $mode"
     if ("$mode" -match "copy") {
         Write-Pass "#25d: Entered copy mode"
@@ -343,9 +334,9 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     }
 
     Write-Test "#25d2: Exit copy mode via send-keys C-c"
-    & $PSMUX send-keys -t $S25 C-c 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 C-c 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $mode2 = & $PSMUX display-message -t $S25 -p '#{pane_mode}' 2>&1
+    $mode2 = & $PSMUX -L $NS display-message -t $S25 -p '#{pane_mode}' 2>&1
     if ("$mode2" -notmatch "copy") {
         Write-Pass "#25d2: Ctrl+C exited copy mode"
     } else {
@@ -353,11 +344,11 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     }
 
     Write-Test "#25d3: Exit copy mode via send-keys q"
-    & $PSMUX copy-mode -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS copy-mode -t $S25 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    & $PSMUX send-keys -t $S25 q 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 q 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $mode3 = & $PSMUX display-message -t $S25 -p '#{pane_mode}' 2>&1
+    $mode3 = & $PSMUX -L $NS display-message -t $S25 -p '#{pane_mode}' 2>&1
     if ("$mode3" -notmatch "copy") {
         Write-Pass "#25d3: 'q' exited copy mode"
     } else {
@@ -365,11 +356,11 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
     }
 
     Write-Test "#25d4: Exit copy mode via send-keys Escape"
-    & $PSMUX copy-mode -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS copy-mode -t $S25 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    & $PSMUX send-keys -t $S25 Escape 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 Escape 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $mode4 = & $PSMUX display-message -t $S25 -p '#{pane_mode}' 2>&1
+    $mode4 = & $PSMUX -L $NS display-message -t $S25 -p '#{pane_mode}' 2>&1
     if ("$mode4" -notmatch "copy") {
         Write-Pass "#25d4: Escape exited copy mode"
     } else {
@@ -378,28 +369,28 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
 
     # --- 25e: Ctrl+C forwarding to PTY (should interrupt a running process) ---
     Write-Test "#25e: Ctrl+C forwarded to running process in pane"
-    & $PSMUX select-window -t "${S25}:1" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:1" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
     
     # Echo a marker, start a long sleep, then Ctrl+C should interrupt
-    & $PSMUX send-keys -t $S25 "echo MARKER_BEFORE_SLEEP" Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 "echo MARKER_BEFORE_SLEEP" Enter 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    & $PSMUX send-keys -t $S25 "Start-Sleep -Seconds 30" Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 "Start-Sleep -Seconds 30" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 
     # Send Ctrl+C to interrupt
-    & $PSMUX send-keys -t $S25 C-c 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 C-c 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 
     # Only a shell that got its prompt back runs the next command now; while
     # the 30 s sleep is still going, the echo just waits as typed-ahead input.
     # The marker is built from two halves so the typed line never holds it.
-    & $PSMUX send-keys -t $S25 "echo ('AFTER_CTRLC_'+'25E')" Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S25 "echo ('AFTER_CTRLC_'+'25E')" Enter 2>&1 | Out-Null
     $captureText = ""
     $deadline = (Get-Date).AddSeconds(5)
     do {
         Start-Sleep -Milliseconds 300
-        $capture = & $PSMUX capture-pane -t $S25 -p 2>&1
+        $capture = & $PSMUX -L $NS capture-pane -t $S25 -p 2>&1
         $captureText = ($capture -join "`n")
     } while ($captureText -notmatch '(?m)^AFTER_CTRLC_25E' -and (Get-Date) -lt $deadline)
     if ($captureText -match '(?m)^AFTER_CTRLC_25E') {
@@ -410,21 +401,21 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
 
     # --- 25f: select-window with base-index 0 ---
     Write-Test "#25f: select-window with base-index 0"
-    & $PSMUX set-option -t $S25 base-index 0 2>&1 | Out-Null
+    & $PSMUX -L $NS set-option -t $S25 base-index 0 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
-    & $PSMUX select-window -t "${S25}:0" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25}:0" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25 -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25 -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "0") {
         Write-Pass "#25f: select-window 0 works with base-index 0"
     } else {
         Write-Fail "#25f: Expected window 0, got: $idx"
     }
-    & $PSMUX set-option -t $S25 base-index 1 2>&1 | Out-Null
+    & $PSMUX -L $NS set-option -t $S25 base-index 1 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
 
     # Cleanup
-    & $PSMUX kill-session -t $S25 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-session -t $S25 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 }
 
@@ -434,19 +425,19 @@ if ($ls25 -notmatch [regex]::Escape($S25)) {
 Write-Section "25b" "Custom prefix key + digit window switch"
 
 $S25b = "issue25b_test_$(Get-Random)"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S25b -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S25b -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$ls25b = (& $PSMUX ls 2>&1) -join "`n"
+$ls25b = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls25b -notmatch [regex]::Escape($S25b)) {
     Write-Fail "#25b-custom: Could not start session"
 } else {
     # Set custom prefix
-    & $PSMUX set-option -t $S25b prefix C-a 2>&1 | Out-Null
+    & $PSMUX -L $NS set-option -t $S25b prefix C-a 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
 
     Write-Test "#25b-custom: Verify custom prefix was set"
-    $opts = & $PSMUX show-options -t $S25b 2>&1
+    $opts = & $PSMUX -L $NS show-options -t $S25b 2>&1
     $optsText = ($opts -join "`n")
     if ($optsText -match "prefix.*C-a|prefix.*\u0001") {
         Write-Pass "#25b-custom: Custom prefix C-a confirmed"
@@ -456,15 +447,15 @@ if ($ls25b -notmatch [regex]::Escape($S25b)) {
     }
 
     # Create windows and test switching
-    & $PSMUX new-window -t $S25b 2>&1 | Out-Null
+    & $PSMUX -L $NS new-window -t $S25b 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    & $PSMUX new-window -t $S25b 2>&1 | Out-Null
+    & $PSMUX -L $NS new-window -t $S25b 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
 
     Write-Test "#25b-custom: Window switching via select-window still works"
-    & $PSMUX select-window -t "${S25b}:1" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${S25b}:1" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $idx = & $PSMUX display-message -t $S25b -p '#{window_index}' 2>&1
+    $idx = & $PSMUX -L $NS display-message -t $S25b -p '#{window_index}' 2>&1
     if ("$idx".Trim() -match "1") {
         Write-Pass "#25b-custom: select-window works with custom prefix"
     } else {
@@ -472,7 +463,7 @@ if ($ls25b -notmatch [regex]::Escape($S25b)) {
     }
 
     # Cleanup
-    & $PSMUX kill-session -t $S25b 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-session -t $S25b 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 }
 
@@ -486,14 +477,14 @@ Write-Section "19-deep" "bind-key end-to-end verification"
 $S19d = "issue19deep_$(Get-Random)"
 
 Write-Test "#19-deep-a: Start session and add binding at runtime"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S19d -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S19d -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
 # Try adding a binding at runtime via the CLI
-$bindResult = & $PSMUX bind-key -t $S19d r "split-window -h" 2>&1
+$bindResult = & $PSMUX -L $NS bind-key -t $S19d r "split-window -h" 2>&1
 Write-Info "Runtime bind-key result: $bindResult"
 
-$keys19d = & $PSMUX list-keys -t $S19d 2>&1
+$keys19d = & $PSMUX -L $NS list-keys -t $S19d 2>&1
 $keys19dText = ($keys19d -join "`n")
 
 # Check for our binding
@@ -515,14 +506,14 @@ foreach ($db in $defaultBindings) {
 }
 
 Write-Test "#19-deep-c: Count total panes before and after split command"
-$panesBefore = & $PSMUX list-panes -t $S19d 2>&1
+$panesBefore = & $PSMUX -L $NS list-panes -t $S19d 2>&1
 $panesBeforeCount = ($panesBefore | Measure-Object -Line).Lines
 Write-Info "Panes before split: $panesBeforeCount"
 
-& $PSMUX split-window -h -t $S19d 2>&1 | Out-Null
+& $PSMUX -L $NS split-window -h -t $S19d 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
-$panesAfter = & $PSMUX list-panes -t $S19d 2>&1
+$panesAfter = & $PSMUX -L $NS list-panes -t $S19d 2>&1
 $panesAfterCount = ($panesAfter | Measure-Object -Line).Lines
 Write-Info "Panes after split: $panesAfterCount"
 
@@ -533,7 +524,7 @@ if ($panesAfterCount -gt $panesBeforeCount) {
 }
 
 # Cleanup
-& $PSMUX kill-session -t $S19d 2>&1 | Out-Null
+& $PSMUX -L $NS kill-session -t $S19d 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
 # ╔═══════════════════════════════════════════════════════════════════════╗
@@ -543,20 +534,20 @@ Start-Sleep -Seconds 1
 Write-Section 26 "Flickering / frame tearing with rapid output"
 
 $S26 = "issue26_test_$(Get-Random)"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $S26 -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $S26 -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$ls26 = (& $PSMUX ls 2>&1) -join "`n"
+$ls26 = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($ls26 -notmatch [regex]::Escape($S26)) {
     Write-Fail "#26: Could not start session"
 } else {
     Write-Test "#26a: Rapid output doesn't crash psmux"
     # Send a rapid output command (simulate htop-like behavior)
-    & $PSMUX send-keys -t $S26 'for ($i=0; $i -lt 50; $i++) { Write-Host ("X" * 80); Start-Sleep -Milliseconds 10 }' Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $S26 'for ($i=0; $i -lt 50; $i++) { Write-Host ("X" * 80); Start-Sleep -Milliseconds 10 }' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 3
 
     # Verify session is still alive
-    $ls26b = (& $PSMUX ls 2>&1) -join "`n"
+    $ls26b = (& $PSMUX -L $NS ls 2>&1) -join "`n"
     if ($ls26b -match [regex]::Escape($S26)) {
         Write-Pass "#26a: Session survives rapid output"
     } else {
@@ -564,7 +555,7 @@ if ($ls26 -notmatch [regex]::Escape($S26)) {
     }
 
     Write-Test "#26b: capture-pane works after rapid output"
-    $cap = & $PSMUX capture-pane -t $S26 -p 2>&1
+    $cap = & $PSMUX -L $NS capture-pane -t $S26 -p 2>&1
     if ($cap) {
         Write-Pass "#26b: capture-pane returned content after rapid output"
     } else {
@@ -572,7 +563,7 @@ if ($ls26 -notmatch [regex]::Escape($S26)) {
     }
 
     # Cleanup
-    & $PSMUX kill-session -t $S26 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-session -t $S26 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 }
 
@@ -605,16 +596,16 @@ Write-Pass "#19-paths: Config path check completed"
 Write-Section "stress" "Multi-window operations stress test"
 
 $SSTRESS = "stress_test_$(Get-Random)"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $SSTRESS -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $SSTRESS -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
 Write-Test "Stress: Create 5 windows rapidly"
 for ($i = 0; $i -lt 5; $i++) {
-    & $PSMUX new-window -t $SSTRESS 2>&1 | Out-Null
+    & $PSMUX -L $NS new-window -t $SSTRESS 2>&1 | Out-Null
     Start-Sleep -Milliseconds 200
 }
 Start-Sleep -Seconds 1
-$wcount = & $PSMUX list-windows -t $SSTRESS 2>&1
+$wcount = & $PSMUX -L $NS list-windows -t $SSTRESS 2>&1
 $wlines = ($wcount | Measure-Object -Line).Lines
 Write-Info "Windows created: $wlines"
 if ($wlines -ge 5) {
@@ -625,11 +616,11 @@ if ($wlines -ge 5) {
 
 Write-Test "Stress: Rapid window switching"
 for ($i = 1; $i -le 5; $i++) {
-    & $PSMUX select-window -t "${SSTRESS}:$i" 2>&1 | Out-Null
+    & $PSMUX -L $NS select-window -t "${SSTRESS}:$i" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 100
 }
 Start-Sleep -Milliseconds 500
-$lsStress = (& $PSMUX ls 2>&1) -join "`n"
+$lsStress = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($lsStress -match [regex]::Escape($SSTRESS)) {
     Write-Pass "Stress: Session alive after rapid switching"
 } else {
@@ -637,11 +628,11 @@ if ($lsStress -match [regex]::Escape($SSTRESS)) {
 }
 
 Write-Test "Stress: Split pane in active window"
-& $PSMUX split-window -h -t $SSTRESS 2>&1 | Out-Null
+& $PSMUX -L $NS split-window -h -t $SSTRESS 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
-& $PSMUX split-window -v -t $SSTRESS 2>&1 | Out-Null
+& $PSMUX -L $NS split-window -v -t $SSTRESS 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
-$panes = & $PSMUX list-panes -t $SSTRESS 2>&1
+$panes = & $PSMUX -L $NS list-panes -t $SSTRESS 2>&1
 $paneCount = ($panes | Measure-Object -Line).Lines
 Write-Info "Panes in active window: $paneCount"
 if ($paneCount -ge 3) {
@@ -651,7 +642,7 @@ if ($paneCount -ge 3) {
 }
 
 # Cleanup
-& $PSMUX kill-session -t $SSTRESS 2>&1 | Out-Null
+& $PSMUX -L $NS kill-session -t $SSTRESS 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
 # ╔═══════════════════════════════════════════════════════════════════════╗
@@ -660,17 +651,17 @@ Start-Sleep -Seconds 1
 Write-Section "keys" "Special key handling (backslash, space, backspace)"
 
 $SKEYS = "keys_test_$(Get-Random)"
-Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", $SKEYS -WindowStyle Hidden | Out-Null
+Start-Process -FilePath $PSMUX -ArgumentList "-L", $NS, "new-session", "-d", "-s", $SKEYS -WindowStyle Hidden | Out-Null
 Start-Sleep -Seconds 3
 
-$lsKeys = (& $PSMUX ls 2>&1) -join "`n"
+$lsKeys = (& $PSMUX -L $NS ls 2>&1) -join "`n"
 if ($lsKeys -notmatch [regex]::Escape($SKEYS)) {
     Write-Fail "Keys: Could not start session"
 } else {
     Write-Test "Keys: send-keys Space (#17)"
-    & $PSMUX send-keys -t $SKEYS "echo" Space "HELLO" Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $SKEYS "echo" Space "HELLO" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 1
-    $cap = & $PSMUX capture-pane -t $SKEYS -p 2>&1
+    $cap = & $PSMUX -L $NS capture-pane -t $SKEYS -p 2>&1
     $capText = ($cap -join "`n")
     if ($capText -match "HELLO") {
         Write-Pass "Keys: Space key sent correctly (echo HELLO)"
@@ -680,13 +671,13 @@ if ($lsKeys -notmatch [regex]::Escape($SKEYS)) {
 
     Write-Test "Keys: send-keys BSpace (#18)"
     # Type something, backspace, then complete — test that backspace removes single char
-    & $PSMUX send-keys -t $SKEYS "echo ABCX" 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $SKEYS "echo ABCX" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 200
-    & $PSMUX send-keys -t $SKEYS BSpace 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $SKEYS BSpace 2>&1 | Out-Null
     Start-Sleep -Milliseconds 200
-    & $PSMUX send-keys -t $SKEYS "D" Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $SKEYS "D" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 1
-    $cap2 = & $PSMUX capture-pane -t $SKEYS -p 2>&1
+    $cap2 = & $PSMUX -L $NS capture-pane -t $SKEYS -p 2>&1
     $cap2Text = ($cap2 -join "`n")
     if ($cap2Text -match "ABCD") {
         Write-Pass "Keys: Backspace removes single character (ABCX -> ABCD)"
@@ -696,9 +687,9 @@ if ($lsKeys -notmatch [regex]::Escape($SKEYS)) {
     }
 
     Write-Test "Keys: send-keys backslash (#15)"
-    & $PSMUX send-keys -t $SKEYS 'echo "TEST\PATH"' Enter 2>&1 | Out-Null
+    & $PSMUX -L $NS send-keys -t $SKEYS 'echo "TEST\PATH"' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 1
-    $cap3 = & $PSMUX capture-pane -t $SKEYS -p 2>&1
+    $cap3 = & $PSMUX -L $NS capture-pane -t $SKEYS -p 2>&1
     $cap3Text = ($cap3 -join "`n")
     if ($cap3Text -match "TEST\\PATH|TEST.PATH") {
         Write-Pass "Keys: Backslash character works"
@@ -708,7 +699,7 @@ if ($lsKeys -notmatch [regex]::Escape($SKEYS)) {
     }
 
     # Cleanup
-    & $PSMUX kill-session -t $SKEYS 2>&1 | Out-Null
+    & $PSMUX -L $NS kill-session -t $SKEYS 2>&1 | Out-Null
     Start-Sleep -Seconds 1
 }
 
@@ -724,9 +715,8 @@ Write-Host "  Failed:  $($script:TestsFailed)" -ForegroundColor Red
 Write-Host "  Skipped: $($script:TestsSkipped)" -ForegroundColor Yellow
 Write-Host ("=" * 70) -ForegroundColor White
 
-# Final cleanup — kill any remaining test sessions
-& $PSMUX kill-server 2>&1 | Out-Null
-taskkill /f /im psmux.exe 2>$null | Out-Null
+# Final cleanup: this suite's server only
+& $PSMUX -L $NS kill-server 2>&1 | Out-Null
 
 if ($script:TestsFailed -gt 0) {
     Write-Host ""
