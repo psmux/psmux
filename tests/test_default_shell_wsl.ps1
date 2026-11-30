@@ -26,10 +26,18 @@ function Write-Fail { param($msg) Write-Host "[FAIL] $msg" -ForegroundColor Red;
 function Write-Info { param($msg) Write-Host "[INFO] $msg" -ForegroundColor Cyan }
 function Write-Test { param($msg) Write-Host "[TEST] $msg" -ForegroundColor White }
 
-$PSMUX = (Resolve-Path "$PSScriptRoot\..\target\release\psmux.exe" -ErrorAction SilentlyContinue).Path
-if (-not $PSMUX) { $PSMUX = (Resolve-Path "$PSScriptRoot\..\target\debug\psmux.exe" -ErrorAction SilentlyContinue).Path }
-if (-not $PSMUX) { Write-Error "psmux binary not found. Build first: cargo build --release"; exit 1 }
-Write-Info "Using: $PSMUX"
+$PSMUX_EXE = (Resolve-Path "$PSScriptRoot\..\target\release\psmux.exe" -ErrorAction SilentlyContinue).Path
+if (-not $PSMUX_EXE) { $PSMUX_EXE = (Resolve-Path "$PSScriptRoot\..\target\debug\psmux.exe" -ErrorAction SilentlyContinue).Path }
+if (-not $PSMUX_EXE) { Write-Error "psmux binary not found. Build first: cargo build --release"; exit 1 }
+Write-Info "Using: $PSMUX_EXE"
+
+# Every server this suite starts lives in its own -L namespace under a
+# temporary home, so a run never touches the user's own sessions, their
+# ~/.psmux.conf, or the .port/.key files of other servers. psmux reads both the
+# default config path and its data directory from USERPROFILE, which keeps the
+# point of tests 1-5: a config at a default path is loaded at startup.
+$NS = "wslshell_$PID"
+function Invoke-Psmux { & $PSMUX_EXE -L $NS @args }
 
 # Check if WSL is available
 $wslPath = "$env:SystemRoot\System32\wsl.exe"
@@ -61,22 +69,15 @@ $warmSw = [System.Diagnostics.Stopwatch]::StartNew()
 do { $u = (& $wslPath -e uname -s 2>&1 | Out-String) } while ($u -notmatch 'Linux' -and $warmSw.ElapsedMilliseconds -lt 60000)
 Write-Info "WSL distro warm after $($warmSw.ElapsedMilliseconds) ms"
 
-$confPath = "$env:USERPROFILE\.psmux.conf"
-$confBackup = $null
-
 # ============================================================
-# SETUP — backup config, kill servers
+# SETUP: temporary home and namespace
 # ============================================================
-Write-Info "Backing up config and cleaning up..."
-if (Test-Path $confPath) {
-    $confBackup = Get-Content $confPath -Raw
-}
-& $PSMUX kill-server 2>$null | Out-Null
-Start-Sleep -Seconds 3
-Get-Process psmux -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
-Remove-Item "$env:USERPROFILE\.psmux\*.port" -Force -ErrorAction SilentlyContinue
-Remove-Item "$env:USERPROFILE\.psmux\*.key" -Force -ErrorAction SilentlyContinue
+$origUserProfile = $env:USERPROFILE
+$testHome = Join-Path ([System.IO.Path]::GetTempPath()) "psmux_wslshell_$PID"
+New-Item -ItemType Directory -Force -Path $testHome | Out-Null
+$env:USERPROFILE = $testHome
+$confPath = "$testHome\.psmux.conf"
+Write-Info "Namespace: $NS, home: $testHome"
 
 Write-Host ""
 Write-Host ("=" * 60)
@@ -92,17 +93,17 @@ Write-Test "1. default-shell with full path to wsl.exe"
 Set-Content -Path $confPath -Value "set -g default-shell `"$wslPath`""
 
 $session = "wsl_test1"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 5
 
-$hasSession = & $PSMUX has-session -t $session 2>&1
+$hasSession = Invoke-Psmux has-session -t $session 2>&1
 if ($LASTEXITCODE -eq 0) {
     Write-Pass "Session '$session' created successfully with wsl.exe default-shell"
 } else {
     Write-Fail "Failed to create session with wsl.exe default-shell (full path)"
 }
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 $cmd = $cmd.Trim()
 Write-Info "  pane_current_command: $cmd"
 if ($cmd -match "wsl|bash|zsh|conhost") {
@@ -112,11 +113,11 @@ if ($cmd -match "wsl|bash|zsh|conhost") {
 }
 
 # Send a command and verify it works (WSL runs Linux shell)
-& $PSMUX send-keys -t $session 'echo WSL_TEST_WORKS' Enter 2>&1 | Out-Null
+Invoke-Psmux send-keys -t $session 'echo WSL_TEST_WORKS' Enter 2>&1 | Out-Null
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $output = ""
 while ($sw.ElapsedMilliseconds -lt 10000) {
-    $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $output = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($output -match '(?m)^WSL_TEST_WORKS') { break }
     Start-Sleep -Milliseconds 500
 }
@@ -127,7 +128,7 @@ if ($output -match '(?m)^WSL_TEST_WORKS') {
     Write-Info "  Output: $($output.Trim())"
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
@@ -139,10 +140,10 @@ Write-Test "2. default-shell with bare name: wsl"
 Set-Content -Path $confPath -Value 'set -g default-shell wsl'
 
 $session = "wsl_test2"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 5
 
-$hasSession = & $PSMUX has-session -t $session 2>&1
+$hasSession = Invoke-Psmux has-session -t $session 2>&1
 if ($LASTEXITCODE -eq 0) {
     Write-Pass "Session created with bare 'wsl' name"
     # Poll rather than sample once: a bare 'wsl' is resolved through PATH by the
@@ -153,7 +154,7 @@ if ($LASTEXITCODE -eq 0) {
     $sw1 = [System.Diagnostics.Stopwatch]::StartNew()
     $cmd = ""
     while ($sw1.ElapsedMilliseconds -lt 20000) {
-        $cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+        $cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
         if ($cmd.Trim() -match "wsl|bash|zsh|conhost|shell") { break }
         Start-Sleep -Milliseconds 500
     }
@@ -163,11 +164,11 @@ if ($LASTEXITCODE -eq 0) {
     } else {
         # ConPTY/shell self reports conhost or 'shell' for WSL, and a late spawn
         # reports the server; either way the pane itself is the authority.
-        & $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+        Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
         $sw2 = [System.Diagnostics.Stopwatch]::StartNew()
         $capOut = ""
         while ($sw2.ElapsedMilliseconds -lt 15000) {
-            $capOut = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+            $capOut = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
             if ($capOut -match "Linux") { break }
             Start-Sleep -Milliseconds 500
         }
@@ -181,7 +182,7 @@ if ($LASTEXITCODE -eq 0) {
     Write-Fail "Failed to create session with bare 'wsl' name"
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
@@ -193,21 +194,21 @@ Write-Test "3. new-window inherits default-shell wsl"
 Set-Content -Path $confPath -Value "set -g default-shell `"$wslPath`""
 
 $session = "wsl_test3"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 
-& $PSMUX new-window -t $session 2>&1 | Out-Null
+Invoke-Psmux new-window -t $session 2>&1 | Out-Null
 Start-Sleep -Seconds 5
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 Write-Info "  new-window pane_current_command: $($cmd.Trim())"
 if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Pass "New window also runs WSL"
 } else {
     # Verify by running a Linux command
-    & $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+    Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 2
-    $capOut = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $capOut = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($capOut -match "Linux") {
         Write-Pass "New window runs WSL (verified via uname, pane_current_command=$($cmd.Trim()))"
     } else {
@@ -215,7 +216,7 @@ if ($cmd.Trim() -match "wsl|bash|zsh") {
     }
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
@@ -227,20 +228,20 @@ Write-Test "4. split-window inherits default-shell wsl"
 Set-Content -Path $confPath -Value "set -g default-shell `"$wslPath`""
 
 $session = "wsl_test4"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 
-& $PSMUX split-window -t $session -v 2>&1 | Out-Null
+Invoke-Psmux split-window -t $session -v 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 Write-Info "  split-window pane_current_command: $($cmd.Trim())"
 if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Pass "Split pane runs WSL"
 } elseif ($cmd.Trim() -match "conhost|shell") {
-    & $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+    Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 3
-    $capOut = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $capOut = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($capOut -match "Linux") {
         Write-Pass "Split pane runs WSL (verified via uname, pane_current_command=$($cmd.Trim()))"
     } else {
@@ -250,7 +251,7 @@ if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Fail "Split pane not running WSL (got: $($cmd.Trim()))"
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
@@ -262,14 +263,14 @@ Write-Test "5. Environment variables accessible in WSL panes"
 Set-Content -Path $confPath -Value "set -g default-shell `"$wslPath`""
 
 $session = "wsl_test5"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 5
 
 # In WSL, Windows env vars are accessible via /proc or WSLENV
 # PSMUX_SESSION should be inherited by the ConPTY child process
-& $PSMUX send-keys -t $session 'echo "PSMUX=$PSMUX_SESSION"' Enter 2>&1 | Out-Null
+Invoke-Psmux send-keys -t $session 'echo "PSMUX=$PSMUX_SESSION"' Enter 2>&1 | Out-Null
 Start-Sleep -Seconds 2
-$output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+$output = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
 if ($output -match '(?m)^PSMUX=[^\r\n]+') {
     Write-Pass "PSMUX_SESSION is accessible in WSL pane"
 } else {
@@ -281,11 +282,11 @@ if ($output -match '(?m)^PSMUX=[^\r\n]+') {
 # idle distro down, and its cold start was measured at 10 s, later 21 s on a
 # quiet machine (0.5 s warm), and failed a 45 s window twice while a sweep
 # loaded the box; with the distro warm the same suite passes.
-& $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $output = ""
 while ($sw.ElapsedMilliseconds -lt 90000) {
-    $output = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $output = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($output -match "Linux") { break }
     Start-Sleep -Milliseconds 500
 }
@@ -296,7 +297,7 @@ if ($output -match "Linux") {
     Write-Info "  Output: $($output.Trim())"
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
@@ -308,16 +309,16 @@ Write-Test "6. Runtime set-option to change default-shell to wsl.exe"
 Remove-Item $confPath -Force -ErrorAction SilentlyContinue
 
 $session = "wsl_test6"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 Write-Info "  Initial shell: $($cmd.Trim())"
 
-& $PSMUX set-option -g default-shell "`"$wslPath`"" -t $session 2>&1 | Out-Null
+Invoke-Psmux set-option -g default-shell "`"$wslPath`"" -t $session 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
-$shellVal = (& $PSMUX show-options -v default-shell -t $session 2>&1) | Out-String
+$shellVal = (Invoke-Psmux show-options -v default-shell -t $session 2>&1) | Out-String
 Write-Info "  default-shell after set-option: $($shellVal.Trim())"
 if ($shellVal.Trim() -match "wsl") {
     Write-Pass "default-shell option updated to wsl.exe"
@@ -325,17 +326,17 @@ if ($shellVal.Trim() -match "wsl") {
     Write-Fail "default-shell option NOT updated (got: $($shellVal.Trim()))"
 }
 
-& $PSMUX new-window -t $session 2>&1 | Out-Null
+Invoke-Psmux new-window -t $session 2>&1 | Out-Null
 Start-Sleep -Seconds 5
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 Write-Info "  new-window after runtime set: $($cmd.Trim())"
 if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Pass "New window uses WSL after runtime default-shell change"
 } elseif ($cmd.Trim() -match "conhost|shell") {
-    & $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+    Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 3
-    $capOut = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $capOut = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($capOut -match "Linux") {
         Write-Pass "New window uses WSL after runtime change (verified via uname)"
     } else {
@@ -345,17 +346,17 @@ if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Fail "New window NOT using WSL after runtime change (got: $($cmd.Trim()))"
 }
 
-& $PSMUX split-window -t $session -v 2>&1 | Out-Null
+Invoke-Psmux split-window -t $session -v 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 Write-Info "  split-window after runtime set: $($cmd.Trim())"
 if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Pass "Split pane uses WSL after runtime default-shell change"
 } elseif ($cmd.Trim() -match "conhost|shell") {
-    & $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+    Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 3
-    $capOut = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $capOut = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($capOut -match "Linux") {
         Write-Pass "Split pane uses WSL after runtime change (verified via uname)"
     } else {
@@ -365,7 +366,7 @@ if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Fail "Split pane NOT using WSL after runtime change (got: $($cmd.Trim()))"
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
@@ -375,23 +376,23 @@ Write-Host ""
 Write-Test "7. Runtime set-option with bare wsl name"
 
 $session = "wsl_test7"
-& $PSMUX new-session -d -s $session 2>&1 | Out-Null
+Invoke-Psmux new-session -d -s $session 2>&1 | Out-Null
 Start-Sleep -Seconds 3
 
-& $PSMUX set-option -g default-shell wsl -t $session 2>&1 | Out-Null
+Invoke-Psmux set-option -g default-shell wsl -t $session 2>&1 | Out-Null
 Start-Sleep -Seconds 1
 
-& $PSMUX new-window -t $session 2>&1 | Out-Null
+Invoke-Psmux new-window -t $session 2>&1 | Out-Null
 Start-Sleep -Seconds 5
 
-$cmd = (& $PSMUX display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
+$cmd = (Invoke-Psmux display-message -t $session -p '#{pane_current_command}' 2>&1) | Out-String
 Write-Info "  new-window with bare 'wsl': $($cmd.Trim())"
 if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Pass "Runtime set with bare 'wsl' works"
 } elseif ($cmd.Trim() -match "conhost|shell") {
-    & $PSMUX send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
+    Invoke-Psmux send-keys -t $session 'uname -s' Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 3
-    $capOut = (& $PSMUX capture-pane -t $session -p 2>&1) | Out-String
+    $capOut = (Invoke-Psmux capture-pane -t $session -p 2>&1) | Out-String
     if ($capOut -match "Linux") {
         Write-Pass "Runtime set with bare 'wsl' works (verified via uname)"
     } else {
@@ -401,25 +402,19 @@ if ($cmd.Trim() -match "wsl|bash|zsh") {
     Write-Fail "Runtime set with bare 'wsl' failed (got: $($cmd.Trim()))"
 }
 
-& $PSMUX kill-session -t $session 2>$null | Out-Null
+Invoke-Psmux kill-session -t $session 2>$null | Out-Null
 Start-Sleep -Seconds 1
 
 # ============================================================
-# CLEANUP — restore original config
+# CLEANUP: this namespace's server, the WSL keeper, the temporary home
 # ============================================================
 Write-Host ""
 Write-Info "Cleaning up..."
-& $PSMUX kill-server 2>$null | Out-Null
+& $PSMUX_EXE -L $NS kill-server 2>$null | Out-Null
 Start-Sleep -Seconds 1
 if ($wslKeeper -and -not $wslKeeper.HasExited) { Stop-Process -Id $wslKeeper.Id -Force -ErrorAction SilentlyContinue }
-
-if ($confBackup) {
-    Set-Content -Path $confPath -Value $confBackup
-    Write-Info "Restored original config"
-} else {
-    Remove-Item $confPath -Force -ErrorAction SilentlyContinue
-    Write-Info "Removed test config"
-}
+$env:USERPROFILE = $origUserProfile
+Remove-Item -Recurse -Force $testHome -ErrorAction SilentlyContinue
 
 # ============================================================
 # RESULTS
