@@ -2761,7 +2761,8 @@ pub fn tmux_env_value(control_port: Option<u16>, socket_name: Option<&str>) -> S
 /// TMUX format: /tmp/psmux-{server_pid}/{socket_name},{port},0, or
 /// {-S path},{port},0 for a server started with `-S` (#730)
 /// TMUX_PANE format: %{pane_id}
-/// PSMUX_SESSION: actual session name (for Claude Code / tool detection)
+/// PSMUX_SESSION: actual session name (for Claude Code / tool detection),
+/// also listed in WSLENV so a WSL shell in the pane sees it
 /// The socket_name component encodes the -L namespace for child process resolution.
 pub fn set_tmux_env(builder: &mut CommandBuilder, pane_id: usize, control_port: Option<u16>, socket_name: Option<&str>, session_name: &str, fix_tty: bool, _force_interactive: bool) {
     builder.env("TMUX", tmux_env_value(control_port, socket_name));
@@ -2772,6 +2773,14 @@ pub fn set_tmux_env(builder: &mut CommandBuilder, pane_id: usize, control_port: 
     // real session name.  Tools like Claude Code can use PSMUX_SESSION for explicit
     // psmux detection (e.g. `if (process.env.PSMUX_SESSION) return 'psmux'`).
     builder.env("PSMUX_SESSION", session_name);
+    // WSL hands a Windows variable to a Linux process only when WSLENV names
+    // it, so a `wsl` pane (or `wsl` typed in a pwsh pane) had no PSMUX_SESSION
+    // and a tool there could not tell it was in a psmux pane.  A Windows
+    // program started from that Linux shell already had it (measured: a
+    // `psmux.exe` from there met the nested session guard before this change),
+    // so only the Windows to Linux side was missing.
+    let wslenv = wslenv_with_name(builder.get_env("WSLENV").and_then(|v| v.to_str()), "PSMUX_SESSION");
+    builder.env("WSLENV", wslenv);
     // This child IS a window pane, so it must never inherit the popup marker a
     // server started from inside a popup would still be carrying (#537).
     builder.env_remove(crate::util::POPUP_CHILD_ENV);
@@ -2810,6 +2819,29 @@ pub fn set_tmux_env(builder: &mut CommandBuilder, pane_id: usize, control_port: 
 /// Apply user-defined environment variables (from set-environment -g) to a CommandBuilder.
 /// This ensures variables set via config or runtime `set-environment` are explicitly
 /// passed to every child pane, in addition to process inheritance.
+/// `existing` (a WSLENV value) with `name` appended unless it already lists it.
+///
+/// WSLENV is a colon separated list of names, each optionally followed by
+/// `/` and flags (`/p`, `/l`, `/u`, `/w`).  A name already listed keeps the
+/// flags it has, since those are the user's choice.  Names are compared
+/// ignoring case, as Windows treats environment names.  Empty entries, such as
+/// the trailing colon Windows Terminal leaves in `WT_SESSION:WT_PROFILE_ID:`,
+/// are kept as they are.
+pub fn wslenv_with_name(existing: Option<&str>, name: &str) -> String {
+    let existing = existing.unwrap_or("");
+    let listed = existing.split(':').any(|entry| {
+        let entry_name = entry.split('/').next().unwrap_or("");
+        entry_name.eq_ignore_ascii_case(name)
+    });
+    if listed {
+        existing.to_string()
+    } else if existing.is_empty() || existing.ends_with(':') {
+        format!("{existing}{name}")
+    } else {
+        format!("{existing}:{name}")
+    }
+}
+
 pub fn apply_user_environment(builder: &mut CommandBuilder, environment: &std::collections::HashMap<String, String>) {
     for (key, value) in environment {
         builder.env(key, value);
@@ -6003,3 +6035,6 @@ mod test_default_shell_runs_commands;
 #[cfg(test)]
 #[path = "../tests-rs/test_rehome_missing_dir_home.rs"]
 mod test_rehome_missing_dir_home;
+#[cfg(test)]
+#[path = "../tests-rs/test_wslenv_psmux_session.rs"]
+mod test_wslenv_psmux_session;
