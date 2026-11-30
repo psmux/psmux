@@ -23,8 +23,13 @@ param([string]$PsmuxPath = "")
 $ErrorActionPreference = "Continue"
 $env:PSMUX_NO_WARM = "1"
 
-$PSMUX = if ($PsmuxPath) { $PsmuxPath } else { "$env:USERPROFILE\.cargo\bin\psmux.exe" }
+# Without -PsmuxPath, the psmux first on PATH, which is the build a runner
+# puts there, and only then the cargo install. Taking the cargo install first
+# ran an older psmux than the one under test wherever both were present.
+$PSMUX = if ($PsmuxPath) { $PsmuxPath } else { (Get-Command psmux -ErrorAction SilentlyContinue).Source }
+if (-not $PSMUX) { $PSMUX = "$env:USERPROFILE\.cargo\bin\psmux.exe" }
 if (-not (Test-Path $PSMUX)) { Write-Host "[FAIL] psmux not found at $PSMUX"; exit 1 }
+Write-Host "psmux: $PSMUX, $((& $PSMUX -V 2>&1 | Select-Object -Last 1))"
 
 $SOCK = "i596"
 $psmuxDir = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPROFILE\.psmux" }
