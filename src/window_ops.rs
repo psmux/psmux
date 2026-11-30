@@ -530,7 +530,9 @@ pub(crate) fn mode_reports_bare_motion(mode: vt100::MouseProtocolMode) -> bool {
 /// `0x01E7`, `Read-Host` in `0x01E7`, `[Console]::ReadKey` in `0x01F7`, node
 /// in raw mode and nvim in `0x0208`.  A record reader (Far Manager `0x01B8`,
 /// vim `0x01B8`, crossterm `0x0098`) does.  It is taken as asking for every
-/// event, as `?1003;1006h` is on the newer hosts.
+/// event, as `?1003;1006h` is on the newer hosts.  One program that reads no
+/// mouse matches it too: `more.com` waits in `0x01F0`.  The wheel over it
+/// asks `foreground_is_legacy_pager` first.
 ///
 /// The query costs an AttachConsole round trip (0.22 ms on average and 1 ms
 /// at worst over 500 calls on 19045),
@@ -1055,6 +1057,46 @@ fn scroll_foreground_classify(pane: &mut Pane) -> (bool, Option<String>) {
     };
     pane.scroll_fg_cache = Some((std::time::Instant::now(), non_shell, name.clone()));
     (non_shell, name)
+}
+
+/// Is the pane's foreground program `more.com`, which takes a wheel notch
+/// down as three Enters (`handle_pane_scroll`)?
+///
+/// `more.com` is a DOS-heritage getch()-style reader that parses no ANSI
+/// escape sequences at all, so arrow keys are a silent no-op for it, proven
+/// by direct keystroke testing (Enter advances one line, Space one page,
+/// arrows do nothing).  It reads no mouse records either.
+///
+/// It must be asked before `legacy_record_reader` decides the wheel.
+/// `more.com` turns line input and echo off to read single keys and leaves
+/// the `ENABLE_MOUSE_INPUT` of the inherited default on: measured on 19045,
+/// it waits in `0x01F0`, which `mode_is_deliberate_record_reader` calls a
+/// record reader.  Below build 22523 that check gave it every notch as a
+/// mouse record, which it ignored, so the wheel neither advanced it nor
+/// entered copy mode (Line 1 stayed on top after 5 notches down, against
+/// Line 16 before the check was added in 84e31b5b).
+///
+/// The foreground is gated on a *confirmed* `Some(false)` from the
+/// process-identity check in platform::process_info::foreground_is_shell
+/// (the same tri-state helper Ctrl+C routing uses for issue #381/#285),
+/// never on `None` (probe failure) or `Some(true)` (confirmed shell).  This
+/// deliberately avoids content-based fullscreen heuristics, which
+/// misclassify a normal shell whose screen happens to be full (prompt at the
+/// bottom) as a TUI app, which is exactly the false positive #360 fixed for
+/// copy-mode entry.  Process identity has no such ambiguity: a real shell
+/// binary is never misreported as "not a shell".  The exe-name check is
+/// similarly precise (an exact allowlist, not a guess), so Enter is only ever
+/// forwarded to the one program confirmed to want it, never to an arbitrary
+/// non-shell foreground, where an unsolicited Enter could submit a
+/// REPL/confirmation prompt the user didn't intend to trigger.
+///
+/// `get_foreground_process_name` returns the exe stem without extension
+/// (e.g. "more" for more.com/more.exe), matching how `is_shell_exe`'s own
+/// allowlist ("pwsh", "cmd", ...) is written, verified directly via
+/// PSMUX_MOUSE_DEBUG against a live `more.com` child (fg_name=Some("more")).
+fn foreground_is_legacy_pager(pane: &mut Pane) -> bool {
+    let (non_shell_fg, fg_name) = scroll_foreground_classify(pane);
+    non_shell_fg && fg_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("more"))
 }
 
 /// Helper: inject SGR mouse via WriteConsoleInputW KEY_EVENT records.
@@ -2440,8 +2482,13 @@ pub fn handle_pane_scroll(app: &mut AppState, pane_id: usize, up: bool, at: Opti
     // Gating on mouse_protocol_mode (what #360's check kept) routed the wheel
     // into pi's focused input box via PSReadLine's spurious mouse tracking;
     // see pane_in_alt_screen for the full rationale.
+    //
+    // `more.com` is asked about before the record reader check, so that
+    // check never takes the wheel from it (see `foreground_is_legacy_pager`).
     let alt = active_pane_mut(&mut win.root, &win.active_path)
-        .map_or(false, pane_takes_wheel);
+        .is_some_and(|p| {
+            pane_wheel_forward(p) || (legacy_record_reader(p) && !foreground_is_legacy_pager(p))
+        });
     {
         let p = active_pane(&win.root, &win.active_path);
         mouse_log(&format!(
@@ -2497,37 +2544,13 @@ pub fn handle_pane_scroll(app: &mut AppState, pane_id: usize, up: bool, at: Opti
     // (regression 3.3.4→3.3.5+).
     //
     // The one legacy pager that genuinely needs help stays as an exact
-    // allowlist. `more.com` is a DOS-heritage getch()-style reader that
-    // parses no ANSI escape sequences at all, so arrow keys are a silent
-    // no-op for it — proven by direct keystroke testing (Enter advances one
-    // line, Space one page, arrows do nothing). It's also forward-only by
-    // design (MS docs: no backward paging), so only wheel-down gets the
+    // allowlist (`foreground_is_legacy_pager`). `more.com` is forward-only
+    // by design (MS docs: no backward paging), so only wheel-down gets the
     // Enter-advance treatment; wheel-up falls through to copy-mode entry,
     // which already works because psmux's own scrollback buffer captured
     // everything `more` printed regardless of what `more` can rewind to.
-    //
-    // `non_shell_fg` is gated on a *confirmed* `Some(false)` from the
-    // process-identity check in platform::process_info::foreground_is_shell
-    // (the same tri-state helper Ctrl+C routing uses for issue #381/#285) —
-    // never on `None` (probe failure) or `Some(true)` (confirmed shell).
-    // This deliberately avoids content-based fullscreen heuristics, which
-    // misclassify a normal shell whose
-    // screen happens to be full (prompt at the bottom) as a TUI app, which
-    // is exactly the false positive #360 fixed for copy-mode entry. Process
-    // identity has no such ambiguity — a real shell binary is never
-    // misreported as "not a shell". The legacy-pager exe-name check is
-    // similarly precise (an exact allowlist, not a guess), so Enter is only
-    // ever forwarded to the one program confirmed to want it — never to an
-    // arbitrary non-shell foreground, where an unsolicited Enter could
-    // submit a REPL/confirmation prompt the user didn't intend to trigger.
-    let (non_shell_fg, fg_name) = active_pane_mut(&mut win.root, &win.active_path)
-        .map_or((false, None), scroll_foreground_classify);
-    // `get_foreground_process_name` returns the exe stem without extension
-    // (e.g. "more" for more.com/more.exe), matching how `is_shell_exe`'s own
-    // allowlist ("pwsh", "cmd", ...) is written — verified directly via
-    // PSMUX_MOUSE_DEBUG against a live `more.com` child (fg_name=Some("more")).
-    let is_legacy_pager = non_shell_fg && fg_name.as_deref()
-        .map_or(false, |n| n.eq_ignore_ascii_case("more"));
+    let is_legacy_pager = active_pane_mut(&mut win.root, &win.active_path)
+        .is_some_and(foreground_is_legacy_pager);
 
     if is_legacy_pager && !up {
         // `more.com`: Enter is its "advance one line" key.
