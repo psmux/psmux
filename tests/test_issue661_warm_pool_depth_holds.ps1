@@ -22,10 +22,10 @@
 # WHAT THIS SUITE PINS, from the pool's own trace rather than from timings alone
 #   * no spare is retired BETWEEN the first and the last creation of a run
 #   * the sampled depth never falls below the configured target mid run
-#   * no claim older than the leading edge window (1500 ms from the first
-#     claim, the time the surge's spares need to boot) finds NO READY SPARE
+#   * no claim after the leading edge (from the first claim until the trace
+#     shows the surge's spares booted) finds NO READY SPARE
 #   * and the user visible numbers that follow from all three: how many splits
-#     are slow, and the max
+#     after the leading edge are slow, and the max
 #
 # The depth samples come from `pool: sample depth=..` lines, written four times
 # a second under PSMUX_WARM_TRACE (src/server/mod.rs, #661). Only the SESSION
@@ -42,10 +42,10 @@ param(
     [int]$GapMs = 250,
     [int]$SettleMs = 4000,
     [int]$PollMs = 5,
-    # A creation the user notices, and how many of them a run may contain. Two:
-    # a pool at its idle depth cannot serve three creations inside one shell
-    # startup, so the leading edge of a burst is allowed to cost that, and no
-    # more.
+    # A creation the user notices, and how many of them a run may contain once
+    # the surge's spares have booted (the leading edge, check 3). Inside it a
+    # split waits on a booting shell, which is the machine's, so only the max
+    # bounds those.
     [int]$SlowMs = 150,
     [int]$SlowBudget = 2,
     [int]$MaxLimitMs = 1500
@@ -339,14 +339,11 @@ foreach ($c in $claims) {
     if ($t -gt $edgeEndMs) { $misses += $c } else { $leadingWaits++ }
 }
 if ($misses.Count -eq 0) {
-    Write-Pass "$($claims.Count) claims, none past the leading edge missed ($leadingWaits waited on a warming spare inside it)"
+    Write-Pass "$($claims.Count) claims, none past the leading edge missed ($leadingWaits found none ready inside it)"
 } else {
     Write-Fail "$($misses.Count) claim(s) past the leading edge found no ready spare"
     $misses | ForEach-Object { Write-Info "  $_" }
 }
-# Each claim that waited inside the leading edge is one slow split the pool
-# could not avoid; the budget already holds one of them.
-$SlowBudget += [Math]::Max(0, $leadingWaits - 1)
 
 # 4. and what that is worth to the user
 Write-Test "user visible latency of the run"
@@ -354,12 +351,25 @@ $sorted = @($samples | Sort-Object)
 if ($sorted.Count -gt 0) {
     function Pct { param($s, $p) $i = [Math]::Min($s.Count - 1, [int][Math]::Ceiling($p * $s.Count) - 1); if ($i -lt 0) { $i = 0 }; return $s[$i] }
     $p50 = Pct $sorted 0.5; $p90 = Pct $sorted 0.9; $p99 = Pct $sorted 0.99; $mx = $sorted[-1]
-    $slow = @($samples | Where-Object { $_ -gt $SlowMs }).Count
     Write-Info ("p50={0:N1} p90={1:N1} p99={2:N1} max={3:N1} ms  [{4}]" -f $p50, $p90, $p99, $mx, (($samples | ForEach-Object { [int]$_ }) -join ', '))
+    # Split i is the i-th claim that got a spare, so its claim time says
+    # whether it came inside the leading edge. A split there waits on a shell
+    # the surge is still booting, which is the machine's boot time (the max
+    # below still bounds it); the budget is for the splits after it, where a
+    # slow one is the pool's. Without that mapping (a split that made no pane)
+    # every split counts, as before.
+    $served = @($claims | Where-Object { $_ -notmatch 'NO READY SPARE' })
+    $slowIdx = @(for ($i = 0; $i -lt $samples.Count; $i++) { if ($samples[$i] -gt $SlowMs) { $i } })
+    $late = $slowIdx
+    if ($served.Count -eq $samples.Count) {
+        $late = @($slowIdx | Where-Object { (Get-TraceMs $served[$_]) -gt $edgeEndMs })
+        Write-Info ("{0} slow split(s) inside the leading edge, {1} after it" -f ($slowIdx.Count - $late.Count), $late.Count)
+    }
+    $slow = $late.Count
     if ($slow -le $SlowBudget) {
-        Write-Pass "$slow of $($samples.Count) splits over ${SlowMs}ms (budget $SlowBudget)"
+        Write-Pass "$slow of $($samples.Count) splits over ${SlowMs}ms past the leading edge (budget $SlowBudget)"
     } else {
-        Write-Fail "$slow of $($samples.Count) splits over ${SlowMs}ms, budget $SlowBudget"
+        Write-Fail "$slow of $($samples.Count) splits over ${SlowMs}ms past the leading edge, budget $SlowBudget"
     }
     if ($mx -le $MaxLimitMs) {
         Write-Pass ("max {0:N0}ms is within {1}ms" -f $mx, $MaxLimitMs)
