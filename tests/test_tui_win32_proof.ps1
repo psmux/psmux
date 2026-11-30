@@ -249,6 +249,20 @@ if ($script:hwnd -ne [IntPtr]::Zero) {
 $ok = Ensure-Focus
 Write-Host "[Setup] Focus: $ok" -ForegroundColor $(if($ok){"Green"}else{"Yellow"})
 
+# Every test below types with keybd_event, which goes to whichever window holds
+# the foreground. When the psmux window cannot get it (a guest's Search flyout
+# kept it in every run on one VM), no key reaches psmux and each test would
+# report a psmux failure for keys it never received: skip them instead.
+. "$PSScriptRoot\helpers\focus_guard.ps1"
+$focus = Confirm-TestForeground -Hwnd $script:hwnd
+if (-not $focus.Ok) {
+    Write-Host "  [SKIP] keystroke tests not run: $($focus.Why)" -ForegroundColor Yellow
+    try { if (-not $script:proc.HasExited) { $script:proc.Kill() } } catch {}
+    & $PSMUX kill-session -t $SESSION 2>&1 | Out-Null
+    Remove-Item "$psmuxDir\$SESSION.*" -Force -EA SilentlyContinue
+    exit 0
+}
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # TEST A: Prefix+: command prompt, type set-option (all keybd_event)
