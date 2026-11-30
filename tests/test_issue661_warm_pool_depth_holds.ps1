@@ -288,34 +288,65 @@ if ($depths.Count -lt 8) {
 #
 # The leading edge is a window of TIME, not a count of claims. A pool at its
 # idle depth of two hands out its two settled spares, the surge opens on the
-# next claim, and the spares it starts need a shell boot (500 to 900 ms on this
-# machine) before they are ready. A claim that lands inside that window can
-# still find seven spares that are all warming (`depth=7 got_warming=true`) and
-# wait ~100 ms on one of them, which is the right call (the issue's own point:
-# a warming spare beats a cold spawn). Counting claims made the fourth claim of
-# a 250 ms run, arriving about one second in, fail on exactly that. The defect
-# this suite guards is a miss LATE in the run, after the surge's spares have
-# booted, which is what the mid run trim produced. So a miss is a failure only
-# once the run is older than the leading edge window measured from the first
-# claim of the run.
+# next claim, and the spares it starts need a shell boot before they are ready.
+# A claim that lands inside that window can still find seven spares that are
+# all warming (`depth=7 got_warming=true`) and wait on one of them, which is the
+# right call (the issue's own point: a warming spare beats a cold spawn).
+# Counting claims made the fourth claim of a 250 ms run, arriving about one
+# second in, fail on exactly that. The defect this suite guards is a miss LATE
+# in the run, after the surge's spares have booted, which is what the mid run
+# trim produced.
+#
+# How long that boot takes is the machine's, not the pool's: the surge starts
+# six shells at once, and each one took 500 to 900 ms on the machine this was
+# written on but 1000 to 1400 ms in a 4 vCPU Hyper-V guest (2026-11-30). A fixed
+# 1500 ms window left that guest about 100 ms, so a run whose surge booted a
+# little slower failed with `depth=7 got_warming=true`: a full pool still
+# booting, not a retired one. So the window ends when the trace says the
+# surge's first batch is ready (each spare's READY line, or its claim if it was
+# handed out while still warming), measured from the first claim. A surge that
+# needs longer than LeadingEdgeCapMs is reported as such.
 $LeadingEdgeMs = 1500
-Write-Test "no claim older than ${LeadingEdgeMs}ms into the run finds NO READY SPARE"
+$LeadingEdgeCapMs = 4000
+function Get-TraceMs { param($l) $m = [regex]::Match($l, '^\[\s*([0-9.]+)'); if ($m.Success) { [double]$m.Groups[1].Value } else { $null } }
 $claims = @($srv | Where-Object { $_ -match 'claim\(split\)' })
-$misses = @()
 $firstClaimMs = $null
+foreach ($c in $claims) { $t = Get-TraceMs $c; if ($null -ne $t) { $firstClaimMs = $t; break } }
+$edgeEndMs = $firstClaimMs + $LeadingEdgeMs
+$surge = @($srv | Where-Object { $_ -match 'refill scheduled pane=\d+ .*surging=true' -and (Get-TraceMs $_) -ge $firstClaimMs })
+if ($surge.Count -gt 0) {
+    $surgeAt = Get-TraceMs $surge[0]
+    $batch = @($surge | Where-Object { (Get-TraceMs $_) -le ($surgeAt + 100) } | ForEach-Object { [regex]::Match($_, 'pane=(\d+)').Groups[1].Value })
+    $edgeEndMs = $surgeAt
+    foreach ($id in $batch) {
+        $done = @($srv | Where-Object { $_ -match "spare pane=$id READY" -or $_ -match "claim\(split\): pane=$id " } | Select-Object -First 1)
+        $at = if ($done.Count -gt 0) { Get-TraceMs $done[0] } else { $firstClaimMs + $LeadingEdgeCapMs + 1 }
+        if ($at -gt $edgeEndMs) { $edgeEndMs = $at }
+    }
+    Write-Info ("surge of {0} spare(s) opened {1:N0}ms after the first claim, all ready or handed out {2:N0}ms after it" -f $batch.Count, ($surgeAt - $firstClaimMs), ($edgeEndMs - $firstClaimMs))
+}
+$edgeMs = $edgeEndMs - $firstClaimMs
+Write-Test ("no claim after the leading edge ({0:N0}ms into the run) finds NO READY SPARE" -f $edgeMs)
+if ($edgeMs -gt $LeadingEdgeCapMs) {
+    Write-Fail ("the surge's spares needed {0:N0}ms to boot, over {1}ms" -f $edgeMs, $LeadingEdgeCapMs)
+}
+$misses = @()
+$leadingWaits = 0
 foreach ($c in $claims) {
-    $m = [regex]::Match($c, '^\[\s*([0-9.]+)')
-    if (-not $m.Success) { continue }
-    $t = [double]$m.Groups[1].Value
-    if ($null -eq $firstClaimMs) { $firstClaimMs = $t }
-    if (($t - $firstClaimMs) -gt $LeadingEdgeMs -and $c -match 'NO READY SPARE') { $misses += $c }
+    if ($c -notmatch 'NO READY SPARE') { continue }
+    $t = Get-TraceMs $c
+    if ($null -eq $t) { continue }
+    if ($t -gt $edgeEndMs) { $misses += $c } else { $leadingWaits++ }
 }
 if ($misses.Count -eq 0) {
-    Write-Pass "$($claims.Count) claims, none past the leading edge missed"
+    Write-Pass "$($claims.Count) claims, none past the leading edge missed ($leadingWaits waited on a warming spare inside it)"
 } else {
     Write-Fail "$($misses.Count) claim(s) past the leading edge found no ready spare"
     $misses | ForEach-Object { Write-Info "  $_" }
 }
+# Each claim that waited inside the leading edge is one slow split the pool
+# could not avoid; the budget already holds one of them.
+$SlowBudget += [Math]::Max(0, $leadingWaits - 1)
 
 # 4. and what that is worth to the user
 Write-Test "user visible latency of the run"

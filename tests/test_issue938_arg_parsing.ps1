@@ -131,6 +131,13 @@ try {
     Check ($onA -ne '1') 'and not on A2' "(A2 @x '$onA')"
 
     Fresh ${function:P} A3
+    # The error is a status message, which goes after display-time (750 ms by
+    # default, as in tmux). Polling it by dump-state lost it whenever the
+    # first reply came later than that: in a Hyper-V guest 4 of 80 first
+    # replies took 1 to 3.5 s. display-time 0 keeps it until a key, and it is
+    # set on A3 itself, because each session is its own server here and
+    # `set -g` from this shell reaches only the one it lands on.
+    P set -t A3 display-time 0 | Out-Null
     P set-hook -t A3 after-split-window 'kill-session -t nosuch' | Out-Null
     P split-window -t A3 | Out-Null
     $msg = Wait-For {
