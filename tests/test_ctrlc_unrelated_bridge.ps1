@@ -21,6 +21,12 @@
 # The router classifies bridges by IMAGE NAME, so this exercises the exact
 # code path with no WSL distro required, and it is owned by this script so it
 # can be killed by PID and never touches a real WSL session.
+#
+# Arm 2's bridge has a parent of its own, a copy of cmd.exe named
+# wslservice.exe.  Since issue #1140 the guard leaves out a fresh bridge that a
+# live process started (this script, in the arm's first form), so the arm now
+# builds the shape the guard is for, a bridge the WSL service starts, and
+# still requires the guard to engage for it.
 $ErrorActionPreference = "Continue"
 $PSMUX = if ($env:PSMUX_TEST_BIN) { $env:PSMUX_TEST_BIN } else { (Get-Command psmux -EA Stop).Source }
 $script:TestsPassed = 0
@@ -39,7 +45,9 @@ $BridgeDir = Join-Path $env:TEMP "psmux_ctrlc_bridge_$PID"
 New-Item -ItemType Directory -Force $BridgeDir | Out-Null
 $BridgeExe = Join-Path $BridgeDir "wsl.exe"
 Copy-Item "$env:WINDIR\System32\PING.EXE" $BridgeExe -Force -EA SilentlyContinue
-if (-not (Test-Path $BridgeExe)) {
+$ServiceExe = Join-Path $BridgeDir "wslservice.exe"
+Copy-Item "$env:WINDIR\System32\cmd.exe" $ServiceExe -Force -EA SilentlyContinue
+if (-not ((Test-Path $BridgeExe) -and (Test-Path $ServiceExe))) {
     Write-Host "SKIP: could not stage a synthetic bridge executable" -ForegroundColor Yellow
     exit 0
 }
@@ -52,6 +60,21 @@ function Start-Bridge {
          -WindowStyle Hidden -PassThru
     $script:Bridges += $p.Id
     return $p
+}
+function Start-BootBridge {
+    # The boot-window shape: the bridge's parent is a process named
+    # wslservice.exe (the copy of cmd.exe, which runs the bridge and waits
+    # for it), not this script.  Returns the bridge, or nothing when it did
+    # not come up under that parent.
+    $svc = Start-Process -FilePath $ServiceExe -ArgumentList "/c `"$BridgeExe`" -t 127.0.0.1" `
+           -WindowStyle Hidden -PassThru
+    $script:Bridges += $svc.Id
+    for ($i = 0; $i -lt 50; $i++) {
+        $b = Get-CimInstance Win32_Process -Filter "Name='wsl.exe' AND ParentProcessId=$($svc.Id)" -EA SilentlyContinue |
+             Select-Object -First 1
+        if ($b) { $script:Bridges += $b.ProcessId; return $b }
+        Start-Sleep -Milliseconds 100
+    }
 }
 function Stop-Bridges {
     foreach ($id in $script:Bridges) { Stop-Process -Id $id -Force -EA SilentlyContinue }
@@ -105,8 +128,9 @@ Remove-Pane "iCCa1"
 Stop-Bridges
 
 # --- Arm 2: a FRESHLY started bridge must STILL be guarded (issue #579). ---
-# Same pane shape, same childless-fallback state; only the bridge's age
-# differs.  The guard must engage and the broadcast must be skipped, which is
+# Same pane shape, same childless-fallback state; the bridge is young, and
+# its parent is wslservice.exe as a booting one's is (see Start-BootBridge).
+# The guard must engage and the broadcast must be skipped, which is
 # observable as the interrupt NOT landing.  Losing this arm means a mid-boot
 # Ctrl+C would once again kill a booting WSL session.
 Write-Host "[Arm 2] freshly started bridge, boot-window guard still engages" -ForegroundColor Yellow
@@ -115,14 +139,16 @@ if (-not (New-Pane "iCCa2")) {
 } else {
     & $PSMUX -L $SOCK send-keys -t "iCCa2" "Start-Sleep 30" Enter
     Start-Sleep -Seconds 3
-    $fresh = Start-Bridge                       # bridge is now ~0s old
+    $fresh = Start-BootBridge                   # bridge is now ~0s old
     Start-Sleep -Milliseconds 700
     & $PSMUX -L $SOCK send-keys -t "iCCa2" C-c
     Start-Sleep -Seconds 2
     & $PSMUX -L $SOCK send-keys -t "iCCa2" "echo CC_CANCELLED_2" Enter
     Start-Sleep -Seconds 4
     $cap = & $PSMUX -L $SOCK capture-pane -t "iCCa2" -p 2>&1 | Out-String
-    if ($cap -match "CC_CANCELLED_2") {
+    if (-not $fresh) {
+        Write-Fail "the synthetic bridge did not start under wslservice.exe"
+    } elseif ($cap -match "CC_CANCELLED_2") {
         Write-Fail "guard did NOT engage for a bridge started 0.7s ago - #579 boot kill is back"
     } else {
         Write-Pass "boot-window guard still skips the broadcast for a just-started bridge"
