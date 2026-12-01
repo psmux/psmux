@@ -867,13 +867,23 @@ function Sample-Proc {
     if (-not $p) { return $null }
     $cpu = 0.0
     try { $cpu = $p.TotalProcessorTime.TotalMilliseconds } catch {}
+    $peak = $null; $usr = $null; $krn = $null
+    try { $peak = [math]::Round($p.PeakWorkingSet64 / 1MB, 2) } catch {}
+    try { $usr = [math]::Round($p.UserProcessorTime.TotalMilliseconds, 1) } catch {}
+    try { $krn = [math]::Round($p.PrivilegedProcessorTime.TotalMilliseconds, 1) } catch {}
     return [pscustomobject]@{
         role    = $Role
         pid     = $Id
         name    = $p.ProcessName
         ws_mb   = [math]::Round($p.WorkingSet64 / 1MB, 2)
+        # Same additions as Get-PerfProcSample in perf_metrics_common.ps1
+        # (schema 4): the resident high water mark and cpu_ms split into user
+        # and kernel time.
+        peak_ws_mb    = $peak
         priv_mb = [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
         cpu_ms  = [math]::Round($cpu, 1)
+        user_cpu_ms   = $usr
+        kernel_cpu_ms = $krn
     }
 }
 

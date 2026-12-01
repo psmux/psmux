@@ -60,7 +60,12 @@
 # 3 added the `load` block to the envelope. Everything schema 2 carried is still
 # carried under the same names, so a schema 2 file and a schema 3 file line up
 # field for field and perf_summary.ps1 reads both.
-$script:PerfSchema = 3
+#
+# 4 added, all additive: peak_ws_mb, user_cpu_ms and kernel_cpu_ms on every
+# process sample, psmux_total_peak_ws_mb on every memory summary, and
+# suite_elapsed_s in the envelope (how long the suite process had been running
+# when it wrote the file, so the cost of a perf run is itself on record).
+$script:PerfSchema = 4
 
 # ── percentiles ───────────────────────────────────────────────────────────
 # Nearest rank on the sorted sample, which is the rule the keystroke gate
@@ -269,6 +274,8 @@ function Get-PerfEnvelope {
     # here, so no perf JSON can be written without saying what the machine was
     # doing. It costs one second, once, at the end of a run.
     if ($script:PerfLoadSamples.Count -eq 0) { Add-PerfLoadSample "at_write" | Out-Null }
+    $elapsed = $null
+    try { $elapsed = [math]::Round(((Get-Date) - (Get-Process -Id $PID).StartTime).TotalSeconds, 1) } catch { }
     return [ordered]@{
         schema    = $script:PerfSchema
         suite     = $Suite
@@ -282,6 +289,7 @@ function Get-PerfEnvelope {
         cpu_count = [Environment]::ProcessorCount
         ram_gb    = $ram
         load      = (Get-PerfLoadSummary)
+        suite_elapsed_s = $elapsed
     }
 }
 
@@ -380,15 +388,28 @@ function Get-PerfProcSample {
     if ($ProcId -le 0) { return $null }
     $p = Get-Process -Id $ProcId -ErrorAction SilentlyContinue
     if (-not $p) { return $null }
-    $cpu = 0.0
+    $cpu = 0.0; $usr = $null; $krn = $null
     try { $cpu = $p.TotalProcessorTime.TotalMilliseconds } catch { }
+    try { $usr = [math]::Round($p.UserProcessorTime.TotalMilliseconds, 1) } catch { }
+    try { $krn = [math]::Round($p.PrivilegedProcessorTime.TotalMilliseconds, 1) } catch { }
+    $peak = $null
+    try { $peak = [math]::Round($p.PeakWorkingSet64 / 1MB, 2) } catch { }
     return [pscustomobject]@{
         role       = $Role
         pid        = $ProcId
         name       = $p.ProcessName
         ws_mb      = [math]::Round($p.WorkingSet64 / 1MB, 2)
+        # The most this process has ever held resident since it started. A
+        # spike while a pane floods output, or while the pool fills, is gone
+        # from ws_mb by the time the sample is taken and stays here.
+        peak_ws_mb = $peak
         private_mb = [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
         cpu_ms     = [math]::Round($cpu, 1)
+        # cpu_ms split into user and kernel time. Kernel time is pipe, socket
+        # and console I/O; a jump there with flat user time points at the I/O
+        # path rather than at parsing or rendering.
+        user_cpu_ms   = $usr
+        kernel_cpu_ms = $krn
         threads    = $p.Threads.Count
         # Kernel handles held. A leak of pipes, events or process handles per
         # pane shows here long before it shows in memory.
@@ -544,24 +565,29 @@ function Get-PerfTreeMemory {
 function Get-PerfMemorySummary {
     param($Snapshot)
     $o = [ordered]@{}
-    $wsTotal = 0.0; $privTotal = 0.0; $cpuTotal = 0.0; $hTotal = 0
+    $wsTotal = 0.0; $peakTotal = 0.0; $privTotal = 0.0; $cpuTotal = 0.0; $hTotal = 0
     foreach ($r in @($Snapshot.Keys)) {
         $o[$r] = [ordered]@{
-            pid        = $Snapshot[$r].pid
-            ws_mb      = $Snapshot[$r].ws_mb
-            private_mb = $Snapshot[$r].private_mb
-            cpu_ms     = $Snapshot[$r].cpu_ms
-            threads    = $Snapshot[$r].threads
-            handles    = $Snapshot[$r].handles
+            pid           = $Snapshot[$r].pid
+            ws_mb         = $Snapshot[$r].ws_mb
+            peak_ws_mb    = $Snapshot[$r].peak_ws_mb
+            private_mb    = $Snapshot[$r].private_mb
+            cpu_ms        = $Snapshot[$r].cpu_ms
+            user_cpu_ms   = $Snapshot[$r].user_cpu_ms
+            kernel_cpu_ms = $Snapshot[$r].kernel_cpu_ms
+            threads       = $Snapshot[$r].threads
+            handles       = $Snapshot[$r].handles
         }
         if ($r -in @("server", "client")) {
             $wsTotal += [double]$Snapshot[$r].ws_mb
+            if ($null -ne $Snapshot[$r].peak_ws_mb) { $peakTotal += [double]$Snapshot[$r].peak_ws_mb }
             $privTotal += [double]$Snapshot[$r].private_mb
             $cpuTotal += [double]$Snapshot[$r].cpu_ms
             if ($null -ne $Snapshot[$r].handles) { $hTotal += [int]$Snapshot[$r].handles }
         }
     }
     $o["psmux_total_ws_mb"] = [math]::Round($wsTotal, 2)
+    $o["psmux_total_peak_ws_mb"] = [math]::Round($peakTotal, 2)
     $o["psmux_total_private_mb"] = [math]::Round($privTotal, 2)
     $o["psmux_total_cpu_ms"] = [math]::Round($cpuTotal, 1)
     $o["psmux_total_handles"] = $hTotal

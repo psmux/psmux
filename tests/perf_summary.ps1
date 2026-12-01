@@ -465,6 +465,8 @@ function Show-D {
 # newest run plus five to take a median of. With fewer than six the row still
 # prints its min / median / max and says so in the flag column.
 $script:TrendRegressions = 0
+# Head to head rows (psmux minus a terminal) whose newest run has psmux behind.
+$script:TrendBehind = New-Object System.Collections.Generic.List[string]
 
 function Get-TrendSeries {
     param([string]$Pattern, [string[]]$Exclude = @(), [scriptblock]$Value)
@@ -512,7 +514,14 @@ function Show-TrendRow {
     if ($s.Count -ge 6) {
         $prev5 = [double[]]@($s[($s.Count - 6)..($s.Count - 2)] | ForEach-Object { $_.Value })
         $baseline = Median-Of $prev5
-        if ($null -ne $baseline -and $baseline -gt 0) {
+        # A margin row is psmux minus a terminal: its sign is the verdict, and a
+        # percentage of a baseline near zero is noise (3 ms to 32 ms read as
+        # "+1073%"), so margins are always judged by sign and absolute change.
+        if ($null -ne $baseline -and $Unit -eq "margin") {
+            $flag = ("{0} by {1:N0}, {2:+0;-0;0} vs prev5med" -f $(if ($newest.Value -le 0) { "leads" } else { "BEHIND" }), [math]::Abs($newest.Value), ($newest.Value - $baseline))
+            $colour = if ($newest.Value -le 0) { "Green" } else { "Red" }
+            if ($newest.Value -gt 0) { $script:TrendBehind.Add(("{0} by {1:N0}" -f $Name, $newest.Value)) }
+        } elseif ($null -ne $baseline -and $baseline -gt 0) {
             $pct = (($newest.Value - $baseline) / $baseline) * 100.0
             if ($pct -gt $RegressPct) {
                 $flag = ("REGRESSED +{0:N0}%" -f $pct); $colour = "Red"; $script:TrendRegressions++
@@ -521,9 +530,6 @@ function Show-TrendRow {
             } else {
                 $flag = ("ok {0:+0;-0;0}%" -f $pct); $colour = "Gray"
             }
-        } elseif ($null -ne $baseline -and $Unit -eq "margin") {
-            $flag = ("{0} by {1:N0}, {2:+0;-0;0} vs prev5med" -f $(if ($newest.Value -le 0) { "leads" } else { "BEHIND" }), [math]::Abs($newest.Value), ($newest.Value - $baseline))
-            $colour = if ($newest.Value -le 0) { "Green" } else { "Red" }
         }
     }
     Write-Host ("  {0,-34} {1,-6} {2,5} {3,9} {4,9} {5,9} {6,9} {7,10}  {8}" -f `
@@ -581,6 +587,18 @@ function Show-T {
     }
     Show-TrendRow "lead: warm psmux minus WT" "margin" 0 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $lead $j "wt_pwsh" })
     Show-TrendRow "lead: warm psmux minus WezTerm" "margin" 0 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $lead $j "wezterm_pwsh" })
+    # The first psmux of the day pays a server spawn the warm rows never see, and
+    # psmux inside WT is how most users actually run it, so both get a lead row.
+    $leadCell = {
+        param($j, $psmuxCell, $other)
+        $p = & $vtCell $j $psmuxCell "launch_median"
+        $o = & $vtCell $j $other "launch_median"
+        if ($null -eq $p -or $null -eq $o) { return $null }
+        return ([double]$p - [double]$o)
+    }
+    Show-TrendRow "lead: cold psmux minus WT" "margin" 0 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $leadCell $j "psmux_attached" "wt_pwsh" })
+    Show-TrendRow "lead: cold psmux minus WezTerm" "margin" 0 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $leadCell $j "psmux_attached" "wezterm_pwsh" })
+    Show-TrendRow "lead: psmux in WT minus WT, warm" "margin" 0 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $leadCell $j "psmux_in_wt_warm" "wt_pwsh" })
     # New tab and split with the same command in every host (section 3b of
     # test_perf_vs_terminals): psmux minus each terminal, per kind.
     $tabLead = {
@@ -666,6 +684,10 @@ function Show-T {
     Show-TrendRow "server working set at prompt" "MB" 1 (Get-TrendSeries "launch-to-prompt-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "resources") "at_prompt") "server") "ws_mb" })
     Show-TrendRow "client working set at prompt" "MB" 1 (Get-TrendSeries "launch-to-prompt-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "resources") "at_prompt") "client") "ws_mb" })
     Show-TrendRow "server working set, session full" "MB" 1 (Get-TrendSeries "creation_latency_gate-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "resources") "after_panes") "server") "ws_mb" })
+    # Schema 4 and later: the resident high water mark, which a transient spike
+    # (pool fill, a burst of creations) leaves behind after ws_mb has dropped.
+    Show-TrendRow "server peak working set, full" "MB" 1 (Get-TrendSeries "creation_latency_gate-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "resources") "after_panes") "server") "peak_ws_mb" })
+    Show-TrendRow "server peak ws, after typing" "MB" 1 (Get-TrendSeries "keystroke-latency-*.json" $kExcl { param($j) Prop (Prop (Prop (Prop $j "resources") "after_key_burst") "server") "peak_ws_mb" })
     # The window right at the prompt is where the server spawns the warm pool's
     # spares, so that row moves with warm-pool-size (measured 2026-10-09: 4.2 %
     # at depth two, 7.0 % at three, the same 0.8 % at both once settled). The
@@ -725,6 +747,9 @@ function Show-T {
     Note "newest is the most recent run; prev5med is the median of the five before it"
     Note "a row is flagged REGRESSED when newest is more than $RegressPct percent worse than prev5med"
     Note "machine load is in each file's envelope under load; a loaded run explains a tail, never a p50"
+    if ($script:TrendBehind.Count -gt 0) {
+        Write-Host ("  psmux trails in {0} head to head row(s) on the newest run: {1}" -f $script:TrendBehind.Count, ($script:TrendBehind -join "; ")) -ForegroundColor Red
+    }
     if ($script:TrendRegressions -gt 0) {
         Write-Host ("  {0} metric(s) flagged. Check the machine load in those files before believing any of them." -f $script:TrendRegressions) -ForegroundColor Red
     } else {
