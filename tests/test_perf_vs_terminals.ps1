@@ -867,13 +867,23 @@ function Sample-Proc {
     if (-not $p) { return $null }
     $cpu = 0.0
     try { $cpu = $p.TotalProcessorTime.TotalMilliseconds } catch {}
+    $peak = $null; $usr = $null; $krn = $null
+    try { $peak = [math]::Round($p.PeakWorkingSet64 / 1MB, 2) } catch {}
+    try { $usr = [math]::Round($p.UserProcessorTime.TotalMilliseconds, 1) } catch {}
+    try { $krn = [math]::Round($p.PrivilegedProcessorTime.TotalMilliseconds, 1) } catch {}
     return [pscustomobject]@{
         role    = $Role
         pid     = $Id
         name    = $p.ProcessName
         ws_mb   = [math]::Round($p.WorkingSet64 / 1MB, 2)
+        # Same additions as Get-PerfProcSample in perf_metrics_common.ps1
+        # (schema 4): the resident high water mark and cpu_ms split into user
+        # and kernel time.
+        peak_ws_mb    = $peak
         priv_mb = [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
         cpu_ms  = [math]::Round($cpu, 1)
+        user_cpu_ms   = $usr
+        kernel_cpu_ms = $krn
     }
 }
 
@@ -1055,6 +1065,8 @@ function Save-Metrics {
     # section, so the samples map onto the sections without any bookkeeping.
     # A reading costs one second; there are six saves in a full run.
     try { Add-PerfLoadSample ("section {0}" -f $script:Thresholds.Count) | Out-Null } catch { }
+    $kLat = $script:Key
+    $kSplit = $script:KeySplit
     $payload = [ordered]@{
         # This suite keeps its own schema rather than the shared envelope's flat
         # `schema = 2`: it is rewritten after every section (complete=false) and
@@ -1101,9 +1113,9 @@ function Save-Metrics {
             quick = [bool]$Quick
         }
         launch_to_prompt    = $script:Launch
-        keystroke_to_screen = $script:Key
+        keystroke_to_screen = $kLat
         conpty_floor        = $script:Floor
-        keystroke_split     = $script:KeySplit
+        keystroke_split     = $kSplit
         resources           = $script:Resource
         creation_latency    = $script:Create
         tab_split           = $script:TabSplit
@@ -1615,7 +1627,7 @@ function Measure-KeyCell {
         # number to work from instead of an absolute one that moves with the box.
         $shellKeyCpu = Sum-Roles $keyCpu @("shell")
         $psmuxKeyCpu = Sum-Roles $keyCpu @("server","client")
-        $keyCpuRatio = if ($shellKeyCpu -gt 0) { [math]::Round($psmuxKeyCpu / $shellKeyCpu, 2) } else { $null }
+        $kCpuRatio = if ($shellKeyCpu -gt 0) { [math]::Round($psmuxKeyCpu / $shellKeyCpu, 2) } else { $null }
         $script:Resource[$Cell] = [ordered]@{
             host_shared                  = [bool]$sh.gui_shared
             host_name                    = $sh.gui_name
@@ -1623,7 +1635,7 @@ function Measure-KeyCell {
             idle_seconds                 = $IdleSeconds
             idle_settled_window_seconds  = $settledSeconds
             idle_settle_seconds          = $settle
-            cpu_per_100_keys_psmux_over_shell = $keyCpuRatio
+            cpu_per_100_keys_psmux_over_shell = $kCpuRatio
             at_prompt                    = $atPrompt
             after_keys                   = $afterKeys
             cpu_ms_per_100_keys          = $keyCpu
@@ -1637,8 +1649,8 @@ function Measure-KeyCell {
         $earLine = (@($idleEarly.Keys | ForEach-Object { "{0} {1:F2}%" -f $_, $idleEarly[$_] }) -join "  ")
         Write-Host ("      mem ws/priv at prompt : $memLine") -ForegroundColor DarkGray
         Write-Host ("      cpu ms per 100 keys   : $cpuLine") -ForegroundColor DarkGray
-        if ($null -ne $keyCpuRatio) {
-            Write-Host ("      cpu per 100 keys, psmux over shell (not judged): {0:F2}x" -f $keyCpuRatio) -ForegroundColor DarkGray
+        if ($null -ne $kCpuRatio) {
+            Write-Host ("      cpu per 100 keys, psmux over shell (not judged): {0:F2}x" -f $kCpuRatio) -ForegroundColor DarkGray
         }
         Write-Host ("      idle cpu, first window ({0}s ramp down, not judged): {1}" -f $IdleSeconds, $earLine) -ForegroundColor DarkGray
         Write-Host ("      idle cpu, settled window ({0}s, T7 judges this)   : {1}" -f $settledSeconds, $idlLine) -ForegroundColor DarkGray
