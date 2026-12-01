@@ -3048,20 +3048,39 @@ pub mod mouse_inject {
         // long as the cold boot: once the bridge is a real child on a real
         // console the descendant BFS and the console-membership check see it,
         // so bounding by age loses no protection.
+        //
+        // Age alone still let an unrelated bridge in.  One that some other
+        // process started a few seconds ago is as fresh as a booting one: a
+        // `git fetch` over SSH starts an `ssh.exe` that lives 2 to 4 s, and a
+        // `wsl` or `ssh` typed in another pane or window is one too.  For 10 s
+        // after each, Ctrl+C was lost in every childless pane, the same way as
+        // with the stale bridge above (measured: 1 press in 24 on a machine
+        // that pulls a repository over SSH once a minute, `ssh.exe` 2986 ms
+        // old, the pwsh in `Start-Sleep` ran on).  Such a bridge is not
+        // attribution blind: its parent is alive, and is the process that
+        // started it.  Were that parent in this pane, the descendant BFS above
+        // would have found the bridge and this guard would not run at all.  So
+        // the scan leaves out a fresh bridge whose parent is alive, is no
+        // younger than the bridge and is not `wslservice`.  It still counts
+        // the shape described above (a bridge under `wslservice`), a bridge
+        // whose parent has exited, and one whose parent cannot be told from a
+        // recycled pid.  See `process_info::boot_window_bridges`.
         // A bridge already seen in the tree is not the blind boot state this
         // guard is for, and the attached stage below decides for it; skipping
         // the system wide recency scan keeps this press as cheap as before.
         if !bridge_in_tree && crate::platform::process_info::foreground_fell_back_to_root(child_pid) {
-            if let Some((bridge_pid, age)) =
-                crate::platform::process_info::recently_started_vt_bridge(
-                    crate::platform::process_info::BRIDGE_BOOT_WINDOW,
-                )
-            {
+            let recent = crate::platform::process_info::boot_window_bridges(
+                crate::platform::process_info::BRIDGE_BOOT_WINDOW,
+            );
+            if let Some((bridge_pid, age)) = recent.unattributed {
                 log(&format!("childless foreground fallback with a just-started system bridge (pid={} bridge={} age={}ms): deliver raw 0x03 only, skip CTRL_C_EVENT", child_pid, bridge_pid, age.as_millis()));
                 strip_processed_input(child_pid, &log);
                 return false;
             }
-            log(&format!("childless foreground fallback, no bridge started within {}s: CTRL_C_EVENT broadcast allowed (pid={})", crate::platform::process_info::BRIDGE_BOOT_WINDOW.as_secs(), child_pid));
+            match recent.launched {
+                Some((bridge_pid, launcher_pid, age)) => log(&format!("childless foreground fallback, the bridge started within {}s (bridge={} age={}ms) was started by live pid {}, not by this pane: CTRL_C_EVENT broadcast allowed (pid={})", crate::platform::process_info::BRIDGE_BOOT_WINDOW.as_secs(), bridge_pid, age.as_millis(), launcher_pid, child_pid)),
+                None => log(&format!("childless foreground fallback, no bridge started within {}s: CTRL_C_EVENT broadcast allowed (pid={})", crate::platform::process_info::BRIDGE_BOOT_WINDOW.as_secs(), child_pid)),
+            }
         }
 
         let _console_guard = portable_pty::console_state_lock();
@@ -5770,8 +5789,13 @@ pub mod process_info {
     /// Name test shared by the system-wide bridge checks: a VT bridge CLIENT,
     /// excluding the resident `wslservice.exe` (see `any_vt_bridge_running`).
     fn is_system_wide_bridge_candidate(name: &str) -> bool {
-        let stem = name.strip_suffix(".exe").unwrap_or(name);
-        stem != "wslservice" && is_vt_bridge_exe(name)
+        !is_wsl_service_exe(name) && is_vt_bridge_exe(name)
+    }
+
+    /// The resident WSL service, which the system-wide bridge checks set apart
+    /// from the bridge clients it starts (see `any_vt_bridge_running`).
+    fn is_wsl_service_exe(name: &str) -> bool {
+        name.strip_suffix(".exe").unwrap_or(name) == "wslservice"
     }
 
     /// How recently a bridge must have started to be treated as "possibly the
@@ -5864,16 +5888,115 @@ pub mod process_info {
     /// shell and therefore runs under our token, where
     /// `PROCESS_QUERY_LIMITED_INFORMATION` always succeeds.  An unopenable
     /// process (another user, higher integrity) is by construction not ours.
+    ///
+    /// Nor is a candidate that a live process of its own started: this is the
+    /// counted half of `boot_window_bridges`, which says why.
     pub fn recently_started_vt_bridge(max_age: std::time::Duration) -> Option<(u32, std::time::Duration)> {
-        let entries = process_table(std::time::Duration::ZERO)?;
-        entries.iter().find_map(|(pid, _, name)| {
-            let age = process_age(*pid);
-            if bridge_is_within_boot_window(name, age, max_age) {
-                Some((*pid, age.unwrap_or_default()))
-            } else {
-                None
+        boot_window_bridges(max_age).unattributed
+    }
+
+    /// What the boot-window scan found among the VT bridge clients that
+    /// started within the window.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct BootWindowBridges {
+        /// A fresh bridge that nothing ties to a starter, which is the one the
+        /// guard counts.  `(bridge pid, age)`.
+        pub unattributed: Option<(u32, std::time::Duration)>,
+        /// A fresh bridge that a live process of its own started, which the
+        /// guard leaves out.  `(bridge pid, launcher pid, age)`, kept so the
+        /// router's log can name it.
+        pub launched: Option<(u32, u32, std::time::Duration)>,
+    }
+
+    /// The VT bridge clients that started within `max_age`, sorted into the
+    /// one the Ctrl+C boot-window guard counts and the one it leaves out
+    /// (issue #579).
+    ///
+    /// Age is necessary and not sufficient.  The guard is for a bridge that
+    /// no pane-scoped check can attribute, and a bridge whose parent is a
+    /// live process is attributed already: that parent started it.  A `git
+    /// fetch` over SSH (an `ssh.exe` alive for 2 to 4 s), a `wsl` or `ssh`
+    /// typed in another pane or window, a `wsl.exe` an editor or Docker
+    /// Desktop runs: each was fresh, so each made every childless pane on the
+    /// machine drop its interrupt for 10 s (measured: a pwsh in `Start-Sleep`
+    /// ran on after `send-keys C-c`, 1 press in 24 on a machine that pulls a
+    /// repository over SSH once a minute).
+    ///
+    /// That parent cannot be in the asking pane.  The guard runs only when
+    /// the descendant BFS found no bridge under the pane, and a bridge with a
+    /// genuine edge to a process of the pane is exactly what that BFS finds.
+    ///
+    /// Every fresh bridge whose starter is NOT established stays counted, the
+    /// one under `wslservice` first of all: see `bridge_launcher_in`.
+    pub fn boot_window_bridges(max_age: std::time::Duration) -> BootWindowBridges {
+        let Some(entries) = process_table(std::time::Duration::ZERO) else {
+            return BootWindowBridges::default();
+        };
+        boot_window_bridges_in(&entries, max_age, &mut process_age, &mut |p| entries.creation_of(p))
+    }
+
+    /// The pure core of `boot_window_bridges`, over a given table and given
+    /// clocks, so the sorting is unit testable on synthetic tables.  The
+    /// first unattributed bridge ends the scan: it decides the guard.  Only a
+    /// process with a bridge's name has its age read.
+    fn boot_window_bridges_in(
+        entries: &[ProcRowT],
+        max_age: std::time::Duration,
+        age_of: &mut dyn FnMut(u32) -> Option<std::time::Duration>,
+        creation_of: super::proc_tree::CreationOf<'_>,
+    ) -> BootWindowBridges {
+        let mut found = BootWindowBridges::default();
+        for (pid, ppid, name) in entries {
+            if !is_system_wide_bridge_candidate(name) {
+                continue;
             }
-        })
+            let age = age_of(*pid);
+            if !bridge_is_within_boot_window(name, age, max_age) {
+                continue;
+            }
+            let age = age.unwrap_or_default();
+            match bridge_launcher_in(entries, *pid, *ppid, &mut *creation_of) {
+                Some(launcher) => {
+                    found.launched.get_or_insert((*pid, launcher, age));
+                }
+                None => {
+                    found.unattributed = Some((*pid, age));
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    /// The live process that started the bridge `pid`, when that is
+    /// established: `Some(parent pid)` only if the parent is still in the
+    /// table, is not the WSL service, and the edge to it is genuine.
+    ///
+    ///   * Parent gone: nothing says who started the bridge.  Counted.
+    ///   * Parent is `wslservice`: the shape the guard was written for, a
+    ///     bridge the service starts for a launch that no parent link ties it
+    ///     to.  Counted, on the name alone: the service runs as SYSTEM, so a
+    ///     pane's server usually cannot read its creation time (measured,
+    ///     `OpenProcess` fails from an unelevated process).
+    ///   * Parent alive but created AFTER the bridge, or a creation time that
+    ///     cannot be read: a recycled pid, or a process of another security
+    ///     context.  `proc_tree::edge_is_genuine` follows no such edge
+    ///     anywhere else, and neither does this.  Counted.
+    ///   * Otherwise the parent started it.  Not counted.
+    fn bridge_launcher_in(
+        entries: &[ProcRowT],
+        pid: u32,
+        ppid: u32,
+        creation_of: super::proc_tree::CreationOf<'_>,
+    ) -> Option<u32> {
+        if ppid == pid {
+            return None;
+        }
+        let (_, _, parent_name) = entries.iter().find(|(p, _, _)| *p == ppid)?;
+        if is_wsl_service_exe(parent_name) {
+            return None;
+        }
+        super::proc_tree::edge_is_genuine(creation_of(ppid), creation_of(pid)).then_some(ppid)
     }
 
     /// The pure decision `recently_started_vt_bridge` applies per candidate,
@@ -6105,6 +6228,10 @@ pub mod process_info {
     #[cfg(test)]
     #[path = "../../../tests-rs/test_ctrlc_bridge_recency.rs"]
     mod tests_ctrlc_bridge_recency;
+
+    #[cfg(test)]
+    #[path = "../../../tests-rs/test_ctrlc_bridge_launcher.rs"]
+    mod tests_ctrlc_bridge_launcher;
 
     #[cfg(test)]
     #[path = "../../../tests-rs/test_issue638_nvim_terminal_ctrlc.rs"]
