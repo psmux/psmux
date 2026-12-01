@@ -1437,7 +1437,7 @@ dependencies = [
  "unicode-width",
  "vt100-psmux",
  "which",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winresource",
 ]
 
