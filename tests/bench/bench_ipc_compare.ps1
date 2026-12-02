@@ -206,6 +206,7 @@ Write-Host ("    psmux launch: p50={0}ms p90={1}ms (n={2})" -f $psmux_p50, $psmu
 
 # ── (ii) wt.exe: only if available; poll MainWindowHandle until non-zero ──
 $wtCmd = Get-Command wt -EA SilentlyContinue
+if ($wtCmd -and -not ($env:PSMUX_TEST_SANDBOX -eq "1" -or $env:PSMUX_PERF_ALLOW_HOST_WT -eq "1")) { Write-Host "    [SKIP] Windows Terminal legs skipped: a WT crash takes down every WT window on this machine, including the one running the tests (see Get-PerfWtSkipReason in tests\perf_metrics_common.ps1). Set PSMUX_TEST_SANDBOX=1 or PSMUX_PERF_ALLOW_HOST_WT=1 to run them." -ForegroundColor Yellow; $wtCmd = $null }
 $wt_available = [bool]$wtCmd
 $wtLaunch = @()
 if ($wt_available) {

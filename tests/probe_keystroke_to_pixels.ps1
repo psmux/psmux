@@ -67,6 +67,8 @@ foreach ($v in @('PSMUX_SESSION', 'PSMUX_SESSION_NAME', 'TMUX', 'TMUX_PANE', 'SH
 
 $WT = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\wt.exe"
 if (-not (Test-Path $WT)) { $c = Get-Command wt.exe -EA SilentlyContinue; $WT = if ($c) { $c.Source } else { $null } }
+$wtSkip = Get-PerfWtSkipReason
+if ($WT -and $wtSkip) { Write-Host "[SKIP] $wtSkip" -ForegroundColor Yellow; $WT = $null }
 $WEZ = "C:\Program Files\WezTerm\wezterm.exe"
 if (-not (Test-Path $WEZ)) { $c = Get-Command wezterm.exe -EA SilentlyContinue; $WEZ = if ($c) { $c.Source } else { $null } }
 

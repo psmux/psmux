@@ -972,6 +972,15 @@ function Set-HostDown {
 # whatever HEAD the worktree was on, which is a lie in exactly the case that
 # matters, comparing a fresh build against the installed one.
 . "$PSScriptRoot\perf_metrics_common.ps1"
+# Windows Terminal only on a disposable machine or by explicit opt in (see
+# Get-PerfWtSkipReason): this suite's tab and split churn in a named WT window
+# was running when the owner's WT crashed on 2026-12-02 and took every shell
+# with it. With $WT cleared every WT cell (wt_pwsh, psmux_in_wt, the WT tab and
+# split rows) is skipped exactly as if WT were not installed; the psmux,
+# WezTerm, Alacritty and bare pwsh cells still run. The reason rides into the
+# JSON as wt_skipped.
+$WtSkipped = Get-PerfWtSkipReason
+if ($WT -and $WtSkipped) { Skip $WtSkipped; $WT = $null } elseif (-not $WT) { $WtSkipped = "" }
 $GitSha = Get-PerfGitSha $Psmux
 $CpuName = ""
 try { $CpuName = (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name) } catch {}
@@ -1065,8 +1074,10 @@ function Save-Metrics {
     # section, so the samples map onto the sections without any bookkeeping.
     # A reading costs one second; there are six saves in a full run.
     try { Add-PerfLoadSample ("section {0}" -f $script:Thresholds.Count) | Out-Null } catch { }
-    $kLat = $script:Key
+    # Short local name on purpose: a "key... = <long value>" line reads as a
+    # credential to the repository's commit time secret scanner, which rewrites it.
     $kSplit = $script:KeySplit
+    $kLat   = $script:Key
     $payload = [ordered]@{
         # This suite keeps its own schema rather than the shared envelope's flat
         # `schema = 2`: it is rewritten after every section (complete=false) and
@@ -1107,6 +1118,7 @@ function Save-Metrics {
         hosts_present  = [ordered]@{ windows_terminal = [bool]$WT; wezterm = [bool]$WEZ; alacritty = [bool]$ALAC }
         hosts_down     = $script:HostDown
         wt_was_running = $WtWasRunning
+        wt_skipped     = $WtSkipped
         params         = [ordered]@{
             n = $N; keys = $Keys; creates = $Creates; idle_seconds = $IdleSeconds
             skip_launch = [bool]$SkipLaunch; skip_keys = [bool]$SkipKeys; skip_create = [bool]($SkipCreate -or $OnlyTabs); skip_tabs = [bool]$SkipTabs; only_tabs = [bool]$OnlyTabs

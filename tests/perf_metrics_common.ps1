@@ -332,6 +332,21 @@ function Write-PerfMetrics {
     }
 }
 
+# ── may this run open Windows Terminal windows and tabs? ────────────────
+# On 2026-12-02 at 03:54 the owner's Windows Terminal died with an access
+# violation in TerminalApp.dll while test_perf_vs_terminals.ps1 was opening
+# and closing tabs and splits (wt -w <name> nt / sp) in a named window of it.
+# One WindowsTerminal.exe hosts every WT window on the desktop, so the crash
+# took down every shell on the machine, the one running the tests included.
+# The WT legs therefore run only where a crash costs nothing: a disposable
+# machine (PSMUX_TEST_SANDBOX=1, which the farm VMs and the Docker image set),
+# or when the person running the suite opts in with PSMUX_PERF_ALLOW_HOST_WT=1.
+# Returns "" when allowed, otherwise the reason to print on the SKIP line.
+function Get-PerfWtSkipReason {
+    if ($env:PSMUX_TEST_SANDBOX -eq "1" -or $env:PSMUX_PERF_ALLOW_HOST_WT -eq "1") { return "" }
+    return "Windows Terminal legs skipped: they open and close WT tabs and splits, and a WT crash takes down every WT window on this machine, including the one running the tests. Set PSMUX_TEST_SANDBOX=1 (disposable VM or container) or PSMUX_PERF_ALLOW_HOST_WT=1 to run them."
+}
+
 # ── finding the processes of one session ──────────────────────────────────
 function Get-PerfDataDir {
     if ($env:PSMUX_DATA_DIR) { return $env:PSMUX_DATA_DIR.TrimEnd('\', '/') }
