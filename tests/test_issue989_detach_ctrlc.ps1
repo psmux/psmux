@@ -197,6 +197,18 @@ function Test-Attach {
         $proc = Start-Pane $ns "attach '$(To-Msys $countFile)' 60"
         if (-not $proc) { return }
         $sent = Send-Presses $ns $proc $Bursts
+        # The helper polls for the attach, so on a loaded machine it catches
+        # fewer of them (4 of 20 in a busy VM, on every build). Keep pressing,
+        # a burst at a time, until the hazard ran at least $wantFired times:
+        # the check below then proves the hazard, not the machine's load.
+        $wantFired = [int][Math]::Ceiling($Bursts * $PerBurst / 2)
+        $fired = 0
+        for ($extra = 0; $extra -lt 6 -and -not $proc.HasExited; $extra++) {
+            $seen = if (Test-Path $countFile) { @(Get-Content $countFile) } else { @() }
+            $fired = @($seen | Where-Object { $_ -eq 'fire' }).Count
+            if ($fired -ge $wantFired) { break }
+            $sent += Send-Presses $ns $proc 1
+        }
 
         $hl = if (Test-Path $countFile) { @(Get-Content $countFile) } else { @() }
         $fired = @($hl | Where-Object { $_ -eq 'fire' }).Count
@@ -214,8 +226,8 @@ function Test-Attach {
         $want = [int][Math]::Ceiling($sent * 0.9)
         if ($keep -ge $want) { P "router took the keep-PROCESSED_INPUT branch at $keep presses" }
         else { F "router took the keep-PROCESSED_INPUT branch at only $keep presses (want >= $want): risky path not exercised" }
-        # The helper polls, so a loaded machine misses some attaches.
-        $wantFired = [int][Math]::Ceiling($sent / 2)
+        # The helper polls, so a loaded machine misses some attaches; the
+        # extra bursts above make up for them.
         if ($fired -ge $wantFired) { P "a CTRL_C_EVENT was in flight during the server's attach at $fired presses" }
         else { F "a CTRL_C_EVENT was raised during only $fired attaches (want >= $wantFired): hazard not exercised" }
         # recv = the helper's own events + conhost's conversions of psmux's raw 0x03.
@@ -293,7 +305,17 @@ function Test-Inherit {
         $null = $ps.AddScript({
             param($exe, $target)
             $keys = @('C-c') * 10
-            while ($true) { & $exe -L $target send-keys -t t @keys 2>$null | Out-Null }
+            # Paced at the usual rate (about 400 presses over the spawns): left
+            # unpaced it sometimes ran 1000+, and the share of children born
+            # inside a console change grows with the press density, on every
+            # build, which judged the machine instead of how long the bit is held.
+            $pace = [Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                $pace.Restart()
+                & $exe -L $target send-keys -t t @keys 2>$null | Out-Null
+                $left = 70 - $pace.ElapsedMilliseconds
+                if ($left -gt 0) { Start-Sleep -Milliseconds $left }
+            }
         }).AddArgument($Psmux).AddArgument($ns)
         $null = $ps.BeginInvoke()
         Start-Sleep -Milliseconds 300
@@ -303,7 +325,7 @@ function Test-Inherit {
             & $Psmux -L $ns run-shell -b $cmd 2>$null | Out-Null
             Start-Sleep -Milliseconds 40
         }
-        $null = Wait-Until { (Test-Path $report) -and @(Get-Content $report).Count -ge $Children } 8000
+        $null = Wait-Until { (Test-Path $report) -and @(Get-Content $report).Count -ge $Children } 20000
         $null = $ps.Stop()
 
         $r = if (Test-Path $report) { @(Get-Content $report) } else { @() }

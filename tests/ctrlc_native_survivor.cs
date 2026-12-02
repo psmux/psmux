@@ -48,11 +48,24 @@ static class CtrlcNativeSurvivor
     static readonly object fileLock = new object();
     static int received;
 
+    // Several "bit" children finish at the same moment and append to one
+    // report: a plain AppendAllText then throws "file in use", the helper dies
+    // with an unhandled exception (0xE0434352) and its line is lost.  Retry
+    // the sharing violation instead; give up only after about two seconds.
+    static void Append(string path, string line)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { File.AppendAllText(path, line + "\n"); return; }
+            catch (IOException) { if (i >= 200) return; Thread.Sleep(10); }
+        }
+    }
+
     static void Log(string what)
     {
         lock (fileLock)
         {
-            try { File.AppendAllText(logFile, what + "\n"); } catch { }
+            try { Append(logFile, what); } catch { }   // logFile is null in storm and bit modes
         }
     }
 
@@ -118,7 +131,7 @@ static class CtrlcNativeSurvivor
         {
             if (GetConsoleProcessList(list, (uint)list.Length) == 0) return 0;
             if (GenerateConsoleCtrlEvent(0 /* CTRL_C_EVENT */, 0) && ++raised % 100 == 0)
-                File.AppendAllText(log, "fire\n");
+                Append(log, "fire");
             Thread.Sleep(intervalMs);
         }
         return 0;
@@ -130,9 +143,9 @@ static class CtrlcNativeSurvivor
         logFile = null;
         keep = Handler;
         SetConsoleCtrlHandler(keep, true);
-        if (!GenerateConsoleCtrlEvent(0 /* CTRL_C_EVENT */, 0)) { File.AppendAllText(log, "unknown\n"); return 0; }
+        if (!GenerateConsoleCtrlEvent(0 /* CTRL_C_EVENT */, 0)) { Append(log, "unknown"); return 0; }
         Thread.Sleep(150);
-        File.AppendAllText(log, (received > 0 ? "clear" : "IGNORE") + "\n");
+        Append(log, received > 0 ? "clear" : "IGNORE");
         return 0;
     }
 
