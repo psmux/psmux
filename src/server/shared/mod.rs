@@ -33,6 +33,7 @@
 use std::io::Write;
 
 pub(crate) mod buffers;
+mod groups;
 pub(crate) mod ids;
 pub(crate) mod registry;
 pub(crate) mod reply;

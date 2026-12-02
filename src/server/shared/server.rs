@@ -35,6 +35,7 @@ use super::super::*;
 use super::buffers::ServerBuffers;
 use super::ids::ServerIds;
 use super::reply::{self, Outcome};
+use super::groups::{self, Groups};
 use super::{registry, route, router};
 
 static IN_SHARED_SERVER: AtomicBool = AtomicBool::new(false);
@@ -204,24 +205,39 @@ fn session_set_operands<'a>(words: &'a [String], target: &str) -> Option<(bool, 
     (targets == 1).then_some((unset, operands))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn drain_other_session_lines(
     sessions: &mut BTreeMap<usize, Session>,
     ended: &mut Vec<(usize, &'static str)>,
     mut run: impl FnMut(&mut Session, &str) -> Flow,
 ) {
+    drain_other_session_lines_by_sid(sessions, ended, |all, sid, line| match all.get_mut(&sid) {
+        Some(s) => run(s, line),
+        None => Flow::Continue,
+    });
+}
+
+/// `drain_other_session_lines` for a runner that needs the whole session
+/// map (a grouped session's line runs with its group's windows lent).
+fn drain_other_session_lines_by_sid(
+    sessions: &mut BTreeMap<usize, Session>,
+    ended: &mut Vec<(usize, &'static str)>,
+    mut run: impl FnMut(&mut BTreeMap<usize, Session>, usize, &str) -> Flow,
+) {
     PORTED_SESSIONS.with(|ported| ported.borrow_mut().clear());
     let lines = OTHER_SESSION_LINES.with(|q| std::mem::take(&mut *q.borrow_mut()));
     for (name, line) in lines {
         let found = sessions
-            .iter_mut()
-            .find(|(sid, s)| s.app.session_name == name && !ended.iter().any(|(e, _)| e == *sid));
-        let Some((&sid, s)) = found else {
+            .iter()
+            .find(|(sid, s)| s.app.session_name == name && !ended.iter().any(|(e, _)| e == *sid))
+            .map(|(sid, _)| *sid);
+        let Some(sid) = found else {
             log_hook_start(&format!(
                 "a hook's line for session {name} dropped: the session is gone"
             ));
             continue;
         };
-        if run(s, &line) == Flow::EndSession {
+        if run(sessions, sid, &line) == Flow::EndSession {
             ended.push((sid, "panic"));
         }
     }
@@ -229,13 +245,14 @@ fn drain_other_session_lines(
 
 fn run_other_session_lines(
     sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
     ended: &mut Vec<(usize, &'static str)>,
     ids: &mut ServerIds,
     bufs: &mut ServerBuffers,
     ns: &Option<String>,
 ) {
-    drain_other_session_lines(sessions, ended, |s, line| {
-        run_request(s, ids, bufs, ns, |app, lp| run_line(app, lp, line))
+    drain_other_session_lines_by_sid(sessions, ended, |all, sid, line| {
+        run_in(all, groups, sid, ids, bufs, ns, true, |app, lp| run_line(app, lp, line)).unwrap_or(Flow::Continue)
     });
 }
 
@@ -353,6 +370,8 @@ use super::router::NewSessionArgs;
 
 enum ControlCmd {
     NewSession(Box<NewSessionArgs>),
+    /// `new-session -t TARGET` (#798 stage 3): a session that joins a group.
+    NewGroupedSession(Box<NewSessionArgs>, String),
     Ping,
 }
 
@@ -645,6 +664,8 @@ fn run(ns: Option<String>) -> ! {
     // One set of paste buffers for every session, as tmux (#925).
     let mut bufs = ServerBuffers::new();
     let mut sessions: BTreeMap<usize, Session> = BTreeMap::new();
+    // Session groups (`new-session -t`): which sessions share windows.
+    let mut groups = Groups::new();
     let mut had_session = false;
     let started = Instant::now();
     let mut last_client_activity = Instant::now();
@@ -657,7 +678,7 @@ fn run(ns: Option<String>) -> ! {
         // below is answered. One boolean test per session until the option
         // is set.
         ended.extend(
-            for_each_session_guarded(&mut sessions, |app, lp| {
+            for_each_holder_guarded(&mut sessions, &groups, |app, lp| {
                 if crate::pane_colours::reconcile(app) {
                     lp.state_dirty = true;
                 }
@@ -686,17 +707,22 @@ fn run(ns: Option<String>) -> ! {
             let cpr = crate::types::CPR_DATA_PENDING.swap(false, Ordering::AcqRel);
             let color = crate::types::COLOR_QUERY_PENDING.swap(false, Ordering::AcqRel);
             ended.extend(
-                for_each_session_guarded(&mut sessions, |app, lp| {
+                for_each_holder_guarded(&mut sessions, &groups, |app, lp| {
                     lp.state_dirty = true;
                     data_ready_work(app, cpr, color);
                 })
                 .into_iter()
                 .map(|sid| (sid, "panic")),
             );
+            // A grouped member that does not hold the windows shows the
+            // same panes: it redraws too.
+            for s in sessions.values_mut() {
+                s.lp.state_dirty = true;
+            }
         }
         if crate::types::DEVICE_REPLY_PENDING.swap(false, Ordering::AcqRel) {
             ended.extend(
-                for_each_session_guarded(&mut sessions, |app, _lp| device_reply_work(app))
+                for_each_holder_guarded(&mut sessions, &groups, |app, _lp| device_reply_work(app))
                     .into_iter()
                     .map(|sid| (sid, "panic")),
             );
@@ -728,7 +754,7 @@ fn run(ns: Option<String>) -> ! {
             _ => 0,
         });
         for m in pending {
-            run_other_session_lines(&mut sessions, &mut ended, &mut ids, &mut bufs, &ns);
+            run_other_session_lines(&mut sessions, &groups, &mut ended, &mut ids, &mut bufs, &ns);
             match m {
                 Msg::Wake => crate::types::clear_wake_pending(),
                 Msg::Req(sid, req) => {
@@ -743,14 +769,20 @@ fn run(ns: Option<String>) -> ! {
                     }
                     // #798 step 3: switch-client to a window or pane of a
                     // sibling session selects it there first, in process.
-                    let req = match switch_across(&mut sessions, sid, req, &mut ids, &mut bufs, &ns, &*pty_system, &mut ended) {
+                    let req = match switch_across(&mut sessions, &groups, sid, req, &mut ids, &mut bufs, &ns, &*pty_system, &mut ended) {
                         Some(req) => req,
                         None => continue,
                     };
-                    let Some(s) = sessions.get_mut(&sid) else { continue };
-                    match run_request(s, &mut ids, &mut bufs, &ns, |app, lp| {
+                    // What a grouped member's request changes, the other
+                    // members show too; a frame pull or a wake changes nothing.
+                    let propagate = !matches!(
+                        req,
+                        CtrlReq::DumpState(..) | CtrlReq::PtyWake | CtrlReq::ClientActivity(_)
+                    );
+                    let Some(flow) = run_in(&mut sessions, &groups, sid, &mut ids, &mut bufs, &ns, propagate, |app, lp| {
                         super::dispatch::dispatch(app, lp, req, &*pty_system)
-                    }) {
+                    }) else { continue };
+                    match flow {
                         Flow::Continue => {}
                         Flow::EndSession => ended.push((sid, "kill-session")),
                         Flow::KillServer { scoped_all } => {
@@ -773,12 +805,23 @@ fn run(ns: Option<String>) -> ! {
                                 Err(msg) => Outcome::Failed(msg),
                             }
                         }
+                        ControlCmd::NewGroupedSession(args, target) => {
+                            match create_grouped_session(
+                                &mut sessions, &mut groups, &args, &target, &mut ids, &mut bufs, &ns, &msg_tx, &*pty_system, &globals,
+                            ) {
+                                Ok(text) => {
+                                    had_session = true;
+                                    Outcome::Done(text)
+                                }
+                                Err(msg) => Outcome::Failed(msg),
+                            }
+                        }
                     };
                     let _ = resp.send(outcome);
                 }
             }
         }
-        run_other_session_lines(&mut sessions, &mut ended, &mut ids, &mut bufs, &ns);
+        run_other_session_lines(&mut sessions, &groups, &mut ended, &mut ids, &mut bufs, &ns);
         // Per session upkeep: alerts, reaping exited panes, the registry
         // self heal, frames for attached clients.
         let sids: Vec<usize> = sessions.keys().copied().collect();
@@ -786,13 +829,17 @@ fn run(ns: Option<String>) -> ! {
             if ended.iter().any(|(e, _)| *e == sid) {
                 continue;
             }
-            let Some(s) = sessions.get_mut(&sid) else { continue };
-            let flow = run_request(s, &mut ids, &mut bufs, &ns, |app, lp| upkeep(app, lp, &*pty_system));
-            if flow == Flow::EndSession {
+            let flow = run_in(&mut sessions, &groups, sid, &mut ids, &mut bufs, &ns, false, |app, lp| {
+                upkeep(app, lp, &*pty_system)
+            });
+            if flow == Some(Flow::EndSession) {
                 ended.push((sid, "exit-empty"));
             }
         }
-        run_other_session_lines(&mut sessions, &mut ended, &mut ids, &mut bufs, &ns);
+        // %output for the control clients, every pass (as run_server's
+        // flush_pane_output), each pane drained once for all sessions.
+        flush_control_output(&mut sessions, &groups);
+        run_other_session_lines(&mut sessions, &groups, &mut ended, &mut ids, &mut bufs, &ns);
         if run_hook_starts(
             &mut sessions,
             &mut ids,
@@ -804,7 +851,11 @@ fn run(ns: Option<String>) -> ! {
         ) {
             had_session = true;
         }
-        run_other_session_lines(&mut sessions, &mut ended, &mut ids, &mut bufs, &ns);
+        run_other_session_lines(&mut sessions, &groups, &mut ended, &mut ids, &mut bufs, &ns);
+        // A grouped member that ends leaves its group, and the windows go to
+        // a member that stays. When the group's windows ran out, every
+        // member ends (tmux server_destroy_session_group).
+        let ended = end_group_members(&mut sessions, &mut groups, ended);
         for (sid, _why) in ended {
             if let Some(s) = sessions.remove(&sid) {
                 if let Ok(mut p) = globals.peers.write() {
@@ -869,6 +920,7 @@ where
 #[allow(clippy::too_many_arguments)]
 fn switch_across(
     sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
     sid: usize,
     req: CtrlReq,
     ids: &mut ServerIds,
@@ -883,8 +935,9 @@ fn switch_across(
             .iter()
             .map(|(k, s)| route::SessionRef { sid: *k, name: &s.app.session_name, base: "" })
             .collect();
+        // A grouped member's windows are in its group's holder.
         let holds = |k: usize, kind: route::IdKind, id: usize| {
-            sessions.get(&k).is_some_and(|s| match kind {
+            sessions.get(&groups.holder_of(k)).is_some_and(|s| match kind {
                 route::IdKind::Pane => crate::tree::find_pane_by_id_global(&s.app, id).is_some(),
                 route::IdKind::Window => s.app.windows.iter().any(|w| w.id == id),
             })
@@ -894,6 +947,7 @@ fn switch_across(
     let Some(dest) = dest else { return Some(CtrlReq::SwitchClientTarget(raw, resp)) };
     let local = route::within_session(&raw);
     let pt = crate::cli::parse_target(&local);
+    let held = lend(sessions, groups, dest);
     let check = sessions.get(&dest).map(|d| {
         temp_target::resolve_temp_target(
             &d.app,
@@ -907,6 +961,7 @@ fn switch_across(
             },
         )
     });
+    unlend(sessions, dest, held);
     let fail = |sessions: &mut BTreeMap<usize, Session>, msg: String| {
         if let Some(s) = sessions.get_mut(&sid) {
             s.app.status_message = Some((crate::server::helpers::status_line_error(&msg), Instant::now(), None));
@@ -924,14 +979,13 @@ fn switch_across(
     }
     let (rtx, rrx) = mpsc::channel::<String>();
     let name = {
-        let d = sessions.get_mut(&dest)?;
-        let flow = run_request(d, ids, bufs, ns, |app, lp| {
+        let flow = run_in(sessions, groups, dest, ids, bufs, ns, true, |app, lp| {
             super::dispatch::dispatch(app, lp, CtrlReq::SwitchClientTarget(local, rtx), pty_system)
-        });
+        })?;
         if flow == Flow::EndSession {
             ended.push((dest, "panic"));
         }
-        d.app.session_name.clone()
+        sessions.get(&dest)?.app.session_name.clone()
     };
     match rrx.try_recv() {
         Ok(r) if r == "OK" => Some(CtrlReq::SwitchClientTarget(name, resp)),
@@ -1171,12 +1225,45 @@ fn create_session(
     pty_system: &dyn portable_pty::PtySystem,
     globals: &Arc<Globals>,
 ) -> Result<Session, String> {
+    create_session_opts(args, &GroupStart::default(), ids, bufs, ns, msg_tx, pty_system, globals)
+}
+
+/// How a session that joins a group starts (#798 stage 3).
+#[derive(Default)]
+struct GroupStart {
+    /// The prefix of the name tmux gives it without `-s`: `<prefix>-<id>`.
+    name_prefix: Option<String>,
+    /// False when it joins a group that has windows: it gets the group's
+    /// windows instead of a first window of its own, and its
+    /// session-created hook fires once it holds them.
+    no_first_window: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_session_opts(
+    args: &NewSessionArgs,
+    group: &GroupStart,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    msg_tx: &mpsc::Sender<Msg>,
+    pty_system: &dyn portable_pty::PtySystem,
+    globals: &Arc<Globals>,
+) -> Result<Session, String> {
     if let Some(msg) = new_session_size_error(args) {
         return Err(msg);
     }
+    let mut preset_id = None;
     let name = match args.name.as_deref().filter(|n| !n.is_empty()) {
         Some(n) => n.to_string(),
-        None => crate::session::next_session_name(ns.as_deref()),
+        None => match group.name_prefix.as_deref() {
+            Some(prefix) => {
+                let id = crate::session::allocate_session_id();
+                preset_id = Some(id);
+                groups::grouped_session_name(prefix, id)
+            }
+            None => crate::session::next_session_name(ns.as_deref()),
+        },
     };
     // The same names the per session path refuses: one that collides with an
     // -L namespace's registry, and one no registry file name can carry.
@@ -1216,7 +1303,7 @@ fn create_session(
         app.format_job_rx = Some(fjrx);
     }
     app.socket_name = ns.clone();
-    app.session_id = crate::session::allocate_session_id();
+    app.session_id = preset_id.unwrap_or_else(crate::session::allocate_session_id);
     app.attached_clients = 0;
     let sid = app.session_id;
 
@@ -1239,7 +1326,7 @@ fn create_session(
     // The config and the session-created hooks may make or read buffers.
     bufs.lend(&mut app);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        set_up_session(&mut app, args, ids, ns, msg_tx, pty_system, globals, &base, cwd.as_deref(), (tx, rx), listener, &aliases, &stop)
+        set_up_session(&mut app, args, ids, ns, msg_tx, pty_system, globals, &base, cwd.as_deref(), (tx, rx), listener, &aliases, &stop, !group.no_first_window)
     }))
     .unwrap_or_else(|_| Err("create session failed: internal error (see crash.log)".to_string()));
     ids.take_back(app.next_win_id, app.next_pane_id);
@@ -1285,6 +1372,7 @@ fn set_up_session(
     listener: TcpListener,
     aliases: &Aliases,
     stop: &Arc<AtomicBool>,
+    first_window: bool,
 ) -> Result<(), String> {
     let sid = app.session_id;
     let session_key = app.session_key.clone();
@@ -1368,6 +1456,10 @@ fn set_up_session(
     // No spare panes in step 2 (the refill channel is never set).
     app.warm_pane.target = 0;
     resize_all_panes(app);
+    if !first_window {
+        // A member joining a group with windows: they are lent to it.
+        return Ok(());
+    }
     let created = if let Some(ref raw) = args.raw {
         create_window_raw(pty_system, app, raw)
     } else {
@@ -1476,12 +1568,26 @@ fn new_session_output_guarded(app: &AppState, args: &NewSessionArgs) -> String {
 /// own per session work outside a request (the data ready and device reply
 /// passes). The session a panic happens in is named in the crash report and
 /// returned, to be ended; the others go on. Returns the sessions to end.
-fn for_each_session_guarded<F>(sessions: &mut BTreeMap<usize, Session>, mut f: F) -> Vec<usize>
+#[cfg_attr(not(test), allow(dead_code))]
+fn for_each_session_guarded<F>(sessions: &mut BTreeMap<usize, Session>, f: F) -> Vec<usize>
+where
+    F: FnMut(&mut AppState, &mut SessionLoop),
+{
+    for_each_holder_guarded(sessions, &Groups::new(), f)
+}
+
+/// `for_each_session_guarded` over the sessions that hold windows: a grouped
+/// member that does not hold its group's windows has no pane of its own, and
+/// its group's panes are served once, by the holder.
+fn for_each_holder_guarded<F>(sessions: &mut BTreeMap<usize, Session>, groups: &Groups, mut f: F) -> Vec<usize>
 where
     F: FnMut(&mut AppState, &mut SessionLoop),
 {
     let mut panicked = Vec::new();
     for (sid, s) in sessions.iter_mut() {
+        if groups.is_borrower(*sid) {
+            continue;
+        }
         let app = &mut s.app;
         let lp = &mut s.lp;
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1517,6 +1623,13 @@ fn end_session(mut s: Session, last: bool, pid: u32) {
     crate::session::remove_session_registry_files(std::path::Path::new(&crate::paths::port_file(&base)));
     for cid in s.lp.clients.iter() {
         crate::types::send_directive_to_client(*cid, "DETACH");
+    }
+    // Control clients of the session: `%exit`, as run_server's exit-empty
+    // and kill-server paths send it, then a moment for the writers to flush.
+    if !s.app.control_clients.is_empty() {
+        control::emit_notification(&s.app, crate::types::ControlNotification::Exit { reason: None });
+        std::thread::sleep(Duration::from_millis(80));
+        s.app.control_clients.clear();
     }
     tree::kill_all_children_batch(&mut s.app.windows);
     s.stop.store(true, Ordering::Release);
@@ -1646,9 +1759,13 @@ fn serve_session_connection(
                 }
             }
         }
-        router::Opening::Control { key: k } if k == key => {
-            refuse(stream, &Outcome::Unsupported("control-mode".to_string()), 2)
-        }
+        // A control mode client (-C/-CC, #798 stage 3): the per session
+        // handler serves it with this session's channel, as a per session
+        // server does; its requests (ControlRegister and the rest) have
+        // copied arms in `dispatch`, and its %output comes from the loop's
+        // `flush_control_output`. A command it sends that the shared server
+        // does not run gets that command's error reply.
+        router::Opening::Control { key: k } if k == key => connection::handle_connection(stream, tx, key, aliases),
         // A client waiting for `OK` (an attach): the handler answers it, as
         // before; its second line is `PERSISTENT`, and an attached client's
         // connection is not gated.
@@ -1979,7 +2096,14 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
                     fields.push((k.to_string(), router::decode_field(v)));
                 }
             }
-            ControlCmd::NewSession(Box::new(router::new_session_args_from_fields(&fields)))
+            // `group` is the shared CLI's `-t` (session groups); the per
+            // field parser ignores names it does not know.
+            let group = fields.iter().rev().find(|(k, _)| k == "group").map(|(_, v)| v.clone());
+            let args = Box::new(router::new_session_args_from_fields(&fields));
+            match group {
+                Some(g) => ControlCmd::NewGroupedSession(args, g),
+                None => ControlCmd::NewSession(args),
+            }
         }
         other => {
             let _ = w.write_all(reply::reply_text(&Outcome::Unsupported(other.to_string())).as_bytes());
@@ -2007,6 +2131,351 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
     let _ = w.write_all(text.as_bytes());
     let _ = w.flush();
     let _ = w.shutdown(std::net::Shutdown::Write);
+}
+
+// ---------------------------------------------------------------------
+// Session groups (#798 stage 3, `new-session -t`). See `groups.rs`.
+// ---------------------------------------------------------------------
+
+/// Lend `sid` its group's windows (the holder keeps them between requests).
+/// Returns the holder to give them back to with `unlend`, or None when
+/// nothing moved (`sid` is in no group or holds them).
+fn lend(sessions: &mut BTreeMap<usize, Session>, groups: &Groups, sid: usize) -> Option<usize> {
+    let holder = groups.holder_of(sid);
+    if holder == sid || !sessions.contains_key(&sid) {
+        return None;
+    }
+    let windows = std::mem::take(&mut sessions.get_mut(&holder)?.app.windows);
+    if let Some(s) = sessions.get_mut(&sid) {
+        s.app.windows = windows;
+    }
+    Some(holder)
+}
+
+/// Give the windows `lend` moved back to their holder.
+fn unlend(sessions: &mut BTreeMap<usize, Session>, sid: usize, holder: Option<usize>) {
+    let Some(holder) = holder else { return };
+    let windows = match sessions.get_mut(&sid) {
+        Some(s) => std::mem::take(&mut s.app.windows),
+        None => return,
+    };
+    match sessions.get_mut(&holder) {
+        Some(h) => h.app.windows = windows,
+        // The holder is gone (cannot happen: a holder that ends hands its
+        // windows over first); keep them where they are rather than drop
+        // live panes.
+        None => {
+            if let Some(s) = sessions.get_mut(&sid) {
+                s.app.windows = windows;
+            }
+        }
+    }
+}
+
+/// The group formats of `sid` (`groups::GroupView`), None in no group.
+fn group_view(sessions: &BTreeMap<usize, Session>, groups: &Groups, sid: usize) -> Option<groups::GroupView> {
+    let g = groups.of(sid)?;
+    let mut view = groups::GroupView { size: g.members.len(), ..Default::default() };
+    for m in &g.members {
+        if let Some(s) = sessions.get(m) {
+            view.names.push(s.app.session_name.clone());
+            let n = s.app.client_registry.len();
+            view.attached += n;
+            for _ in 0..n {
+                view.attached_names.push(s.app.session_name.clone());
+            }
+        }
+    }
+    Some(view)
+}
+
+fn window_ids(app: &AppState) -> Vec<usize> {
+    app.windows.iter().map(|w| w.id).collect()
+}
+
+/// `run_request` for session `sid`, with its group's windows lent when it is
+/// grouped. After it, the other members stay on their own current and last
+/// window wherever the window list moved them (`groups::fix_position`), and
+/// redraw when the windows changed, or when `propagate` (a request that may
+/// change what they show). None when `sid` is not a session of the server.
+#[allow(clippy::too_many_arguments)]
+fn run_in<F>(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
+    sid: usize,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    propagate: bool,
+    f: F,
+) -> Option<Flow>
+where
+    F: FnOnce(&mut AppState, &mut SessionLoop) -> io::Result<Flow>,
+{
+    if groups.of(sid).is_none() {
+        let s = sessions.get_mut(&sid)?;
+        return Some(run_request(s, ids, bufs, ns, f));
+    }
+    if !sessions.contains_key(&sid) {
+        return None;
+    }
+    let view = group_view(sessions, groups, sid);
+    let held = lend(sessions, groups, sid);
+    let (flow, before, after) = {
+        let s = sessions.get_mut(&sid)?;
+        let before = window_ids(&s.app);
+        groups::set_current_view(view);
+        let flow = run_request(s, ids, bufs, ns, f);
+        groups::set_current_view(None);
+        (flow, before, window_ids(&s.app))
+    };
+    unlend(sessions, sid, held);
+    let changed = before != after;
+    for other in groups.others(sid) {
+        if let Some(m) = sessions.get_mut(&other) {
+            if changed {
+                let (active, last) =
+                    groups::fix_position(&before, &after, m.app.active_idx, m.app.last_window_idx);
+                m.app.active_idx = active;
+                m.app.last_window_idx = last;
+            }
+            if changed || propagate {
+                m.lp.state_dirty = true;
+                m.lp.meta_dirty = true;
+            }
+        }
+    }
+    Some(flow)
+}
+
+/// The sessions to end after a pass, with the group rules applied: a member
+/// whose group has no window left takes every member with it (tmux
+/// server_destroy_session_group); each ending member leaves its group, and
+/// when it held the windows they go to the next member first, so ending it
+/// kills none of the panes the others still show.
+fn end_group_members(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &mut Groups,
+    mut ended: Vec<(usize, &'static str)>,
+) -> Vec<(usize, &'static str)> {
+    let mut i = 0;
+    while i < ended.len() {
+        let sid = ended[i].0;
+        if groups.of(sid).is_some() {
+            let holder = groups.holder_of(sid);
+            let empty = sessions.get(&holder).map_or(true, |h| h.app.windows.is_empty());
+            if empty {
+                for m in groups.members(sid) {
+                    if !ended.iter().any(|(e, _)| *e == m) {
+                        ended.push((m, "group-empty"));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    for (sid, _) in &ended {
+        if let Some(next) = groups.leave(*sid) {
+            let windows = sessions
+                .get_mut(sid)
+                .map(|s| std::mem::take(&mut s.app.windows))
+                .unwrap_or_default();
+            if let Some(n) = sessions.get_mut(&next) {
+                n.app.windows = windows;
+                n.lp.state_dirty = true;
+                n.lp.meta_dirty = true;
+            }
+        }
+    }
+    ended
+}
+
+/// `new-session -t TARGET` (cmd-new-session.c): the new session joins the
+/// group of the session TARGET names (made, and named after that session,
+/// when it has none) and shows its windows, starting on the first; when
+/// TARGET names no session it joins the group of that name, or starts one
+/// with a window of its own. Without `-s` it is named `<group>-<id>`.
+/// Returns the reply text, as for any new-session.
+#[allow(clippy::too_many_arguments)]
+fn create_grouped_session(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &mut Groups,
+    args: &NewSessionArgs,
+    target: &str,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    msg_tx: &mpsc::Sender<Msg>,
+    pty_system: &dyn portable_pty::PtySystem,
+    globals: &Arc<Globals>,
+) -> Result<String, String> {
+    let spec = groups::target_spec(target);
+    let with = {
+        let refs: Vec<route::SessionRef<'_>> = sessions
+            .iter()
+            .map(|(k, s)| route::SessionRef { sid: *k, name: &s.app.session_name, base: "" })
+            .collect();
+        route::find_session(spec, &refs)
+    };
+    let (prefix, has_windows) = match with {
+        Some(w) => {
+            let name = match groups.of(w) {
+                Some(g) => g.name.clone(),
+                None => sessions.get(&w).map(|s| s.app.session_name.clone()).unwrap_or_default(),
+            };
+            (name, true)
+        }
+        None => match groups.by_name(spec) {
+            Some(g) => (g.name.clone(), true),
+            None => {
+                // session.c session_check_name: tmux refuses what cannot be
+                // a target (empty, or holding ':' or '.').
+                if spec.is_empty() || spec.contains(':') || spec.contains('.') {
+                    return Err(format!("invalid session group name: {}", target));
+                }
+                (spec.to_string(), false)
+            }
+        },
+    };
+    let start = GroupStart { name_prefix: Some(prefix.clone()), no_first_window: has_windows };
+    let s = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        create_session_opts(args, &start, ids, bufs, ns, msg_tx, pty_system, globals)
+    }))
+    .unwrap_or_else(|_| Err("create session failed: internal error (see crash.log)".to_string()))?;
+    let sid = s.app.session_id;
+    sessions.insert(sid, s);
+    let (group_name, _holder) = groups.join(with, &prefix, sid);
+    for m in groups.members(sid) {
+        if let Some(ms) = sessions.get_mut(&m) {
+            ms.app.session_group = Some(group_name.clone());
+            ms.lp.meta_dirty = true;
+            ms.lp.state_dirty = true;
+        }
+    }
+    if let Some(ns_) = sessions.get_mut(&sid) {
+        // The first window of the group (cmd-new-session.c session_select
+        // of RB_MIN), no last window.
+        ns_.app.active_idx = 0;
+        ns_.app.last_window_idx = crate::types::NO_LAST_WINDOW;
+    }
+    if has_windows {
+        // Now that it shows the group's windows: its size, and the hook a
+        // first window of its own would have fired after.
+        let flow = run_in(sessions, groups, sid, ids, bufs, ns, false, |app, _lp| {
+            resize_all_panes(app);
+            crate::commands::fire_hooks(app, "session-created");
+            Ok(Flow::Continue)
+        });
+        if flow == Some(Flow::EndSession) {
+            return Err("create session failed: internal error (see crash.log)".to_string());
+        }
+    }
+    let held = lend(sessions, groups, sid);
+    let text = sessions
+        .get(&sid)
+        .map(|s| new_session_output_guarded(&s.app, args))
+        .unwrap_or_default();
+    unlend(sessions, sid, held);
+    Ok(text)
+}
+
+/// The panes' new output as `%output` for every control client of the
+/// server, once per loop pass: run_server's `control::flush_pane_output`
+/// (control.rs at a68ea17f), copied for many sessions. The ring of a pane is
+/// drained once, and its output goes to the control clients of every session
+/// that shows the pane (the members of a group share their windows). The
+/// rings consumed are the panes of every session with a control client, set
+/// once per pass, since the consumed set is one per process.
+fn flush_control_output(sessions: &mut BTreeMap<usize, Session>, groups: &Groups) {
+    use crate::control::GateEnqueue;
+    use crate::types::ControlNotification;
+    let with_clients: Vec<usize> = sessions
+        .iter()
+        .filter(|(_, s)| !s.app.control_clients.is_empty())
+        .map(|(k, _)| *k)
+        .collect();
+    let present = !with_clients.is_empty();
+    let was = crate::control_ring::CONTROL_CLIENTS_PRESENT.swap(present, Ordering::AcqRel);
+    if !present {
+        if was {
+            crate::control_ring::set_consumed(&[], false);
+        }
+        return;
+    }
+    let mut holders: Vec<usize> = with_clients.iter().map(|s| groups.holder_of(*s)).collect();
+    holders.sort_unstable();
+    holders.dedup();
+    let rings: Vec<(usize, Vec<(usize, crate::control_ring::Ring)>)> = holders
+        .iter()
+        .filter_map(|h| sessions.get(h).map(|s| (*h, control::tree_rings(&s.app))))
+        .collect();
+    {
+        let refs: Vec<&crate::control_ring::Ring> =
+            rings.iter().flat_map(|(_, r)| r.iter().map(|x| &x.1)).collect();
+        crate::control_ring::set_consumed(&refs, false);
+    }
+    let tui_attached = with_clients
+        .iter()
+        .any(|sid| sessions[sid].app.client_registry.values().any(|c| !c.is_control));
+    let all_behind = !tui_attached
+        && with_clients.iter().all(|sid| {
+            sessions[sid]
+                .app
+                .control_clients
+                .values()
+                .all(|c| c.output_gate.queued_bytes() >= control::CONTROL_QUEUE_HIGH)
+        });
+    if all_behind {
+        return;
+    }
+    let mut outputs: Vec<(usize, Vec<(usize, Vec<u8>)>)> = Vec::new();
+    for (holder, rs) in &rings {
+        let mut pane_outputs = Vec::new();
+        for (pane_id, ring) in rs {
+            let bytes = crate::control_ring::drain(ring);
+            if bytes.is_empty() {
+                continue;
+            }
+            for chunk in crate::control_ring::chunks(bytes) {
+                pane_outputs.push((*pane_id, chunk));
+            }
+        }
+        outputs.push((*holder, pane_outputs));
+    }
+    crate::control_ring::notify_drained();
+    if outputs.iter().all(|(_, o)| o.is_empty()) {
+        return;
+    }
+    let now = Instant::now();
+    for sid in &with_clients {
+        let holder = groups.holder_of(*sid);
+        let Some((_, pane_outputs)) = outputs.iter().find(|(h, _)| *h == holder) else { continue };
+        let Some(s) = sessions.get_mut(sid) else { continue };
+        for (pane_id, data) in pane_outputs {
+            for client in s.app.control_clients.values_mut() {
+                if client.paused_panes.contains(pane_id) {
+                    continue;
+                }
+                match client.output_gate.enqueue_sized(*pane_id, now, data.len()) {
+                    GateEnqueue::Send(seq) => {
+                        let sent = client.notification_tx.send(ControlNotification::PaneOutput {
+                            pane_id: *pane_id,
+                            data: data.clone(),
+                            seq,
+                            queued_at: now,
+                        });
+                        if sent.is_err() {
+                            client.output_gate.unqueue_sized(*pane_id, seq, data.len());
+                        }
+                    }
+                    GateEnqueue::Paused => {
+                        let _ = client.notification_tx.send(ControlNotification::Pause { pane_id: *pane_id });
+                    }
+                    GateEnqueue::Skip | GateEnqueue::TooFarBehind => {}
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
