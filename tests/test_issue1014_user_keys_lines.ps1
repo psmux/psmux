@@ -96,6 +96,10 @@ $E = [char]27
 $ESCVAL = "1B 5B 39 39 7E"          # ESC [ 9 9 ~
 $LITERAL = "5C 65 5B 39 39 7E"      # \ e [ 9 9 ~
 $SEQ = Hex "$E[99~"
+# The sequence goes 2.5 s after the value is set: the client learns user-keys
+# from its next state frame, which an idle client asks for once a second, and
+# 1.5 s left too little margin in a loaded VM (one miss in a sweep, on the
+# 2026-12-02 build; 8 of 8 passed on it and on the 2026-11-30 build alone).
 $CB = "02"
 $PROMPTLINE = 'set -s user-keys[0] "\e[99~"'
 
@@ -106,7 +110,7 @@ try {
     Write-Host "`n[1] The command prompt, then the sequence" -ForegroundColor Yellow
     $ns = New-Ns
     $conf = Write-Conf @('bind -n User0 set -g @hit yes')
-    Run-VtClient $ns $conf "A" "$CB,w400,3a,w500,$(Hex $PROMPTLINE),w300,0d,w1500,$SEQ,w1000"
+    Run-VtClient $ns $conf "A" "$CB,w400,3a,w500,$(Hex $PROMPTLINE),w300,0d,w2500,$SEQ,w1000"
     Check "the prompt's value is ESC[99~" (Value $ns A) $ESCVAL
     Check "the typed sequence runs bind -n User0" (P $ns show -gqv '@hit') "yes"
     P $ns kill-server | Out-Null
@@ -114,7 +118,7 @@ try {
     Write-Host "`n[2] A binding, then the sequence" -ForegroundColor Yellow
     $ns = New-Ns
     $conf = Write-Conf @('bind y set -s user-keys[0] "\e[99~"', 'bind -n User0 set -g @hit yes')
-    Run-VtClient $ns $conf "A" "$CB,w400,79,w1500,$SEQ,w1000"
+    Run-VtClient $ns $conf "A" "$CB,w400,79,w2500,$SEQ,w1000"
     Check "the binding's value is ESC[99~" (Value $ns A) $ESCVAL
     Check "the typed sequence runs bind -n User0" (P $ns show -gqv '@hit') "yes"
     P $ns kill-server | Out-Null
