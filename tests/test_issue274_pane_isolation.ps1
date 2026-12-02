@@ -70,9 +70,16 @@ else { Write-Fail "Expected 3 panes, got $paneCount"; Cleanup; exit 1 }
 # === TEST 1: Spawn a wedged process in pane 0 ===
 Write-Host "`n[Test 1] Wedge a single pane (process ignores stdin/SIGINT, no output)" -ForegroundColor Yellow
 & $PSMUX send-keys -t "${SESSION}:0.0" "node `"$env:TEMP\psmux_274_unresp.js`"" Enter
-Start-Sleep -Seconds 3
-
-$cap0 = & $PSMUX capture-pane -t "${SESSION}:0.0" -p 2>&1 | Out-String
+# Read the pane until node has printed, up to 15 s. One read 3 s after the
+# command failed on a machine where node was slow to start (a full run on
+# Windows 11, 2026-12-01), and fails the same way here with node made 3 s
+# slower.
+$deadline = (Get-Date).AddSeconds(15)
+do {
+    $cap0 = & $PSMUX capture-pane -t "${SESSION}:0.0" -p 2>&1 | Out-String
+    if ($cap0 -match "UNRESPONSIVE_STARTED") { break }
+    Start-Sleep -Milliseconds 250
+} while ((Get-Date) -lt $deadline)
 if ($cap0 -match "UNRESPONSIVE_STARTED") {
     Write-Pass "Pane 0 has wedged process running"
 } else {
