@@ -112,6 +112,20 @@ function OnScreen($text) {
     Start-Process -FilePath $RD -ArgumentList "$script:cpid" -Wait -WindowStyle Hidden -RedirectStandardOutput $o | Out-Null
     return [bool](@(Get-Content $o) | Where-Object { $_.Contains($text) })
 }
+# The prompt opens on the client when its next state frame arrives, and the
+# command line itself starts in a background job: together usually 100 to
+# 300 ms, but the first prompt of a run measured up to 2 s in a busy VM on
+# the 2026-11-30 and 2026-12-02 builds alike. A key typed before the prompt
+# is drawn goes to the pane, so wait for the prompt's label to be on the
+# client's screen instead of a fixed pause.
+function Wait-Prompt([string]$label, [int]$ms = 5000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms) {
+        if (OnScreen $label) { Start-Sleep -Milliseconds 150; return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
 # A command line `command-prompt`, run as a job so one that waits does not
 # block the suite. Returns the job; Done collects "rc=N ms=M err=[...]".
 $script:jobN = 0
@@ -135,14 +149,14 @@ function Done($job, $sec = 5) {
 
 Write-Head "1. psmux command-prompt opens on the attached client"
 P rename-window -t $SESS START | Out-Null
-$j = CmdPrompt @("-b", "-p", "name", "rename-window %%"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-p", "name", "rename-window %%"); $null = Wait-Prompt "name"
 Check (OnScreen "name") "-p name is drawn on the client" "the prompt labelled name is not on the client"
 Inj "TEST{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $r = Done $j
 Check ($w -ceq "TEST") "TEST Enter renamed the window: [$w]" "window [$w], wanted TEST"
 Check ($r -like "rc=0*") "-b returned rc 0: $r" "-b: $r"
 
-$j = CmdPrompt @("-b", "rename-window %%"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "rename-window %%"); $null = Wait-Prompt "(rename-window)"
 Check (OnScreen "(rename-window)") "no -p: labelled (rename-window)" "no -p: (rename-window) not drawn"
 Inj "{ESC}"; $null = Done $j
 
@@ -151,7 +165,7 @@ Inj "rename-window BARE{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $null = Done $j
 Check ($w -ceq "BARE") "bare: the typed line runs: [$w]" "bare: window [$w], wanted BARE"
 
-$j = CmdPrompt @("-b", "-I", "init", "-p", "name", "rename-window %%"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-I", "init", "-p", "name", "rename-window %%"); $null = Wait-Prompt "name"
 Inj "{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $null = Done $j
 Check ($w -ceq "init") "-I init, Enter: [$w]" "-I: window [$w], wanted init"
@@ -165,21 +179,21 @@ Check ($w -ceq "x-y") "-p a,b, x Enter y Enter: [$w]" "-p a,b: window [$w], want
 
 Write-Head "2. -k, -1, -N, -F and -T search"
 P set -g '@k' UNSET | Out-Null
-$j = CmdPrompt @("-b", "-k", "-p", "key", "set -g @k '%%'"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-k", "-p", "key", "set -g @k '%%'"); $null = Wait-Prompt "key"
 Inj "{LEFT}"; Start-Sleep -Milliseconds 300
 $v = Opt; $null = Done $j
 Check ($v -ceq "Left") "-k Left: [$v]" "-k Left: [$v], wanted Left"
 if ($v -ne "Left") { Inj "{ESC}" }
 
 P set -g '@k' UNSET | Out-Null
-$j = CmdPrompt @("-b", "-1", "-p", "one", "set -g @k 'O%%'"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-1", "-p", "one", "set -g @k 'O%%'"); $null = Wait-Prompt "one"
 Inj "z"; Start-Sleep -Milliseconds 300
 $v = Opt; $null = Done $j
 Check ($v -ceq "Oz") "-1 z: [$v]" "-1 z: [$v], wanted Oz"
 if ($v -ne "Oz") { Inj "{ESC}" }
 
 P set -g '@k' UNSET | Out-Null
-$j = CmdPrompt @("-b", "-N", "-p", "num", "set -g @k 'N%%'"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-N", "-p", "num", "set -g @k 'N%%'"); $null = Wait-Prompt "num"
 Inj "12a"; Start-Sleep -Milliseconds 300
 $v = Opt; $null = Done $j
 Check ($v -ceq "N12") "-N 1 2 a: [$v]" "-N: [$v], wanted N12"
@@ -187,14 +201,14 @@ if ($v -ne "N12") { Inj "{ESC}" }
 Inj "{MOD:08:0008:0000}"   # the a went to the shell, as in tmux
 
 P set -g '@k' UNSET | Out-Null
-$j = CmdPrompt @("-b", "-F", "-p", "fmt", "set -g @k '#{session_name}-%%'"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-F", "-p", "fmt", "set -g @k '#{session_name}-%%'"); $null = Wait-Prompt "fmt"
 Inj "q{ENTER}"; Start-Sleep -Milliseconds 300
 $v = Opt; $null = Done $j
 Check ($v -ceq "$SESS-q") "-F: [$v]" "-F: [$v], wanted $SESS-q"
 
-$j = CmdPrompt @("-b", "-T", "search", "-p", "s1", "set -g @k '%%'"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-T", "search", "-p", "s1", "set -g @k '%%'"); $null = Wait-Prompt "s1"
 Inj "HIST{ENTER}"; Start-Sleep -Milliseconds 300; $null = Done $j
-$j = CmdPrompt @("-b", "-T", "search", "-p", "s2", "set -g @k '%%'"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-T", "search", "-p", "s2", "set -g @k '%%'"); $null = Wait-Prompt "s2"
 Inj "{UP}"; Start-Sleep -Milliseconds 300
 Check (OnScreen ": HIST") "-T search recalls HIST" "-T search: HIST not recalled"
 Inj "{ESC}"; $null = Done $j
@@ -224,7 +238,7 @@ Check ($w -ceq "Fx") "a second prompt is dropped while the first is open: [$w]" 
 
 $cl = ((P list-clients -F '#{client_name}') | Select-Object -First 1)
 P rename-window -t $SESS START | Out-Null
-$j = CmdPrompt @("-b", "-t", "$cl", "-p", "tc", "rename-window %%"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b", "-t", "$cl", "-p", "tc", "rename-window %%"); $null = Wait-Prompt "tc"
 Inj "TC{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $null = Done $j
 Check ($w -ceq "TC") "-t ${cl}: [$w]" "-t ${cl}: window [$w]"
