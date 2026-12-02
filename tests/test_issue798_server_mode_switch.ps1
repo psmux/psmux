@@ -314,7 +314,9 @@ try {
     $env:PSMUX_DATA_DIR = $ctx.Dir; $env:PSMUX_SERVER_MODE = 'shared'
     $cc = ('' | & $PSMUX -L $ctx.Ns -CC 2>&1 | Out-String).Trim(); $ccCode = $LASTEXITCODE
     Remove-Item Env:PSMUX_SERVER_MODE
-    Check ($ccCode -eq 1 -and $cc -match 'not supported by the shared server yet') "bare -CC (control mode start) under shared exits 1" "($ccCode) $cc"
+    # Stage 3 (session groups and control mode): bare -CC makes a session in
+    # the shared server and attaches a control client to it; EOF ends it.
+    Check ($ccCode -eq 0 -and $cc -match '%session-changed \$\d+ 1') "bare -CC (control mode start) under shared makes a session in the shared server and attaches to it" "($ccCode) $cc"
     $env:PSMUX_SERVER_MODE = 'shared'
     $srv = Start-Process -FilePath $PSMUX -ArgumentList @('server', '-s', 'X', '-L', $ctx.Ns) -WindowStyle Hidden -PassThru
     Remove-Item Env:PSMUX_SERVER_MODE
@@ -329,7 +331,7 @@ try {
     $reg = Registry $ctx
     Check ($reg -notmatch '<ns>__X\.' -and $reg -notmatch '__warm__') "no registry file for the refused X or a standby" $reg
     $r = Run $PSMUX $ctx '<unset>' @('ls', '-F', '#{session_name}')
-    Check ($r.Code -eq 0 -and (($r.Out -split "`n" | Sort-Object) -join ',') -eq '0,A,A2') "ls lists the shared server's sessions" $r.Out
+    Check ($r.Code -eq 0 -and (($r.Out -split "`n" | Sort-Object) -join ',') -eq '0,1,A,A2') "ls lists the shared server's sessions (1 is the -CC one)" $r.Out
     Stop-Ns $PSMUX $ctx
 
     Head "Part 3: an unknown value is an error, never a fallback"

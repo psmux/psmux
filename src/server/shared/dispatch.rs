@@ -525,6 +525,8 @@ pub(crate) fn dispatch(
                 }
                 // copied from server/mod.rs run_server (line 3715 at 86a78100)
                 CtrlReq::SessionInfoFormat(resp, fmt) => {
+                    // shared: a grouped session's group formats (groups.rs).
+                    let fmt = super::groups::group_fmt(&fmt);
                     let line = crate::format::format_list_sessions(&app, &fmt);
                     let _ = resp.send(format!("{}\n", line));
                 }
@@ -537,10 +539,12 @@ pub(crate) fn dispatch(
                     // Untimed, like tmux's format_expand: every sender is a
                     // shell command or a set-option -F value, where `%` is
                     // not strftime (issue #734 follow up).
+                    let fmt = super::groups::group_fmt(&fmt); // shared: groups.rs
                     let _ = resp.send(crate::format::expand_format_untimed(&fmt, &app));
                 }
                 // copied from server/mod.rs run_server (line 3729 at 86a78100)
                 CtrlReq::ExpandFormatNoTarget(fmt, resp) => {
+                    let fmt = super::groups::group_fmt(&fmt); // shared: groups.rs
                     // Untimed, as tmux's format_single_from_target is.
                     let text = crate::format::with_sessionless(true, || crate::format::expand_format_untimed(&fmt, &app));
                     let _ = resp.send(text);
@@ -1380,6 +1384,7 @@ pub(crate) fn dispatch(
                 }
                 // copied from server/mod.rs run_server (line 5769 at 86a78100)
                 CtrlReq::DisplayMessage(resp, fmt, target_pane_idx, set_status_bar, duration_ms, client_sel, flags) => {
+                    let fmt = if flags.literal { fmt } else { super::groups::group_fmt(&fmt) }; // shared: groups.rs
                     // Propagate OSC titles so #{pane_title} reflects latest state
                     helpers::propagate_osc_titles(&mut app);
                     // `-c` picks the client the client_* variables describe. A
@@ -1411,6 +1416,7 @@ pub(crate) fn dispatch(
                 }
                 // copied from server/mod.rs run_server (line 5799 at 86a78100)
                 CtrlReq::DisplayMessageById(resp, fmt, pane_id, set_status_bar, duration_ms, client_sel, flags) => {
+                    let fmt = if flags.literal { fmt } else { super::groups::group_fmt(&fmt) }; // shared: groups.rs
                     // Bare %N pane targeting (#332): resolve the pane ID
                     // globally across all windows and expand the format with
                     // PANE_POS_OVERRIDE pointing at it.
@@ -3373,6 +3379,141 @@ pub(crate) fn dispatch(
                         }
                     }
                     let _ = resp.send(output);
+                }
+                // copied from server/mod.rs run_server (lines 8763 to 8806 at a68ea17f).
+                // Control mode on the shared server (#798 stage 3): a control client
+                // of a session is that session's, as in a per session server.
+                CtrlReq::ControlClientResize { client_id, window_id, size } => {
+                    let old_areas: std::collections::HashMap<usize, Rect> = app
+                        .windows
+                        .iter()
+                        .map(|window| (window.id, window.area))
+                        .collect();
+                    if let Some(client) = app.control_clients.get_mut(&client_id) {
+                        if let Some(window_id) = window_id {
+                            if let Some(size) = size {
+                                client.window_sizes.insert(window_id, size);
+                            } else {
+                                client.window_sizes.remove(&window_id);
+                            }
+                        } else {
+                            client.size = size;
+                        }
+                        if size.is_some() {
+                            app.latest_size_client_id = Some(client_id);
+                        }
+                        if window_id.is_none() {
+                            if let Some((width, height)) = size {
+                                app.client_area = Rect::new(0, 0, width, height);
+                                // The client's own size is what `-C WxH` set,
+                                // as tmux's tty_set_size does
+                                // (cmd-refresh-client.c:101), so
+                                // #{client_width} and list-clients follow it.
+                                app.set_control_client_size(client_id, width, height);
+                            }
+                        }
+                        let geometry_changed = crate::resize_window::refresh_dynamic_window_sizes(&mut app);
+                        if geometry_changed {
+                            resize_all_panes(&mut app);
+                        }
+                        state_dirty = true;
+                        meta_dirty = true;
+                        for (idx, window) in app.windows.iter().enumerate().filter(|(_, window)| {
+                            old_areas.get(&window.id).copied() != Some(window.area)
+                        }) {
+                            if let Some(n) = control::layout_change(&app, idx, window.area) {
+                                control::emit_notification(&app, n);
+                            }
+                        }
+                    }
+                }
+                // copied from server/mod.rs run_server (lines 8982 to 9066 at a68ea17f).
+                // The %output of these clients comes from the loop's
+                // flush_control_output, which serves every session at once.
+                CtrlReq::ControlRegister { client_id, echo, notif_tx, pid, output_gate } => {
+                    app.control_clients.insert(client_id, crate::types::ControlClient {
+                        client_id,
+                        cmd_counter: 0,
+                        echo_enabled: echo,
+                        notification_tx: notif_tx,
+                        paused_panes: std::collections::HashSet::new(),
+                        subscriptions: std::collections::HashMap::new(),
+                        subscription_values: std::collections::HashMap::new(),
+                        subscription_last_check: std::collections::HashMap::new(),
+                        output_gate,
+                        size: None,
+                        window_sizes: std::collections::HashMap::new(),
+                    });
+                    // Register control clients with the same idempotent
+                    // counter/registry invariant as normal TUI clients.
+                    app.register_client_with_pid(client_id, true, pid);
+                    // Its %output starts with what the panes write from now.
+                    crate::control::start_consuming_output(&app);
+                    // Real tmux fires server hooks (session-changed, window-add,
+                    // etc.) as side effects of the initial attach-session command.
+                    // iTerm2 depends on %session-changed to enable writes
+                    // (_canWrite = YES) and flush its command queue. Without
+                    // this notification, iTerm2 never sends any commands and
+                    // sits idle forever.
+                    //
+                    // The unsolicited %begin/%end pair (flags=0) is emitted by
+                    // connection.rs right after the DCS opener. That triggers
+                    // tmuxInitialCommandDidCompleteSuccessfully in iTerm2 which
+                    // queues the initialization commands. Then the
+                    // %session-changed notification below enables writes so
+                    // those queued commands actually get sent.
+                    crate::control::emit_initial_state(&app, client_id);
+                }
+                CtrlReq::ControlSubscribe { client_id, name, target, format } => {
+                    if let Some(cc) = app.control_clients.get_mut(&client_id) {
+                        cc.subscriptions.insert(name.clone(), (target, format));
+                        // Clear cached values so the first check always emits
+                        clear_subscription_values(&mut cc.subscription_values, &name);
+                        cc.subscription_last_check.remove(&name);
+                    }
+                }
+                CtrlReq::ControlUnsubscribe { client_id, name } => {
+                    if let Some(cc) = app.control_clients.get_mut(&client_id) {
+                        cc.subscriptions.remove(&name);
+                        clear_subscription_values(&mut cc.subscription_values, &name);
+                        cc.subscription_last_check.remove(&name);
+                    }
+                }
+                CtrlReq::ControlSetPauseAfter { client_id, pause_after_secs } => {
+                    if let Some(cc) = app.control_clients.get_mut(&client_id) {
+                        // tmux only sets or clears the flag: a pane already
+                        // paused stays paused until continue.
+                        cc.output_gate.set_pause_after(
+                            pause_after_secs.map(|s| s.saturating_mul(1000)),
+                        );
+                    }
+                }
+                // The %continue / %pause line goes in the command's reply,
+                // inside its %begin/%end block, as tmux writes it
+                // (control.c control_continue_pane / control_pause_pane).
+                // Sent through the writer instead, it came after the %end,
+                // so a client that paused and resumed at once read the late
+                // %pause as a new pause.
+                CtrlReq::ControlContinuePane { client_id, pane_id, reply } => {
+                    let due = app.control_clients.get_mut(&client_id)
+                        .map_or(false, |cc| cc.output_gate.continue_pane(pane_id));
+                    let _ = reply.send(due);
+                }
+                CtrlReq::ControlPausePane { client_id, pane_id, reply } => {
+                    let due = app.control_clients.get_mut(&client_id)
+                        .map_or(false, |cc| cc.output_gate.pause_pane(pane_id));
+                    let _ = reply.send(due);
+                }
+                CtrlReq::ControlDeregister { client_id } => {
+                    app.control_clients.remove(&client_id);
+                    // Idempotent reap keeps the counter in lock-step with the
+                    // registry even if a control client is deregistered twice.
+                    app.reap_client(client_id);
+                    if crate::resize_window::refresh_dynamic_window_sizes(&mut app) {
+                        resize_all_panes(&mut app);
+                        state_dirty = true;
+                        meta_dirty = true;
+                    }
                 }
                 // shared: everything else step 2 does not handle. A one shot
                 // command for it was refused by the router already, so what

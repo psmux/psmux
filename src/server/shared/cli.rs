@@ -241,11 +241,15 @@ fn session_exists(ns: Option<&str>, name: &str) -> bool {
 }
 
 /// Attach to a session the ordinary way and leave with the client's code.
-fn attach(ns: Option<&str>, name: &str) -> ! {
+/// `control` is `-C` or `-CC` for a control mode client (#798 stage 3).
+fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
     let mut cmd = std::process::Command::new(exe);
     if let Some(n) = ns {
         cmd.arg("-L").arg(n);
+    }
+    if let Some(c) = control {
+        cmd.arg(c);
     }
     // The client is that process, so it is the one to carry this one's `-T`.
     let features = crate::terminal_features::client_flag_features();
@@ -259,17 +263,11 @@ fn attach(ns: Option<&str>, name: &str) -> ! {
     }
 }
 
-fn new_session(ns: Option<&str>, words: &[String]) -> ! {
+fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
     let parsed = match parse_new_session(words) {
         Ok(p) => p,
         Err(e) => fail(&format!("psmux: {e}")),
     };
-    if let Some(g) = parsed.group {
-        fail(&format!(
-            "psmux: new-session -t {}: session groups are not supported by the shared server yet (step 2 of #798)",
-            g
-        ));
-    }
     // Refused before the shared server is started for it; the server checks
     // again for a new-session that reaches it another way.
     if let Some(name) = parsed.args.name.as_deref().filter(|n| !n.is_empty()) {
@@ -283,7 +281,7 @@ fn new_session(ns: Option<&str>, words: &[String]) -> ! {
                 if parsed.detached {
                     std::process::exit(0);
                 }
-                attach(ns, name);
+                attach(ns, name, control);
             }
         }
     }
@@ -295,6 +293,10 @@ fn new_session(ns: Option<&str>, words: &[String]) -> ! {
     };
     let mut lines = vec!["new-session".to_string()];
     lines.extend(router::new_session_fields(&args));
+    // `-t`: the session joins a group (#798 stage 3, `groups.rs`).
+    if let Some(ref g) = parsed.group {
+        lines.push(format!("group={}", router::encode_field(g)));
+    }
     lines.push("end".to_string());
     let reply = match control_request(&marker, &lines) {
         Ok(r) => r,
@@ -319,7 +321,7 @@ fn new_session(ns: Option<&str>, words: &[String]) -> ! {
     if parsed.detached {
         std::process::exit(0);
     }
-    attach(ns, &name);
+    attach(ns, &name, control);
 }
 
 /// A `psmux server -s NAME ...` process started while the switch says shared
@@ -391,12 +393,16 @@ pub(super) fn server_start_args(args: &[String]) -> Option<(Option<String>, NewS
 pub(super) fn run(ns: Option<&str>) -> ! {
     let args: Vec<String> = std::env::args().collect();
     let (cmd, rest, control) = split_command(&args);
-    if control {
-        fail("psmux: control mode (-C/-CC) is not supported by the shared server yet (step 2 of #798)");
-    }
+    // Control mode (#798 stage 3): the session is made as for any client,
+    // and then a `-C`/`-CC` client attaches to it, as `psmux -CC attach -t`.
+    let control = control.then(|| control_flag(&args));
     match cmd.as_deref() {
-        None => new_session(ns, &[]),
-        Some("new-session") | Some("new") => new_session(ns, &rest),
+        None => new_session(ns, &[], control),
+        Some("new-session") | Some("new") => new_session(ns, &rest, control),
+        Some(other) if control.is_some() => fail(&format!(
+            "psmux: control mode (-C/-CC) with {}: not supported by the shared server yet (#798)",
+            other
+        )),
         Some("start-server") | Some("start") | Some("warmup") => match ensure_server(ns) {
             Ok(_) => std::process::exit(0),
             Err(e) => fail(&format!("psmux: {e}")),
@@ -405,5 +411,13 @@ pub(super) fn run(ns: Option<&str>) -> ! {
             "psmux: {}: not supported by the shared server yet (step 2 of #798)",
             other
         )),
+    }
+}
+
+/// `-CC` when the global flags have it, else `-C` (the last one wins).
+fn control_flag(args: &[String]) -> &'static str {
+    match args.iter().rev().find(|a| *a == "-C" || *a == "-CC").map(String::as_str) {
+        Some("-CC") => "-CC",
+        _ => "-C",
     }
 }
