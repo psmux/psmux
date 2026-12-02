@@ -64,7 +64,13 @@ Write-Info "WSL distros: $($distroCheck.Trim())"
 # 2 to 30 s and printed "Failed to start the systemd user session", or died at
 # once with "Error code: Wsl/Service/E_UNEXPECTED".  A dead shell ends its
 # session (remain-on-exit off), so the next check met "no server running".
-$wslKeeper = Start-Process -FilePath $wslPath -ArgumentList @('-e', 'sleep', '900') -WindowStyle Hidden -PassThru
+# Started with no console of its own. Start-Process gives wsl.exe a new
+# console, which the default terminal setting may hand to Windows Terminal,
+# where -WindowStyle Hidden is not a promise.
+$keeperInfo = [System.Diagnostics.ProcessStartInfo]::new($wslPath, '-e sleep 900')
+$keeperInfo.UseShellExecute = $false
+$keeperInfo.CreateNoWindow = $true
+$wslKeeper = [System.Diagnostics.Process]::Start($keeperInfo)
 $warmSw = [System.Diagnostics.Stopwatch]::StartNew()
 do { $u = (& $wslPath -e uname -s 2>&1 | Out-String) } while ($u -notmatch 'Linux' -and $warmSw.ElapsedMilliseconds -lt 60000)
 Write-Info "WSL distro warm after $($warmSw.ElapsedMilliseconds) ms"
