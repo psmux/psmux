@@ -353,6 +353,27 @@ function Test-UiAccess {
     return $r
 }
 
+# ── Pointer aside: a moving pointer adds mouse records to a suite's client ────
+#
+# A suite that drives the mouse writes records into the console of the psmux
+# client it opened, and a real pointer moving over a conhost window adds
+# records of its own (the 2026-12-01 full run on a laptop carried with its lid
+# shut: 1031 saw its held button released, 598 a motion report after its
+# wheel). Before every suite the pointer goes on the taskbar, which no client
+# window covers.
+# See helpers\cursor_aside.ps1. Logged when the outcome changes, like UI-ACCESS.
+. (Join-Path $PSScriptRoot 'helpers\cursor_aside.ps1')
+$script:CursorAsideState = $null
+function Move-CursorAsideForSuite {
+    param([string]$When)
+    $a = Move-CursorAside
+    $state = if ($a.Ok) { "on the $($a.Where) at $($a.X),$($a.Y)" } else { "NOT MOVED: $($a.Why)" }
+    if ($state -ne $script:CursorAsideState) {
+        Write-Log "CURSOR $When pointer $state"
+        $script:CursorAsideState = $state
+    }
+}
+
 # ── Antivirus: harness binaries quarantined while a suite runs ───────────────
 #
 # Sweep 2026-10-01_01-53-14: Defender cloud protection issued a FastPath
@@ -1823,6 +1844,7 @@ function Run-TestFile {
 
     Clean-Server
 
+    Move-CursorAsideForSuite "before $baseName"
     $uiBefore = Test-UiAccess "before $baseName"
     Write-Log "START $baseName"
 
