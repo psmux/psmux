@@ -1220,6 +1220,7 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
     if warm_eligible {
         app.pool_trickle = false;
         app.warm_pane.note_claim(was_ready);
+        raise_spares_if_surging(app);
         if !was_ready {
             crate::warm_trace!(
                 "claim(new-window): NO READY SPARE (depth={} got_warming={}) -- surging",
@@ -1439,6 +1440,19 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
 /// A spare handed to a creation is somebody's pane from now on: give its
 /// shell the class every pane of this server has, which is the cold spawn
 /// class unless the server is itself an unclaimed standby.
+/// A surge means the pool's spares are wanted now, not maybe later: put the
+/// ones that booted below normal at the class of the panes they will become.
+fn raise_spares_if_surging(app: &AppState) {
+    if app.is_warm_server() || crate::platform::spare_is_speculative(app.warm_pane.is_surging()) {
+        return;
+    }
+    for wp in app.warm_pane.iter() {
+        if let Some(pid) = wp.child_pid {
+            crate::platform::set_shell_priority(pid, false);
+        }
+    }
+}
+
 fn foreground_shell(app: &AppState, child_pid: Option<u32>) {
     // A pane of an unclaimed standby stays speculative; the claim raises it.
     if app.is_warm_server() {
@@ -1476,6 +1490,13 @@ pub fn land_spare(app: &mut AppState, slot: Option<crate::types::WarmPane>) {
                 );
             } else {
                 let (id, pid) = (wp.pane_id, wp.child_pid);
+                // Spawned before a surge opened: wanted now, see
+                // `raise_spares_if_surging`.
+                if let Some(p) = pid {
+                    if !app.is_warm_server() && !crate::platform::spare_is_speculative(app.warm_pane.is_surging()) {
+                        crate::platform::set_shell_priority(p, false);
+                    }
+                }
                 app.warm_pane.push(wp);
                 crate::warm_trace!(
                     "pool: spare landed pane={} pid={:?}, depth={} inflight={}",
@@ -1843,7 +1864,7 @@ pub fn warm_spawn_params(app: &mut AppState) -> Option<WarmSpawnParams> {
         return None;
     }
     let mut p = boot_spawn_params(app, BootCommand::DefaultShell);
-    p.speculative = true;
+    p.speculative = crate::platform::spare_is_speculative(app.warm_pane.is_surging());
     Some(p)
 }
 
@@ -1976,6 +1997,9 @@ pub fn adopt_boot_pane(app: &mut AppState, wp: crate::types::WarmPane, boot: &Bo
     let epoch = std::time::Instant::now() - Duration::from_secs(2);
     let pane_id = wp.pane_id;
     let pane = Pane { master: wp.master, writer: wp.writer, child: wp.child, term: wp.term, last_rows: wp.rows, last_cols: wp.cols, id: pane_id, title: hostname_cached(), title_locked: false, child_pid: wp.child_pid, data_version: wp.data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, dead_info: None, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, win32_input_latched: false, input_off: false, scroll_fg_cache: None, mouse_proto_owner: None, wheel_auth: None, cursor_shape: wp.cursor_shape, bell_pending: wp.bell_pending, cpr_pending: wp.cpr_pending, color_query_pending: wp.color_query_pending, copy_state: None, live_term: None, pane_style: None, pane_options: Default::default(), squelch_until: None, output_ring: wp.output_ring, spawned_at: Some(wp.spawned_at), start_command, cwd_hint: None };
+    // Booted below normal if this server was a standby then; a claim that
+    // came first already made it a session, so the pane is the user's now.
+    foreground_shell(app, pane.child_pid);
     app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: app.client_area, window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
     app.next_win_id += 1;
     app.active_idx = app.windows.len() - 1;
@@ -2391,6 +2415,7 @@ pub fn split_active_placed(app: &mut AppState, kind: LayoutKind, command: Option
     if warm_eligible {
         app.pool_trickle = false;
         app.warm_pane.note_claim(was_ready);
+        raise_spares_if_surging(app);
         if !was_ready {
             crate::warm_trace!(
                 "claim(split): NO READY SPARE (depth={} got_warming={}) -- surging",

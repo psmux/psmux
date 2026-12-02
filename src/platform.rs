@@ -6619,6 +6619,17 @@ pub fn shell_is_speculative(is_spare: bool, server_is_standby: bool) -> bool {
     is_spare || server_is_standby
 }
 
+/// Whether a pool spare is still speculative. While the pool surges the user
+/// is creating panes in a run (`WarmPool::note_claim`), so the next spare is
+/// wanted within a few hundred milliseconds: it must boot at the class of the
+/// panes it is racing for. Below normal, the surge's spares lost the CPU to
+/// the very panes being created, every split of a run claimed a spare that
+/// had not booted yet and paid a whole shell startup (#661 went from about
+/// 50 ms to about 500 ms per split).
+pub fn spare_is_speculative(pool_is_surging: bool) -> bool {
+    !pool_is_surging
+}
+
 /// The class a pane's shell runs at.
 ///
 /// A speculative shell boots BELOW the user's own work. Booting a pwsh costs
@@ -6703,9 +6714,14 @@ pub fn descendant_needs_raise(class: Option<u32>) -> bool {
 /// raised too, on a thread of its own because finding it takes a process
 /// table snapshot and this runs on the server loop.
 pub fn foreground_shell_tree(pid: u32) {
-    set_shell_priority(pid, false);
     #[cfg(windows)]
     {
+        // A shell spawned for its pane (a cold boot) was never lowered: no
+        // class change and no process table walk for it.
+        if !descendant_needs_raise(priority_class_of(pid)) {
+            return;
+        }
+        set_shell_priority(pid, false);
         let _ = std::thread::Builder::new()
             .name("psmux-shell-priority".into())
             .spawn(move || {
@@ -6716,6 +6732,8 @@ pub fn foreground_shell_tree(pid: u32) {
                 }
             });
     }
+    #[cfg(not(windows))]
+    let _ = pid;
 }
 
 #[cfg(test)]

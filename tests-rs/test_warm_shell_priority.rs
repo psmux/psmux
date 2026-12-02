@@ -16,6 +16,14 @@ fn a_pane_of_a_real_session_is_not_speculative() {
 }
 
 #[test]
+fn a_spare_is_speculative_only_while_the_pool_is_not_surging() {
+    // A lone creation's refill may wait seconds for its claim.
+    assert!(spare_is_speculative(false));
+    // In a run of creations the next split takes it in a few hundred ms.
+    assert!(!spare_is_speculative(true));
+}
+
+#[test]
 fn speculative_shells_run_below_normal() {
     assert_eq!(shell_priority_class(true), 0x0000_4000);
 }
