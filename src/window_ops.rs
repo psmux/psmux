@@ -484,6 +484,23 @@ pub(crate) fn pane_wants_bare_motion(pane: &Pane) -> bool {
     }
 }
 
+/// Does any pane of this window, tiled or floating, want all motion tracking
+/// (DECSET 1003)?  The client asks the outer terminal for 1003 over SSH only
+/// while this is true, and for button tracking (1002) otherwise (issue #1139).
+/// tmux decides the same way in `server_client_reset_state`: it walks the
+/// window's panes and sets `MODE_MOUSE_ALL` when one has it, else
+/// `MODE_MOUSE_BUTTON`.
+pub(crate) fn window_wants_all_motion(win: Option<&crate::types::Window>) -> bool {
+    let Some(win) = win else { return false };
+    let mut any = false;
+    crate::tree::for_each_pane(&win.root, &mut |p| {
+        if !any && pane_wants_bare_motion(p) {
+            any = true;
+        }
+    });
+    any || win.floating.iter().any(|f| pane_wants_bare_motion(&f.pane))
+}
+
 /// The mouse-mode half of `pane_wants_bare_motion`, split out so the tmux rule
 /// itself can be asserted without building a live pane (#604).
 pub(crate) fn mode_reports_bare_motion(mode: vt100::MouseProtocolMode) -> bool {

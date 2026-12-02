@@ -4527,6 +4527,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         /// input layer may hold an ambiguous Escape.
         #[serde(default = "default_escape_time")]
         escape_time: u64,
+        /// A pane of the current window asked for all motion tracking
+        /// (DECSET 1003).  Over SSH the client asks the outer terminal for
+        /// 1003 only then, as tmux does (issue #1139).
+        #[serde(default)]
+        mouse_all: bool,
         /// bold-is-bright option (issue #425): controls whether the console
         /// writer rewrites crossterm's 256-indexed basic colors to standard SGR.
         /// The writer lives in this client process, so the value is synced from
@@ -9544,8 +9549,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             // "Server auto-pushes frames when state changes" note below).
             let only_bare_motion = cmd_batch.iter().all(|c| is_bare_motion_cmd(c));
             if !only_bare_motion {
-                last_key_send_time = Some(Instant::now());
-                key_send_instant = Some(Instant::now());
+                let sent = Some(Instant::now());
+                last_key_send_time = sent;
+                key_send_instant = sent;
                 // Force immediate dump-state so we start the echo-detection
                 // polling chain right away (eliminates 0-10ms initial wait).
                 force_dump = true;
@@ -9894,6 +9900,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         // Sync repeat-time from server
         repeat_time_ms = state.repeat_time;
         crate::ssh_input::set_escape_time(state.escape_time);
+        crate::ssh_input::set_outer_mouse_all(state.mouse_all);
         // Sync bold-is-bright (issue #425) into the console writer's atomic.
         // The writer lives in this client process, so the server-side option
         // value must be pushed here for the rewrite toggle to take effect.

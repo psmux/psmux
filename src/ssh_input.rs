@@ -76,6 +76,47 @@ use crossterm::event::{
 #[cfg(windows)]
 const MOUSE_ENABLE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 
+/// Whether a pane in the client's current window asked for all motion
+/// tracking (DECSET 1003), as the server reports it with every frame.
+static OUTER_MOUSE_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mouse modes the VT input path (SSH) asks the outer terminal for
+/// (issue #1139).
+///
+/// tmux asks for button event tracking (1000 + 1002) and adds all motion
+/// (1003) only while a pane in the window wants it (server-client.c,
+/// `server_client_reset_state`; tty.c `tty_update_mode`).  psmux used to ask
+/// for 1003 unconditionally over SSH, so a pointer resting over the window
+/// sent a steady stream of SGR reports through sshd, and any network pause
+/// that split one of them typed its tail into the pane.
+///
+/// Without 1003 the `?1003l` comes FIRST: the sshd session's conhost has
+/// already mirrored `ENABLE_MOUSE_INPUT` outward as `?1003;1006h`, so the
+/// terminal has to be told to stop.  Putting it first matters for terminals
+/// with a single tracking mode (xterm, kitty, VTE): there `?1003l` while 1003
+/// is the current mode turns tracking off, and the `?1000h ?1002h` after it
+/// turn button tracking back on.  Terminals with one flag per mode (WezTerm,
+/// Alacritty) just clear the motion flag.
+pub(crate) fn vt_mouse_enable_bytes(all_motion: bool) -> &'static [u8] {
+    if all_motion {
+        b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h"
+    } else {
+        b"\x1b[?1003l\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+    }
+}
+
+/// Record whether the current window wants all motion tracking (client side,
+/// every frame).  On a change, the VT input path re-sends its mouse modes so
+/// the outer terminal follows the pane, as tmux re-evaluates the mode on
+/// every redraw.  The local console and pipe paths are untouched.
+pub fn set_outer_mouse_all(on: bool) {
+    let was = OUTER_MOUSE_ALL.swap(on, std::sync::atomic::Ordering::Relaxed);
+    if was != on && needs_vt_input() && !pipe_mode_active() {
+        ssh_debug_log(&format!("outer mouse mode: all motion {} (issue #1139)", if on { "on" } else { "off" }));
+        send_mouse_enable();
+    }
+}
+
 #[cfg(windows)]
 pub fn send_mouse_enable() {
     // Issue #457: on builds whose ConPTY cannot round-trip VT mouse over SSH,
@@ -99,6 +140,7 @@ pub fn send_mouse_enable() {
     }
 
     ssh_debug_log("send_mouse_enable: writing mouse-enable VT sequences to stdout");
+    let modes = vt_mouse_enable_bytes(OUTER_MOUSE_ALL.load(std::sync::atomic::Ordering::Relaxed));
 
     // Approach 1: WriteFile on the raw output handle.
     // This uses the Win32 file I/O path rather than WriteConsole, which
@@ -121,8 +163,8 @@ pub fn send_mouse_enable() {
             let mut written: u32 = 0;
             let ok = WriteFile(
                 h,
-                MOUSE_ENABLE.as_ptr(),
-                MOUSE_ENABLE.len() as u32,
+                modes.as_ptr(),
+                modes.len() as u32,
                 &mut written,
                 std::ptr::null_mut(),
             );
@@ -138,7 +180,7 @@ pub fn send_mouse_enable() {
     // Approach 2: standard Rust stdout write (goes through ConPTY normally).
     use std::io::Write;
     let mut out = io::stdout().lock();
-    let _ = out.write_all(MOUSE_ENABLE);
+    let _ = out.write_all(modes);
     let _ = out.flush();
     ssh_debug_log("send_mouse_enable: stdout write_all done");
 
@@ -673,6 +715,97 @@ pub fn escape_wait_ms() -> u64 {
 /// [`escape_wait_ms`] for a given `escape-time`, without the global.
 pub(crate) fn escape_wait_for(escape_time_ms: u64) -> u64 {
     escape_time_ms.clamp(1, ESC_COALESCE_MS)
+}
+
+/// Ceiling on the Escape wait of the console VT input path (SSH), issue #1139.
+///
+/// Over a network the bytes of one terminal report can arrive with a real
+/// pause between them, which is the case `escape-time` exists for, so this
+/// path honours the option the way tmux does (tty-keys.c has no ceiling at
+/// all) instead of capping it at the local [`ESC_COALESCE_MS`].  A user on a
+/// jittery link can then set `escape-time 200` and have it mean 200.  The
+/// ceiling only keeps a stray huge value from freezing the Escape key.  The
+/// default (10 ms) is the same here as on the local path, so nobody's Escape
+/// gets slower unless they raise the option.
+pub(crate) const SSH_ESCAPE_CEILING_MS: u64 = 1000;
+
+/// [`escape_wait_ms`] for the console VT input path (SSH).
+pub fn ssh_escape_wait_ms() -> u64 {
+    ssh_escape_wait_for(ESCAPE_TIME_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`ssh_escape_wait_ms`] for a given `escape-time`, without the global.
+pub(crate) fn ssh_escape_wait_for(escape_time_ms: u64) -> u64 {
+    escape_time_ms.clamp(1, SSH_ESCAPE_CEILING_MS)
+}
+
+/// How long after a timed out Escape the rest of an SGR mouse report is still
+/// recognised as that report's tail rather than typed text (issue #1139).
+///
+/// When a network pause lands right after the `ESC` of `ESC[<35;74;39M`, the
+/// Escape has to go out once `escape-time` is up: nothing can tell it from an
+/// Escape key press yet.  The `[<35;74;39M` that turns up afterwards used to be
+/// typed into the pane as eleven characters.  A person does not type `[<`,
+/// three numbers and an `M` right after an Escape, so a run of exactly that
+/// shape inside this window is decoded as the mouse event it is.  Anything
+/// else is replayed as the text it was, so no keystroke is lost; the only
+/// cost is that a `[` typed within this window after an Escape waits for the
+/// next character (or `escape-time`) before it goes out.
+pub(crate) const LATE_MOUSE_TAIL_MS: u64 = 1000;
+
+/// How far a run of characters that started with `[` right after a timed out
+/// Escape has got towards being an SGR mouse report's tail `[<b;x;yM`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MouseTail {
+    /// Could still become one: keep holding.
+    Partial,
+    /// A whole `[<b;x;y` followed by `M` or `m`.
+    Complete,
+    /// Cannot be one: replay it as text.
+    Invalid,
+}
+
+/// Classify `s` (which starts with `[`) as a possible SGR mouse tail.
+/// Each of the three numbers is 1 to 4 digits.
+pub(crate) fn sgr_mouse_tail_state(s: &str) -> MouseTail {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'[') {
+        return MouseTail::Invalid;
+    }
+    if b.len() == 1 {
+        return MouseTail::Partial;
+    }
+    if b[1] != b'<' {
+        return MouseTail::Invalid;
+    }
+    let mut seps = 0usize;
+    let mut digits = 0usize;
+    for (i, &c) in b.iter().enumerate().skip(2) {
+        match c {
+            b'0'..=b'9' => {
+                digits += 1;
+                if digits > 4 {
+                    return MouseTail::Invalid;
+                }
+            }
+            b';' => {
+                if digits == 0 || seps == 2 {
+                    return MouseTail::Invalid;
+                }
+                seps += 1;
+                digits = 0;
+            }
+            b'M' | b'm' => {
+                return if i == b.len() - 1 && seps == 2 && digits > 0 {
+                    MouseTail::Complete
+                } else {
+                    MouseTail::Invalid
+                };
+            }
+            _ => return MouseTail::Invalid,
+        }
+    }
+    MouseTail::Partial
 }
 
 /// Ceiling on the parameter bytes collected for one `CSI` sequence.  A real
@@ -1637,6 +1770,9 @@ enum PS {
     PasteDrain,
     Osc,        // inside \x1b] … waiting for ST (\x07 or \x1b\\)
     OscEsc,     // received \x1b inside OSC — might be ST
+    /// Holding a `[…` that came right after a timed out Escape, until it is
+    /// either an SGR mouse report's tail or plainly text (issue #1139).
+    LateTail,
 }
 
 struct VtParser {
@@ -1701,6 +1837,11 @@ struct VtParser {
     /// parser in a unit test never sees another test's table), the table the
     /// client publishes (the live input readers), or a fixed one (tests).
     uk_source: UserKeySource,
+    /// When the last Escape went out because its wait ran out (issue #1139).
+    /// Taken by the next ground character.
+    esc_timed_out_at: Option<std::time::Instant>,
+    /// The characters held in [`PS::LateTail`].
+    late_tail: String,
 }
 
 enum UserKeySource {
@@ -1730,6 +1871,8 @@ impl VtParser {
             prev_cr_at: None,
             uk_held: String::new(),
             uk_source: UserKeySource::Off,
+            esc_timed_out_at: None,
+            late_tail: String::new(),
         }
     }
 
@@ -1876,6 +2019,39 @@ impl VtParser {
             PS::PasteDrain => self.on_paste_drain(ch, emit),
             PS::Osc      => self.on_osc(ch, emit),
             PS::OscEsc   => self.on_osc_esc(ch, emit),
+            PS::LateTail => self.on_late_tail(ch, emit),
+        }
+    }
+
+    /// One more character of a `[…` held after a timed out Escape (issue
+    /// #1139).  A whole SGR mouse tail is decoded as the report it is, by
+    /// running it through the CSI states as if its Escape had waited for it;
+    /// anything else is replayed as the text it was.
+    fn on_late_tail<F: FnMut(Event)>(&mut self, ch: char, emit: &mut F) {
+        self.late_tail.push(ch);
+        match sgr_mouse_tail_state(&self.late_tail) {
+            MouseTail::Partial => {}
+            MouseTail::Complete => {
+                let tail = std::mem::take(&mut self.late_tail);
+                self.state = PS::Escape;
+                for c in tail.chars() {
+                    self.feed_state(c, emit);
+                }
+            }
+            MouseTail::Invalid => self.replay_late_tail(emit),
+        }
+    }
+
+    /// Give back a held late tail as ordinary input.
+    fn replay_late_tail<F: FnMut(Event)>(&mut self, emit: &mut F) {
+        let tail = std::mem::take(&mut self.late_tail);
+        self.state = PS::Ground;
+        for c in tail.chars() {
+            if self.state == PS::Ground {
+                self.on_ground(c, emit);
+            } else {
+                self.feed_state(c, emit);
+            }
         }
     }
 
@@ -1886,7 +2062,7 @@ impl VtParser {
     /// `escape-time`, as tmux waits for a partial key (tty-keys.c).
     #[inline(always)]
     fn has_pending_escape(&self) -> bool {
-        self.state == PS::Escape || !self.uk_held.is_empty()
+        self.state == PS::Escape || self.state == PS::LateTail || !self.uk_held.is_empty()
     }
 
     /// Emit a standalone Escape key if the timeout expired mid-sequence.
@@ -1922,6 +2098,13 @@ impl VtParser {
         if self.state == PS::Escape {
             emit(make_key(KeyCode::Esc, KeyModifiers::empty()));
             self.state = PS::Ground;
+            // The rest of a split mouse report may still be on its way
+            // (issue #1139); `on_ground` looks at this.
+            self.esc_timed_out_at = Some(std::time::Instant::now());
+        }
+        // A late tail that stalled is text after all.
+        if self.state == PS::LateTail {
+            self.replay_late_tail(emit);
         }
         // PasteDrain expires after a generous window (2 seconds) to absorb
         // any residual close-sequence characters that arrive late due to
@@ -2051,6 +2234,19 @@ impl VtParser {
     #[inline]
     fn on_ground<F: FnMut(Event)>(&mut self, ch: char, emit: &mut F) {
         let now = std::time::Instant::now();
+        // Issue #1139: a `[` soon after an Escape that timed out may be the
+        // rest of an SGR mouse report a network pause split after its ESC.
+        // Hold it (and what follows) until that is settled.  Only the very
+        // next character counts, so `esc_timed_out_at` is taken either way.
+        let after_timed_out_esc = self.esc_timed_out_at.take().is_some_and(|t| {
+            now.saturating_duration_since(t) < std::time::Duration::from_millis(LATE_MOUSE_TAIL_MS)
+        });
+        if ch == '[' && after_timed_out_esc {
+            self.late_tail.clear();
+            self.late_tail.push('[');
+            self.state = PS::LateTail;
+            return;
+        }
         // A 0x0a that lands inside a run of text is the LF of a pasted CRLF,
         // not a keypress (issue #598).
         //
@@ -3052,8 +3248,9 @@ fn start_ssh_reader() -> io::Result<std::sync::mpsc::Receiver<Event>> {
             let mut records: Vec<INPUT_RECORD> = Vec::with_capacity(64);
             records.resize_with(64, || unsafe { std::mem::zeroed() });
 
-            // Escape-timeout: escape-time capped at 50 ms (escape_wait_ms),
-            // read afresh each pass so a changed option takes effect live.
+            // Escape-timeout: escape-time as tmux honours it, with only a
+            // sanity ceiling (ssh_escape_wait_ms, issue #1139), read afresh
+            // each pass so a changed option takes effect live.
 
             let mut alive = true;
             let verbose = ssh_verbose();
@@ -3070,7 +3267,7 @@ fn start_ssh_reader() -> io::Result<std::sync::mpsc::Receiver<Event>> {
                 // Dynamic timeout: short when the parser has a pending Esc
                 // or is inside a paste (need to detect stale paste quickly).
                 let wait_ms = if parser.has_pending_escape() {
-                    escape_wait_ms() as u32
+                    ssh_escape_wait_ms() as u32
                 } else if parser.is_in_paste() || parser.state == PS::PasteDrain {
                     200 // check paste timeout / drain expiry frequently
                 } else {
@@ -3241,7 +3438,7 @@ fn start_ssh_reader() -> io::Result<std::sync::mpsc::Receiver<Event>> {
                 // After processing all records from this batch, flush any
                 // pending escape if no more input is immediately available.
                 if parser.has_pending_escape() {
-                    let peek_wait = unsafe { WaitForSingleObject(handle, escape_wait_ms() as u32) };
+                    let peek_wait = unsafe { WaitForSingleObject(handle, ssh_escape_wait_ms() as u32) };
                     if peek_wait == WAIT_TIMEOUT {
                         parser.flush_escape(&mut |evt| {
                             if tx.send(evt).is_err() { alive = false; }
@@ -3308,6 +3505,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue642_vt_ctrl_j.rs"]
 mod tests_issue642_vt_ctrl_j;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1139_ssh_split_mouse.rs"]
+mod tests_issue1139_ssh_split_mouse;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue598_paste_lf.rs"]
