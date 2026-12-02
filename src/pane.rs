@@ -1282,6 +1282,7 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
             let epoch = std::time::Instant::now() - Duration::from_secs(2);
             let configured_shell = if app.default_shell.is_empty() { None } else { Some(app.default_shell.as_str()) };
             let mut pane = Pane { master: wp.master, writer: wp.writer, child: wp.child, term: wp.term, last_rows: rows, last_cols: cols, id: wp.pane_id, title: hostname_cached(), title_locked: false, child_pid: wp.child_pid, data_version: wp.data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, dead_info: None, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, win32_input_latched: false, input_off: false, scroll_fg_cache: None, mouse_proto_owner: None, wheel_auth: None, cursor_shape: wp.cursor_shape, bell_pending: wp.bell_pending, cpr_pending: wp.cpr_pending, color_query_pending: wp.color_query_pending, copy_state: None, live_term: None, pane_style: None, pane_options: Default::default(), squelch_until: None, output_ring: wp.output_ring, spawned_at: Some(std::time::Instant::now()), start_command: String::new(), cwd_hint: None };
+            foreground_shell(app, pane.child_pid);
             // A warm-pool spare is only claimed for a DEFAULT-SHELL pane
             // (`command.is_none()` gates this whole branch), so its
             // `#{pane_start_command}` is the empty string — the wrapper the
@@ -1433,6 +1434,19 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
     // afterwards (#686).
     crate::warm_pane_sync::inflight::release(params.pane_id);
     out
+}
+
+/// A spare handed to a creation is somebody's pane from now on: give its
+/// shell the class every pane of this server has, which is the cold spawn
+/// class unless the server is itself an unclaimed standby.
+fn foreground_shell(app: &AppState, child_pid: Option<u32>) {
+    // A pane of an unclaimed standby stays speculative; the claim raises it.
+    if app.is_warm_server() {
+        return;
+    }
+    if let Some(pid) = child_pid {
+        crate::platform::foreground_shell_tree(pid);
+    }
 }
 
 /// Take one finished refill off the channel and put it in the pool, or drop it.
@@ -1804,6 +1818,10 @@ pub struct WarmSpawnParams {
     /// What the child runs. Always the default shell for a pool spare; a
     /// starting server's first pane can be a command (see `boot_spawn_params`).
     pub boot: BootCommand,
+    /// Nobody is using this shell yet (a pool spare, or the first pane of an
+    /// unclaimed standby), so it boots below normal priority until it is
+    /// handed to a user. See `platform::shell_priority_class`.
+    pub speculative: bool,
 }
 
 /// What a starting server's first window runs, so it can be spawned before the
@@ -1824,7 +1842,9 @@ pub fn warm_spawn_params(app: &mut AppState) -> Option<WarmSpawnParams> {
     if !app.warm_enabled {
         return None;
     }
-    Some(boot_spawn_params(app, BootCommand::DefaultShell))
+    let mut p = boot_spawn_params(app, BootCommand::DefaultShell);
+    p.speculative = true;
+    Some(p)
 }
 
 /// The same snapshot for a starting server's first pane, whatever it runs and
@@ -1860,6 +1880,9 @@ pub fn boot_spawn_params(app: &mut AppState, boot: BootCommand) -> WarmSpawnPara
         history_limit: app.history_limit,
         allow_alternate_screen: app.allow_alternate_screen,
         boot,
+        // A starting server's first pane is the session's own window, which
+        // somebody is waiting on, unless the server is a standby.
+        speculative: crate::platform::shell_is_speculative(false, app.is_warm_server()),
     }
 }
 
@@ -2002,6 +2025,14 @@ pub fn spawn_warm_pane_from(pty_system: &dyn portable_pty::PtySystem, p: &WarmSp
     // becomes a pool member (#686). A `false` answer means the server has begun
     // to die: nothing will ever adopt this child, so kill it here.
     let early_pid = crate::platform::mouse_inject::get_child_pid(&*child);
+    // A shell nobody is using yet boots below the user's own work; it is put
+    // back at the cold spawn class the moment it is handed out
+    // (`foreground_shell`).
+    if p.speculative {
+        if let Some(pid) = early_pid {
+            crate::platform::set_shell_priority(pid, true);
+        }
+    }
     if !crate::warm_pane_sync::inflight::record_pid(p.pane_id, early_pid) {
         if let Some(pid) = early_pid {
             crate::platform::process_kill::kill_pid_tree(pid);
@@ -2406,6 +2437,7 @@ pub fn split_active_placed(app: &mut AppState, kind: LayoutKind, command: Option
             let epoch = std::time::Instant::now() - Duration::from_secs(2);
             let new_pane_id = wp.pane_id;
             let mut new_pane = Pane { master: wp.master, writer: wp.writer, child: wp.child, term: wp.term, last_rows: rows, last_cols: cols, id: new_pane_id, title: hostname_cached(), title_locked: false, child_pid: wp.child_pid, data_version: wp.data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, dead_info: None, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, win32_input_latched: false, input_off: false, scroll_fg_cache: None, mouse_proto_owner: None, wheel_auth: None, cursor_shape: wp.cursor_shape, bell_pending: wp.bell_pending, cpr_pending: wp.cpr_pending, color_query_pending: wp.color_query_pending, copy_state: None, live_term: None, pane_style: None, pane_options: Default::default(), squelch_until: None, output_ring: wp.output_ring, spawned_at: Some(std::time::Instant::now()), start_command: String::new(), cwd_hint: None };
+            foreground_shell(app, new_pane.child_pid);
             // Honour `-c <dir>`: silently re-home the transplanted warm shell,
             // in the dialect that shell speaks (#600), unless it was started in
             // that directory (spare_needs_rehome).

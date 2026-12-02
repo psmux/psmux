@@ -2769,7 +2769,12 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     } else if let Some(ref cmd) = initial_command {
         Some(crate::pane::boot_spawn_params(&mut app, crate::pane::BootCommand::Command(cmd.clone())))
     } else {
-        crate::pane::warm_spawn_params(&mut app)
+        // The pool's snapshot, but this is the session's first window, not a
+        // spare: speculative only while this server is an unclaimed standby.
+        crate::pane::warm_spawn_params(&mut app).map(|mut p| {
+            p.speculative = crate::platform::shell_is_speculative(false, app.is_warm_server());
+            p
+        })
     };
     let boot_spawn = boot_params.map(|p| {
         thread::spawn(move || {
@@ -6042,6 +6047,16 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         let _ = std::fs::write(&new_path, port.to_string());
                     }
                     app.session_name = name;
+                    // The standby's window was booted below normal as nobody
+                    // was using it (`platform::shell_priority_class`); it is
+                    // the user's pane now, at the class a cold spawn gives.
+                    for win in &mut app.windows {
+                        crate::tree::for_each_pane_mut(&mut win.root, &mut |pane| {
+                            if let Some(pid) = pane.child_pid {
+                                crate::platform::foreground_shell_tree(pid);
+                            }
+                        });
+                    }
                     // It has a session now, so formats run from here on see it.
                     crate::format::set_sessionless(false);
                     // Move the guard from `__warm__` onto the claimed name (#505).
