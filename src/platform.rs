@@ -4035,6 +4035,12 @@ pub mod process_kill {
         collect_descendants_from_table(&snapshot_process_table(), root_pid)
     }
 
+    /// Every genuine descendant of `root_pid`, for callers that act on a
+    /// pane's whole tree without killing it (`platform::foreground_shell_tree`).
+    pub fn descendant_pids(root_pid: u32) -> Vec<u32> {
+        collect_descendants(root_pid)
+    }
+
     /// Executable base names (no extension, lowercase) that must never be
     /// force-killed by psmux under any circumstances. Every name on this list
     /// is a Windows critical-process image: `TerminateProcess`-ing any of
@@ -4537,6 +4543,10 @@ pub mod process_kill {
 
     /// Kill by root pid — no-op off Windows (see the Windows twin, #686).
     pub fn kill_pid_tree(_root_pid: u32) {}
+
+    pub fn descendant_pids(_root_pid: u32) -> Vec<u32> {
+        Vec::new()
+    }
 
     /// Batch kill — on non-Windows, just kill each child individually.
     pub fn kill_process_trees_batch(children: &mut [&mut Box<dyn portable_pty::Child>]) {
@@ -6599,6 +6609,118 @@ pub fn current_process_priority() -> Option<&'static str> {
 pub fn current_process_priority() -> Option<&'static str> {
     None
 }
+
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Whether a pane's shell is one nobody is using yet: a spare in the warm
+/// pool, or any pane of an unclaimed standby server. Such a shell is booting
+/// for a creation that may come seconds from now, or never.
+pub fn shell_is_speculative(is_spare: bool, server_is_standby: bool) -> bool {
+    is_spare || server_is_standby
+}
+
+/// The class a pane's shell runs at.
+///
+/// A speculative shell boots BELOW the user's own work. Booting a pwsh costs
+/// about a second of CPU, and one claim starts four of them at once (two
+/// refills, the replacement standby's window and its spare), so at the same
+/// class they took every core of a four core machine for a second or more and
+/// starved whatever the user was doing: the CLI that had just claimed, the
+/// terminal reading its reply, the next split. Below normal they only take
+/// what nobody else wants.
+///
+/// A shell somebody is using gets NORMAL_PRIORITY_CLASS, which is exactly the
+/// class a cold spawned pane has: a child created without a class flag gets
+/// NORMAL unless its creator is idle or below normal, and psmux never runs
+/// below normal itself (see `normalize_priority`).
+pub fn shell_priority_class(speculative: bool) -> u32 {
+    if speculative {
+        BELOW_NORMAL_PRIORITY_CLASS
+    } else {
+        NORMAL_PRIORITY_CLASS
+    }
+}
+
+/// Put a pane's shell at the class `shell_priority_class` gives it. Fail open:
+/// a process that is gone or cannot be opened keeps whatever class it has.
+#[cfg(windows)]
+pub fn set_shell_priority(pid: u32, speculative: bool) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn SetPriorityClass(handle: *mut std::ffi::c_void, class: u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    unsafe {
+        let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if h == 0 {
+            return false;
+        }
+        let ok = SetPriorityClass(h as *mut std::ffi::c_void, shell_priority_class(speculative)) != 0;
+        CloseHandle(h);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_shell_priority(_pid: u32, _speculative: bool) -> bool {
+    false
+}
+
+/// The class of a running process, or `None` when it cannot be read.
+#[cfg(windows)]
+fn priority_class_of(pid: u32) -> Option<u32> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn GetPriorityClass(handle: *mut std::ffi::c_void) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 {
+            return None;
+        }
+        let c = GetPriorityClass(h as *mut std::ffi::c_void);
+        CloseHandle(h);
+        if c == 0 { None } else { Some(c) }
+    }
+}
+
+/// Which of a shell's descendants to put back at the cold spawn class when the
+/// shell is handed out: those still at the speculative class. A process the
+/// shell started while it was booting inherited that class from it; anything
+/// at another class chose it and is left alone.
+pub fn descendant_needs_raise(class: Option<u32>) -> bool {
+    class == Some(shell_priority_class(true))
+}
+
+/// A speculative shell is somebody's pane now. The shell itself goes back to
+/// the cold spawn class at once; whatever it started while it was booting (a
+/// profile's background job, an agent) inherited the speculative class and is
+/// raised too, on a thread of its own because finding it takes a process
+/// table snapshot and this runs on the server loop.
+pub fn foreground_shell_tree(pid: u32) {
+    set_shell_priority(pid, false);
+    #[cfg(windows)]
+    {
+        let _ = std::thread::Builder::new()
+            .name("psmux-shell-priority".into())
+            .spawn(move || {
+                for d in process_kill::descendant_pids(pid) {
+                    if descendant_needs_raise(priority_class_of(d)) {
+                        set_shell_priority(d, false);
+                    }
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests-rs/test_warm_shell_priority.rs"]
+mod tests_warm_shell_priority;
 
 /// Returns true when an SGR parameter list contains only ASCII digits and
 /// `;` separators (the shape crossterm emits).  Anything else (`:` subparams,
