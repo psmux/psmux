@@ -1287,6 +1287,14 @@ pub mod frame_wake {
         *OFF.get_or_init(|| std::env::var_os("PSMUX_NO_FRAME_WAKE").is_some_and(|v| v != "0"))
     }
 
+    /// Whether `wait` really wakes on a pushed frame: the wake is not switched
+    /// off and both handles exist. Only then may an idle client wait longer
+    /// than its old 16 ms poll, because only then does a frame (or a Ctrl+Break,
+    /// or the socket closing) end the wait early.
+    pub fn available() -> bool {
+        !disabled() && conin_handle().is_some() && wake_handle().is_some()
+    }
+
     /// Block until console input arrives, a frame lands, or `ms` elapses.
     pub fn wait(ms: u32) -> Woke {
         if disabled() {
@@ -1312,6 +1320,7 @@ pub mod frame_wake {
 #[cfg(not(windows))]
 pub mod frame_wake {
     pub fn signal() {}
+    pub fn available() -> bool { false }
 }
 
 pub enum InputSource {
@@ -1364,6 +1373,18 @@ impl InputSource {
             // On Unix, crossterm already reads raw VT bytes and handles mouse.
             let _ = ssh;
             Ok(InputSource::crossterm())
+        }
+    }
+
+    /// Whether `read_timeout` returns as soon as a pushed frame lands, which is
+    /// what lets an idle client wait past its 16 ms poll. True only for the
+    /// local console route with the frame wake working; the SSH reader and the
+    /// raw VT pipe wait on their own channel and keep the short poll.
+    pub fn wakes_on_frames(&self) -> bool {
+        match self {
+            InputSource::Crossterm { .. } => cfg!(windows) && frame_wake::available() && !pipe_mode_active(),
+            #[cfg(windows)]
+            InputSource::Ssh { .. } => false,
         }
     }
 

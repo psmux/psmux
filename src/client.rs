@@ -3425,6 +3425,11 @@ fn establish_connection_with_timeout(
     // and get this client dropped. See client_frame_queue.rs.
     let (frame_tx, frame_rx) = crate::client_frame_queue::frame_queue();
     std::thread::spawn(move || {
+        // The body runs in its own closure so `frame_tx` is dropped when it
+        // returns, and only then is the main loop woken: it finds the channel
+        // disconnected on that pass instead of at its next deadline, which for
+        // an idle client can be up to a second away.
+        (move || {
         let mut reader = reader;
         let mut buf = String::with_capacity(64 * 1024);
         loop {
@@ -3475,6 +3480,8 @@ fn establish_connection_with_timeout(
                 crate::ssh_input::frame_wake::signal();
             }
         }
+        })();
+        crate::ssh_input::frame_wake::signal();
     });
 
     Ok((writer, frame_rx))
@@ -5361,6 +5368,52 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             typing_active,
             since_dump,
         );
+        // The idle arm of input_poll_ms is a flat IDLE_POLL_MS, which woke an
+        // idle client 62 times a second for nothing: the wait below already
+        // ends on console input, on a pushed frame, on a Ctrl+Break and on the
+        // socket closing. When nothing else is in flight, wait instead until
+        // the earliest thing this loop does on a timer is due. Every active
+        // state (typing, an echo pending, paste, an overlay, a reconnect, a
+        // held C-v, a route whose wait does not wake on frames) keeps the
+        // short poll exactly as before.
+        let poll_ms = if poll_ms == IDLE_POLL_MS {
+            #[cfg(windows)]
+            let paste_busy = paste_pend_start.is_some() || ctrlv_press.pending();
+            #[cfg(not(windows))]
+            let paste_busy = false;
+            let overlay_open = command_input || renaming || tree_chooser || buffer_chooser || session_chooser
+                || keys_viewer || confirm_cmd.is_some() || srv_popup_active || srv_confirm_active
+                || srv_menu_active || srv_display_panes;
+            if !input.wakes_on_frames() || reconnect_pending.is_some() || paste_busy || overlay_open {
+                poll_ms
+            } else {
+                let now = Instant::now();
+                let left = |due: Instant| due.saturating_duration_since(now).as_millis() as u64;
+                let clock = if clock_active || clock_shown {
+                    let ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.subsec_millis() as u64)
+                        .unwrap_or(0);
+                    Some(1000 - ms)
+                } else { None };
+                idle_wait_ms(&[
+                    // The once a second dump-state floor (should_request_dump).
+                    Some(IDLE_FLOOR_MS.saturating_sub(since_dump)),
+                    // A clock on screen redraws when its second changes.
+                    clock,
+                    // The -r repeat window closing (issue #371).
+                    if prefix_armed && prefix_repeating {
+                        Some((repeat_time_ms as u128).saturating_sub(prefix_armed_at.elapsed().as_millis()) as u64)
+                    } else { None },
+                    // tmux's click timer on the status line.
+                    status_clicks.as_ref().map(|(_, end, _, _)| left(*end)),
+                    // Copy mode drag auto-scroll repeat.
+                    if client_copy_mode && copy_drag_pane.is_some() && copy_drag_last.is_some() {
+                        copy_drag_repeat_at.map(left)
+                    } else { None },
+                ])
+            }
+        } else { poll_ms };
 
         cmd_batch.clear();
 
@@ -13037,14 +13090,40 @@ pub(crate) fn input_poll_ms(
         10u64.saturating_sub(since_dump)
     } else {
         // The server pushes frames proactively, so 16ms (~60fps) still renders
-        // a pushed frame within one vsync, at negligible CPU.
-        16
+        // a pushed frame within one vsync. Where the wait wakes on frames the
+        // loop replaces this with idle_wait_ms.
+        IDLE_POLL_MS
     }
+}
+
+/// The idle arm of [`input_poll_ms`].
+pub(crate) const IDLE_POLL_MS: u64 = 16;
+
+/// How long an idle client waits for console input or a pushed frame: until
+/// the earliest of its timer deadlines (ms from now, `None` for one that is not
+/// armed), never shorter than [`IDLE_POLL_MS`], so it can never wake more often
+/// than the old flat poll, and never longer than [`IDLE_FLOOR_MS`].
+///
+/// Measured in a Windows 11 VM, idle attached client, three interleaved 30 s
+/// pairs: 2.97 / 3.23 / 2.45 percent of a core on the flat 16 ms poll against
+/// 0.16 / 0.10 / 0.42 with the wait raised to 250 ms.
+pub(crate) fn idle_wait_ms(deadlines: &[Option<u64>]) -> u64 {
+    deadlines
+        .iter()
+        .flatten()
+        .copied()
+        .min()
+        .unwrap_or(IDLE_FLOOR_MS)
+        .clamp(IDLE_POLL_MS, IDLE_FLOOR_MS)
 }
 
 #[cfg(test)]
 #[path = "../tests-rs/test_keystroke_echo_window.rs"]
 mod test_keystroke_echo_window;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_idle_wait_deadline.rs"]
+mod test_idle_wait_deadline;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_pr1046_clock_overlay_clears_pane.rs"]

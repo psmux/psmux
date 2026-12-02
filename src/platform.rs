@@ -1372,6 +1372,10 @@ pub fn install_client_console_ctrl_handler() {
         match ctrl_type {
             CTRL_BREAK_EVENT => {
                 CLIENT_CTRL_BREAK_PENDING.store(true, Ordering::SeqCst);
+                // An idle client waits for console input or a frame, up to a
+                // second, and a console signal is neither: end the wait so
+                // the flag is relayed now rather than at the next deadline.
+                crate::ssh_input::frame_wake::signal();
                 1
             }
             // Never let a stray Ctrl+C signal terminate the client; normal
