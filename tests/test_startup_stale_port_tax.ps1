@@ -85,19 +85,50 @@ else { Write-Fail "$leftPid stale .pid files survived cleanup" }
 
 # === TEST 2: latency with stales present stays flat ===
 Write-Host "`n[Test 2] new-session / list-sessions fast with 6 stale registries present" -ForegroundColor Yellow
-$made = Make-StaleRegistries 6
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
+# What a new-session costs on its own depends on the warm pool: claiming a warm
+# server takes about 170 ms, a cold start 1.2 to 2 s in a VM, and which one a
+# given call gets is up to the pool, not the stale registries (the old absolute
+# 800 ms bound failed on every build whenever the call started cold). So time
+# the tax itself: cold starts (PSMUX_NO_WARM=1) with and without 6 stale
+# registries, interleaved, and compare the medians. Pre-fix the stales added
+# about 2 s to each call.
+function Time-NewSession([string]$name) {
+    $env:PSMUX_NO_WARM = '1'
+    try {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        & $PSMUX new-session -d -s $name 2>&1 | Out-Null
+        $sw.Stop()
+    } finally { Remove-Item Env:PSMUX_NO_WARM -EA SilentlyContinue }
+    & $PSMUX kill-session -t $name 2>&1 | Out-Null
+    return [Math]::Round($sw.Elapsed.TotalMilliseconds)
+}
+$withStales = @(); $without = @()
+foreach ($i in 1..3) {
+    $null = Make-StaleRegistries 6
+    $withStales += Time-NewSession "taxcold$i"
+    & $PSMUX has-session -t nonexistent_probe_session 2>&1 | Out-Null   # reap anything left
+    $without += Time-NewSession "taxref$i"
+}
+$medWith = ($withStales | Sort-Object)[1]; $medWithout = ($without | Sort-Object)[1]
+$tax = $medWith - $medWithout
+Write-Host "  cold new-session with 6 stales: $($withStales -join ', ') ms (median $medWith) | without: $($without -join ', ') ms (median $medWithout)"
+if ($tax -lt 600) { Write-Pass "6 stale registries add ${tax}ms to a cold new-session (< 600ms)" }
+else { Write-Fail "6 stale registries add ${tax}ms to a cold new-session (stale-port tax is back)" }
+
+# list-sessions: a single call now and then takes up to ~900 ms in a VM with
+# no stale registry anywhere (measured on the 2026-11-30 and 2026-12-02 builds
+# alike), so judge the median of three calls, each right after a fresh planting.
+$lsTimes = foreach ($i in 1..3) {
+    $null = Make-StaleRegistries 6
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    & $PSMUX list-sessions 2>&1 | Out-Null
+    $sw.Stop()
+    [Math]::Round($sw.Elapsed.TotalMilliseconds)
+}
+$tLs = ($lsTimes | Sort-Object)[1]
 & $PSMUX new-session -d -s taxmeas 2>&1 | Out-Null
-$sw.Stop()
-$tNew = [Math]::Round($sw.Elapsed.TotalMilliseconds)
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-& $PSMUX list-sessions 2>&1 | Out-Null
-$sw.Stop()
-$tLs = [Math]::Round($sw.Elapsed.TotalMilliseconds)
-Write-Host "  new-session: ${tNew}ms | list-sessions: ${tLs}ms"
-# Pre-fix these were ~2400ms and ~3500ms. Allow generous headroom for CI noise.
-if ($tNew -lt 800) { Write-Pass "new-session with stales: ${tNew}ms (< 800ms)" }
-else { Write-Fail "new-session with stales too slow: ${tNew}ms (stale-port tax is back)" }
+Write-Host "  list-sessions with 6 stales: $($lsTimes -join ', ') ms (median $tLs)"
+# Pre-fix this was ~3500ms. Allow generous headroom for CI noise.
 if ($tLs -lt 800) { Write-Pass "list-sessions with stales: ${tLs}ms (< 800ms)" }
 else { Write-Fail "list-sessions with stales too slow: ${tLs}ms (stale-port tax is back)" }
 
