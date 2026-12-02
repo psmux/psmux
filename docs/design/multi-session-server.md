@@ -512,7 +512,8 @@ had it: the switch is never planted in it.
 window or pane of another session, `choose-tree` and the session chooser;
 `rename-session`;
 cross session move-window/join-pane/swap-pane/link-window and session groups
-(`new-session -t` is refused);
+(`new-session -t` is refused; control mode and `new-session -t` from the CLI
+came later, see section 11, step 3 item 2);
 run-shell, if-shell, source-file, buffers, popups, menus and the rest of the
 command set (refused with the unknown command reply); `update-environment` from a
 later session's client (panes inherit the server's start environment); warm
@@ -679,7 +680,9 @@ Gate: section 7 in full, twice (both modes), plus the shared mode only suites.
   refactor (653 `app.windows` sites) and lands only after stage 2 has shipped.
 * `link-window` and `unlink-window` with tmux semantics; `window_linked_sessions`
   becomes a real count.
-* Session groups (`new-session -t`) share winlinks.
+* Session groups (`new-session -t`) share winlinks. A first slice without the
+  slab is in (section 11, step 3 item 2): the group's windows live in one
+  member and are lent to the member a request runs for.
 * `switch-client -t`, `-n`, `-p`, `-l` and `choose-tree` switch sessions inside the
   server; the `SWITCH` reconnect remains for targets on other servers.
 
@@ -920,6 +923,94 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    | `send-keys` echo seen by `capture-pane` | 44 / 47 | 36 / 39 |
 2. Control mode (`-C`/`-CC`) on the shared server, with `%sessions-changed` to
    every control client on create and destroy (section 6, stage 1 list).
+
+   **Sub step 2a (implemented, round 20): session groups and control mode
+   clients.** Moved up for a real workload on #798 (an agent dashboard whose
+   desktop and phone views each look at a different window of one session,
+   through grouped sessions and a `-CC` client). Measured before it on master
+   (shared mode, `-L` namespace): `new-session -d -t a -s b` and
+   `new-session -d -t a` exited 1 with `session groups are not supported by
+   the shared server yet`; `ls -F '#{session_grouped} #{session_group_size}'`
+   said `0 0`; `psmux -CC attach -t a` got the opening `%begin/%end` and then
+   `%exit` with no reply to its command (the router refused the `CONTROL`
+   opening); `-CC new-session` exited 1 with `control mode (-C/-CC) is not
+   supported by the shared server yet`.
+
+   tmux parity (session.c `session_group_*`, cmd-new-session.c,
+   server-fn.c, format.c, read from the tmux source):
+
+   | | tmux | shared mode now |
+   |---|---|---|
+   | `new-session -t A` | joins A's group, made and named after A when A has none | same |
+   | `-t` naming no session | joins, or starts, the group of that name (the new session spawns its own window) | same |
+   | name without `-s` | `<group>-<session id>` | same |
+   | invalid group name | `invalid session group name: X` | same (empty, `:` or `.`) |
+   | window list | shared: one set of winlinks per member, synchronized | shared: one `Vec<Window>`, lent |
+   | window ids, panes | the same in every member | same |
+   | current window, last window | per member | per member, kept by window id |
+   | new-window / kill-window in one member | in every member | same |
+   | member whose current window is killed | its last window, else the previous one, else the next | same (`groups::fix_position`) |
+   | session name, options, hooks, environment | per member | per member (each an `AppState`) |
+   | kill-session of one member | the others keep every window | same |
+   | the windows run out | every member ends (`server_destroy_session_group`) | same |
+   | a group of one | kept until its last member ends | same |
+   | `ls` | `(group NAME)` after the date | same |
+   | `session_grouped`, `session_group` | 1, the name | same |
+   | `session_group_size`, `_list`, `_attached`, `_attached_list`, `_many_attached` | over the members | same, in `ls -F`, `display -p` and the other format requests |
+   | `kill-session -g` | kills the whole group | not yet |
+   | window size with two clients of different sizes | over every session that has the window | the latest resize wins (as `window-size latest`) |
+
+   How, all in `src/server/shared/`: `groups.rs` (pure: membership, the
+   position fix up, naming, the group formats) and `server.rs`. A window owns
+   its ConPTY, so it cannot sit in two `AppState`s; the group's windows stay in
+   one member, the holder, and `run_in` lends them to the member a request,
+   the loop's upkeep or a hook's line runs for (as the server already lends
+   its id counters and buffers), then gives them back and moves every other
+   member's current and last window to where their windows went. The per pane
+   passes (colours, device replies, the data ready work) run once, for the
+   holder. A member that ends gives the windows to the next member first;
+   when they run out, every member ends. The per session format code cannot
+   see the group (it answers `session_group_size` 1), so the format requests
+   of a grouped session have the group values put in as text first
+   (`groups::group_fmt`).
+
+   Control mode: the router hands a `CONTROL`, `CONTROL_QUIET` or
+   `CONTROL_NOECHO` opening to the per session handler, the control requests
+   (`ControlRegister`, `ControlDeregister`, subscribe, pause and continue,
+   `ControlClientResize`) have copied arms, and the loop's
+   `flush_control_output` (a copy of `control::flush_pane_output` for many
+   sessions) drains each pane's ring once per pass and sends its `%output`
+   to the control clients of every session that shows the pane. A control
+   client of a session that ends gets `%exit`. `psmux -CC new-session [-t
+   ...]` makes the session and then runs `psmux -CC attach -t NAME`.
+
+   Tests: `tests/test_issue798_shared_session_groups.ps1` (59 checks: CLI,
+   TCP, two `-CC` clients on two members switching windows independently,
+   `%output` and `%window-add` fanned out to both, an attached TUI client per
+   member in a conhost window, kill-session of the holder, a group of one,
+   groups by name, the group ending) and
+   `tests-rs/test_issue798_shared_session_groups.rs` (13 unit tests).
+
+   Measured (`tests/perf_issue798_shared_ops.ps1`, 16 runs, master build and
+   this build interleaved twice, on a host busy with other work, so every
+   number is higher than the table in item 1): shared mode p50 for
+   `new-session -d` 64 and 95 ms on master against 71 and 91 ms now,
+   `new-window -d` 62 / 47 against 47 / 62, `split-window -d` 63 / 48 against
+   47 / 63, `send-keys` echo 92 / 74 against 86 / 66. No difference shows
+   above the noise; an ungrouped session pays one map lookup per request.
+
+   Still not done for groups and control mode:
+
+   * `new-session -t` from a key binding, the prompt or a hook (the per
+     session handler sends `SetSessionGroup`, still refused with `not
+     supported in shared server mode yet: new-session -t`).
+   * `kill-session -g`; `%sessions-changed` to the control clients of the
+     OTHER sessions on create and destroy; `%subscription-changed` (the
+     subscriptions are stored, but the loop does not check them yet).
+   * Window size over every member's clients (tmux), instead of the latest
+     resize.
+   * `link-window`, and windows shared between sessions that are not grouped,
+     still wait for the slab (stage 3 above).
 3. The rest of the command set, each a copied arm with its test. Done so far
    (copied arms, `tests-rs/test_shared_dropped_requests.rs` and
    `tests/test_shared_dropped_requests.ps1`): select-layout, next-layout,
@@ -963,7 +1054,8 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    on that session's status line instead of doing nothing (`refused.rs`):
    break-pane, join-pane, new-pane (floats),
    pipe-pane, move-window, swap-window, link-window, unlink-window,
-   rename-session (the registry rename), `new-session -t` (groups),
+   rename-session (the registry rename), `new-session -t` from a binding,
+   the prompt or a hook (the CLI one works, item 2),
    choose-buffer, display-menu, display-popup, customize-mode,
    detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
    `refresh-client -f` from an attached client, source-file,
