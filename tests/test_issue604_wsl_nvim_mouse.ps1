@@ -76,11 +76,19 @@ $winNvim = (Get-Command nvim -EA SilentlyContinue)
 $wslDistro = $null
 $wslNvim = $false
 try {
-    $distros = @((& wsl.exe -l -q 2>$null) | ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $_ })
+    # Without WSL installed, wsl.exe prints "The Windows Subsystem for Linux is
+    # not installed..." on STDOUT on a desktop session and exits nonzero, so its
+    # lines are no distro list; and `wsl.exe -d <one of those lines>` then waits
+    # for ever. Only a zero exit gives distro names, and only a path that ends
+    # in /nvim proves nvim is there.
+    $listed = @(& wsl.exe -l -q 2>$null)
+    $distros = if ($LASTEXITCODE -eq 0) {
+        @($listed | ForEach-Object { ($_ -replace "`0", "").Trim() } | Where-Object { $_ -and $_ -notmatch '\s' })
+    } else { @() }
     foreach ($d in $distros) {
         if ($d -match 'docker|podman') { continue }
-        $probe = (& wsl.exe -d $d -e sh -c 'command -v nvim' 2>$null) -replace "`0", ""
-        if ($probe -and $probe.Trim()) { $wslDistro = $d; $wslNvim = $true; break }
+        $probe = ((& wsl.exe -d $d -e sh -c 'command -v nvim' 2>$null) -replace "`0", "" | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $probe -match '^/\S*/nvim$') { $wslDistro = $d; $wslNvim = $true; break }
     }
 } catch { }
 
