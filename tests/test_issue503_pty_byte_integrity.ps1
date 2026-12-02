@@ -248,10 +248,31 @@ if (Test-Path $ctrlBin) {
     # and 0 vs 1 across consecutive runs of the same binaries). The regression
     # this arm exists to catch is psmux EATING frames wholesale, which shows
     # up as a difference far above jitter, so allow a small tolerance.
-    if ($ctrlDecoys -le ($psmuxDecoys + 3)) {
-        Write-Pass "psmux keeps frame survival within jitter of bare ConPTY (psmux=$psmuxDecoys, bare=$ctrlDecoys): the loss is the platform's"
+    # Each arm is one run and each count swings by several frames on its own
+    # (4 to 16 of 500 over the 2026-11 and 2026-12 sweeps, on every build), so
+    # one pair now and then lands far apart: 4 vs 12 once in eight sweep runs,
+    # while six interleaved runs of the 2026-12-02 and 2026-11-30 builds gave
+    # psmux 4 to 11 and bare 4 to 12. When the first pair is outside the
+    # tolerance, measure two more pairs and judge the medians of three, which
+    # still fails a psmux that eats frames (its median would sit far below).
+    $pList = @($psmuxDecoys); $cList = @($ctrlDecoys)
+    if ($ctrlDecoys -gt ($psmuxDecoys + 3)) {
+        foreach ($extra in 1..2) {
+            $rx = Invoke-StreamRun -Records 500 -Chunk 7 -Mode "repaint"
+            $pList += ([regex]::Matches($rx.Raw, [regex]::Escape($DECOY))).Count
+            if (Test-Path $ctrlBin) { [System.IO.File]::Delete($ctrlBin) }
+            & $CAP $ctrlBin 120 30 0 $GEN 500 7 0 repaint 3000 2>&1 | Out-Null
+            $cx = if (Test-Path $ctrlBin) { Normalize ([System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($ctrlBin))) } else { '' }
+            $cList += ([regex]::Matches($cx, [regex]::Escape($DECOY))).Count
+        }
+        Write-Info "first pair outside jitter, remeasured: psmux $($pList -join ', ') | bare $($cList -join ', ')"
+    }
+    $pMed = ($pList | Sort-Object)[[int][Math]::Floor($pList.Count / 2)]
+    $cMed = ($cList | Sort-Object)[[int][Math]::Floor($cList.Count / 2)]
+    if ($cMed -le ($pMed + 3)) {
+        Write-Pass "psmux keeps frame survival within jitter of bare ConPTY (psmux=$pMed, bare=$cMed): the loss is the platform's"
     } else {
-        Write-Fail "psmux discarded far more frames ($psmuxDecoys survived) than bare ConPTY ($ctrlDecoys survived)"
+        Write-Fail "psmux discarded far more frames ($pMed survived) than bare ConPTY ($cMed survived), medians of $($pList.Count)"
     }
 } else {
     Write-Fail "ConPTY control harness produced no capture"
