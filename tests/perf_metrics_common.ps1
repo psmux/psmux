@@ -347,6 +347,54 @@ function Get-PerfWtSkipReason {
     return "Windows Terminal legs skipped: they open and close WT tabs and splits, and a WT crash takes down every WT window on this machine, including the one running the tests. Set PSMUX_TEST_SANDBOX=1 (disposable VM or container) or PSMUX_PERF_ALLOW_HOST_WT=1 to run them."
 }
 
+# ── a console client in a console window of its own ──────────────────────
+# With Windows 11's default terminal set to "let Windows decide" or to Windows
+# Terminal, Start-Process of a console program does not get a conhost window:
+# the console is handed to Windows Terminal and opens as a TAB in whichever WT
+# window is running, on the owner's machine the one hosting the agent that runs
+# the suite. The measurement then depends on that setting (a WT pseudoconsole
+# in one place, a classic conhost window in another) and every launch churns
+# tabs in a WT the run does not own.
+#
+# conhost.exe started explicitly with a command line is never handed off. So a
+# visible client goes through it, and the returned object is the CLIENT's
+# process (what keylat attaches to and what the suite closes), with the console
+# host's pid added as ConsoleHostId. Closing the client closes its window: an
+# explicitly started conhost exits with the program it was started for.
+#
+# PSMUX_PERF_CONSOLE=default turns this off and launches the old way, for a run
+# that wants to measure whatever the machine's default terminal is.
+function Start-PerfConsoleProcess {
+    param([string]$FilePath, [string[]]$ArgumentList = @(), [int]$TimeoutMs = 10000)
+    $exe = $FilePath
+    try { $c = Get-Command $FilePath -CommandType Application -ErrorAction Stop | Select-Object -First 1; $exe = $c.Source } catch { }
+    $conhost = Join-Path $env:SystemRoot "System32\conhost.exe"
+    if ($env:PSMUX_PERF_CONSOLE -eq "default" -or -not (Test-Path $conhost)) {
+        if ($ArgumentList.Count -gt 0) { return (Start-Process -FilePath $exe -ArgumentList $ArgumentList -PassThru) }
+        return (Start-Process -FilePath $exe -PassThru)
+    }
+    $quote = { param($a) if ($a -eq "" -or $a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a } }
+    $line = (@($exe) + $ArgumentList | ForEach-Object { & $quote ([string]$_) }) -join " "
+    $h = Start-Process -FilePath $conhost -ArgumentList $line -PassThru
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $kid = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($h.Id)" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -ieq $exe) } | Select-Object -First 1
+        if ($kid) {
+            $p = Get-Process -Id ([int]$kid.ProcessId) -ErrorAction SilentlyContinue
+            if ($p) {
+                $p | Add-Member -NotePropertyName ConsoleHostId -NotePropertyValue $h.Id -Force
+                return $p
+            }
+        }
+        if ($h.HasExited) { break }
+        Start-Sleep -Milliseconds 5
+    }
+    # The client never appeared under the console host; do not leave the window.
+    if (-not $h.HasExited) { try { Stop-Process -Id $h.Id -Force -ErrorAction SilentlyContinue } catch { } }
+    throw "conhost.exe did not start $exe within $TimeoutMs ms"
+}
+
 # ── finding the processes of one session ──────────────────────────────────
 function Get-PerfDataDir {
     if ($env:PSMUX_DATA_DIR) { return $env:PSMUX_DATA_DIR.TrimEnd('\', '/') }

@@ -877,7 +877,7 @@ function Test-Resources {
     Remove-Namespace
     $client = $null
     try {
-        $client = Start-Process -FilePath $Binary -ArgumentList "-L", $Ns, "new-session", "-s", $Sess -PassThru
+        $client = Start-PerfConsoleProcess -FilePath $Binary -ArgumentList @("-L", $Ns, "new-session", "-s", $Sess)
     } catch {
         Write-Fail "resources - could not launch an attached client: $_"
         return

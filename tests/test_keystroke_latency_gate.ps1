@@ -286,8 +286,10 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
         Remove-Item -Force -ErrorAction SilentlyContinue
     try {
         if ($cell -eq "pwsh") { $env:PSMUX_PTY_TRACE = $traceBase }
-        $client = Start-Process -FilePath $Binary `
-            -ArgumentList (@("-L", $ns, "new-session", "-s", "g") + $paneCmd) -PassThru
+        # Its own conhost window, never a tab of a running Windows Terminal (see
+        # Start-PerfConsoleProcess in perf_metrics_common.ps1).
+        $client = Start-PerfConsoleProcess -FilePath $Binary `
+            -ArgumentList (@("-L", $ns, "new-session", "-s", "g") + $paneCmd)
     } catch {
         Write-Info "run $idx could not launch the client: $_"
         return $null
@@ -340,13 +342,14 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
             $resIdle = Measure-PerfIdleCpu $roles $IdleSeconds
             # Kept at script scope rather than returned, so a run that produces
             # no keystroke samples still contributes its resource numbers.
+            $burstMem = Get-PerfMemorySummary $resAfterKeys
             $script:ResourceBlock = [ordered]@{
                 cell                  = $cell
                 run                   = $idx
                 keys                  = $N
                 idle_window_seconds   = $IdleSeconds
                 at_prompt             = (Get-PerfMemorySummary $resAtPrompt)
-                after_key_burst       = (Get-PerfMemorySummary $resAfterKeys)
+                after_key_burst       = $burstMem
                 cpu_ms_per_100_keys   = $keyCpu
                 idle_cpu_pct_of_core  = $resIdle.pct_of_one_core
                 idle_measured_over_ms = $resIdle.window_ms

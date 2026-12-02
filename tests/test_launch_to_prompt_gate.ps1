@@ -188,8 +188,10 @@ function Measure-Bare([int]$i) {
     $out = Join-Path $work "bare_$i.txt"
     if (Test-Path $out) { Remove-Item -LiteralPath $out -Force }
     $t0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
-    $p = Start-Process -FilePath $pwshCmd.Source `
-         -ArgumentList @('-NoLogo','-NoProfile','-NoExit','-File',$marker,$out) -PassThru
+    # Both cells go through Start-PerfConsoleProcess (an explicit conhost
+    # window), so the comparison stays like for like on any default terminal.
+    $p = Start-PerfConsoleProcess -FilePath $pwshCmd.Source `
+         -ArgumentList @('-NoLogo','-NoProfile','-NoExit','-File',$marker,$out)
     $m = Wait-Marker $out
     $ms = $null
     if ($m) { $ms = [math]::Round((($m[0] - $t0) / $freq) * 1000, 1); Stop-OnePid $m[1] }
@@ -204,7 +206,7 @@ function Measure-Psmux([int]$i, [switch]$Sample) {
     $argv = @('-L',$ns,'new-session','-s',$sess,
               'pwsh','-NoLogo','-NoProfile','-NoExit','-File',$marker,$out)
     $t0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
-    $p = Start-Process -FilePath $Binary -ArgumentList $argv -PassThru
+    $p = Start-PerfConsoleProcess -FilePath $Binary -ArgumentList $argv
     $m = Wait-Marker $out
     $ms = $null
     if ($m) { $ms = [math]::Round((($m[0] - $t0) / $freq) * 1000, 1) }

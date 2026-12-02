@@ -148,7 +148,7 @@ try {
     Write-Host "`n=== PHASE 1: typing through psmux (client screen) ===" -ForegroundColor Yellow
     Add-PerfLoadSample "start" | Out-Null
     if ($TraceDir) { New-Item -ItemType Directory -Force -Path $TraceDir | Out-Null; $env:PSMUX_PTY_TRACE = Join-Path $TraceDir "trace" }
-    $client = Start-Process -FilePath $Binary -ArgumentList @("-L", $NS, "new-session", "-s", $S) -PassThru
+    $client = Start-PerfConsoleProcess -FilePath $Binary -ArgumentList @("-L", $NS, "new-session", "-s", $S)
     Remove-Item Env:\PSMUX_PTY_TRACE -EA SilentlyContinue
     Write-Info "client pid $($client.Id), namespace $NS"
     $ready = $false
@@ -229,7 +229,7 @@ if (-not $SkipDirect) {
     $shell = (Get-Command pwsh -EA SilentlyContinue).Source
     if (-not $shell) { $shell = "powershell.exe" }
     try {
-        $direct = Start-Process -FilePath $shell -ArgumentList "-NoProfile", "-NoExit", "-Command", "function prompt { 'BENCH> ' }" -PassThru
+        $direct = Start-PerfConsoleProcess -FilePath $shell -ArgumentList @("-NoProfile", "-NoExit", "-Command", "function prompt { 'BENCH> ' }")
         Start-Sleep -Seconds 4
         $n = 0
         foreach ($sentence in $sentences) {
