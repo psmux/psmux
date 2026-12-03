@@ -28,8 +28,11 @@
 #   $aside = Move-CursorAside
 #   # @{ Ok = $true; X; Y; Where } or @{ Ok = $false; Why }
 #
-# SetCursorPos fails without an interactive desktop (a locked session, a
-# service); Move-CursorAside then reports Ok = $false and changes nothing.
+# The pointer can stay where it is: without an interactive desktop (a locked
+# session, a service), and on the Windows 10 guest of 2026-12-03 while an MMC
+# window was in front. Move-CursorAside then reports Ok = $false, with where
+# the pointer is and which process owns the foreground window, and changes
+# nothing. A pointer already on the spot counts as moved.
 
 if (-not ('PsmuxCursorAside' -as [type])) {
     Add-Type @'
@@ -46,6 +49,8 @@ public static class PsmuxCursorAside {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2. The taskbar's rectangle is
     // in physical pixels; a pwsh that is not DPI aware sees the pointer in
@@ -55,16 +60,26 @@ public static class PsmuxCursorAside {
     const uint ABS_AUTOHIDE = 1;
     const uint ABE_LEFT = 0, ABE_TOP = 1, ABE_RIGHT = 2, ABE_BOTTOM = 3;
 
-    // Moves the pointer aside; returns "ok x y where" or "fail x y where".
+    // Moves the pointer aside; returns "ok x y where", or
+    // "fail x y at fgpid where" with where the pointer is ("x,y", or "unknown")
+    // and the process id of the foreground window. Success is the pointer on
+    // the spot, not what SetCursorPos returns: SetCursorPos fails, with no
+    // error code, while some windows are in front even when the pointer is on
+    // the spot already (the Windows 10 guest of 2026-12-03, behind an MMC
+    // window, where the pointer had been put on the taskbar before).
     public static string Move() {
         IntPtr old = SetThreadDpiAwarenessContext(PerMonitorV2);
         try {
             string[] spot = Spot().Split(new[] { ' ' }, 3);
             int x = int.Parse(spot[0]), y = int.Parse(spot[1]);
-            bool ok = SetCursorPos(x, y);
+            SetCursorPos(x, y);
             POINT p;
-            ok = ok && GetCursorPos(out p) && p.X == x && p.Y == y;
-            return (ok ? "ok " : "fail ") + string.Join(" ", spot);
+            bool got = GetCursorPos(out p);
+            if (got && p.X == x && p.Y == y) return "ok " + string.Join(" ", spot);
+            uint pid;
+            GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            return string.Format("fail {0} {1} {2} {3} {4}", x, y,
+                got ? p.X + "," + p.Y : "unknown", pid, spot[2]);
         } finally {
             if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old);
         }
@@ -94,11 +109,16 @@ public static class PsmuxCursorAside {
 
 function Move-CursorAside {
     try {
-        $r = [PsmuxCursorAside]::Move() -split ' ', 4
-        if ($r[0] -eq 'ok') {
+        $m = [PsmuxCursorAside]::Move()
+        if ($m.StartsWith('ok ')) {
+            $r = $m -split ' ', 4
             return @{ Ok = $true; X = [int]$r[1]; Y = [int]$r[2]; Where = $r[3] }
         }
-        return @{ Ok = $false; Why = "the pointer could not be moved to $($r[1]),$($r[2]) ($($r[3])); no interactive desktop?" }
+        $r = $m -split ' ', 6
+        $fg = Get-Process -Id ([int]$r[4]) -ErrorAction SilentlyContinue
+        $front = if ($fg) { "$($fg.ProcessName) (pid $($r[4]))" } else { "pid $($r[4])" }
+        $at = if ($r[3] -eq 'unknown') { 'a position GetCursorPos could not read' } else { $r[3] }
+        return @{ Ok = $false; Why = "the pointer is at $at, not at $($r[1]),$($r[2]) ($($r[5])); foreground window: $front" }
     } catch {
         return @{ Ok = $false; Why = "the pointer could not be moved: $($_.Exception.Message)" }
     }
