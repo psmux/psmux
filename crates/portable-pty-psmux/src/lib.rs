@@ -114,9 +114,9 @@ pub trait MasterPty: Downcast + Send {
     /// Install `hook`, called right after every resize that changes the
     /// size, when the spawned child needs input to follow a resize (a ConPTY
     /// child on the Cygwin console runtime; see `win::conpty`).  Returns
-    /// whether the hook was kept.  The hook should queue the input behind
-    /// whatever the pane already has queued, never write it out of order.
-    /// Call it after spawning.
+    /// whether the hook was kept.  The hook should have that input written
+    /// right before the next input the pane gets, never inside it and never
+    /// out of order.  Call it after spawning.
     fn set_resize_hook(&self, _hook: Box<dyn FnMut() + Send>) -> bool {
         false
     }

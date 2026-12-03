@@ -1,12 +1,16 @@
 // The Cygwin resize prime rides the pane's own input queue.
 //
 // Git bash and every Cygwin runtime program lose the first input record
-// after their console is resized, so psmux follows each size change of such
-// a pane with a Shift press (portable_pty CYGWIN_RESIZE_PRIME). Written
-// through a second handle on the pipe, that press could land inside a paste
-// or a key sequence the pane writer thread was still writing. These tests pin
-// that it goes through the queue instead: behind everything queued before the
-// resize, never inside it, and nowhere once the pane's writer is gone.
+// after their console is resized, so psmux gives such a pane two Shift
+// presses (portable_pty CYGWIN_RESIZE_PRIME) to lose in place of a key.
+// Written through a second handle on the pipe, they could land inside a
+// paste or a key sequence the pane writer thread was still writing; written
+// right at the resize, they could be read before the runtime took the size
+// change in, leaving the key typed later to be lost. These tests pin that
+// the resize leaves a mark on the queue and the prime is written right before
+// the next input after it: behind everything queued before the resize, never
+// inside it, only once however many resizes came first, not at all until
+// input comes, and nowhere once the pane's writer is gone.
 
 use super::*;
 
@@ -100,6 +104,46 @@ fn resize_prime_lands_after_a_paste_queued_before_the_resize() {
     let got: Vec<u8> = writes.concat();
     assert_eq!(got.len(), expect.len());
     assert!(got == expect, "the prime must follow the whole paste, before the later keys");
+}
+
+/// The prime waits for input: a resize alone writes nothing, and the input
+/// that follows gets one prime, in a write of its own just before it, however
+/// many resizes came first. Then input without a resize gets none.
+#[test]
+fn resize_prime_waits_for_the_next_input_and_comes_once() {
+    let state = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+    let open = Arc::new(AtomicBool::new(true));
+    let mut w = spawn_pane_write_queue_with(
+        Box::new(GateWriter { state: state.clone(), open }),
+        no_inject(),
+    );
+    let mut hook = w.resize_prime_hook().unwrap();
+    w.write_all(b"before").unwrap();
+    assert!(wait_for(|| state.0.lock().len() == 1), "the first input should be written");
+    hook();
+    hook();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(state.0.lock().len(), 1, "a resize alone must write nothing");
+    w.write_all(b"e").unwrap();
+    assert!(wait_for(|| state.0.lock().len() >= 3), "the input after the resize should be written");
+    w.write_all(b"cho").unwrap();
+    assert!(wait_for(|| state.0.lock().len() >= 4), "later input should be written");
+    std::thread::sleep(Duration::from_millis(100));
+    let writes = state.0.lock();
+    let want: Vec<&[u8]> = vec![b"before", PRIME, b"e", b"cho"];
+    assert_eq!(writes.len(), want.len(), "got writes {:?}", writes);
+    for (got, want) in writes.iter().zip(want) {
+        assert_eq!(got.as_slice(), want);
+    }
+}
+
+/// Two Shift presses and releases: one pair, written right after a resize,
+/// still let the typed key go in 21 of 600 runs on a bare ConPTY when the
+/// key followed at once; two pairs in 0 of 480.
+#[test]
+fn resize_prime_is_two_shift_presses() {
+    let pair: &[u8] = b"\x1b[16;42;0;1;16;1_\x1b[16;42;0;0;16;1_";
+    assert_eq!(PRIME, [pair, pair].concat().as_slice());
 }
 
 #[test]
