@@ -902,7 +902,8 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    * The config: on the shared server its command lines do not run at all,
      not even for their own session (`config.rs` keeps no startup source
      job for the shared server, and the shared loop runs none), so there is
-     nothing to route yet. That belongs with source-file in item 3.
+     nothing to route yet. That belongs with source-file in item 3 (source-file
+     itself is served since round 21; the startup config's commands are not).
 
    Also in this sub step: a one shot `copy-mode` was refused by the router
    although the dispatcher had its arms, so `copy-mode -t =a:` left
@@ -1112,20 +1113,73 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    and left alone: `psmux ls` typed inside a `-L` pane does not find its
    namespace (display-message there does).
 
+   source-file (round 21, `src/server/shared/source.rs`). Measured on master
+   first (shared mode, `-L` namespace): `source-file f` from the CLI, `-t B`,
+   `if-shell ... "source-file f"` and a line on a session's listener all
+   answered `unknown command: source-file`; a binding or the prompt put `not
+   supported in shared server mode yet: source-file` on the status line. Only
+   the startup config's own `source-file` lines worked (the config parse reads
+   them in place). Now the shared server runs a sourced file exactly as a per
+   session server does (the copied SourceFile, SourceReplay and SourceJobDone
+   arms: the lines before the first command in place, the rest in file order
+   by a source job), plus what many sessions need:
+   * tmux keeps one copy of the global options, hooks, environment and key
+     tables. Every server wide write the parse applies in place (`set -g`,
+     `setw -g`, `set-hook -g`, `setenv -g`, `bind`, `unbind`, in the file, in
+     a nested file, in an `if-shell` branch, before or after the first
+     command) is noted on the loop thread (`shared::note_config_line`, the one
+     hunk outside `src/server/shared`: a call in `config::parse_config_line`
+     that returns at its first check outside the shared server), sent to every
+     other session and kept for sessions made later, before the source goes on
+     or answers its client. A session option (`set` without `-g`) stays in the
+     sourcing session, as in tmux.
+   * The source job's commands reach the session's listener with a
+     `SOURCE-JOB` / `CURRENT-FILE` header; `router::parse_opening` reads those
+     as header lines, so each command is checked and routed like any other
+     line (a refused command in a file is that line's `unknown command`
+     error, and the rest of the file still runs). Their `CtrlReq::InFile`
+     wrapper, which the shared loop dropped, is unwrapped as run_server does.
+   * Every route: the CLI (`-t`, `-q`, `-n`, globs, nesting, a file that
+     sources itself, a bad line's error and exit code, all worded as the
+     default mode), a line on a listener, `if-shell`, a command list, a hook,
+     a key binding, the prompt and a `-CC` client
+     (`tests/test_issue798_shared_source_file.ps1`).
+   Not the same yet: sourcing the startup config again (`bind r source-file
+   ~/.psmux.conf`) resets the key tables to the defaults in the sourcing
+   session only, as a per session server does for itself; the other sessions
+   get the file's bindings but keep any binding the file no longer makes.
+   And the startup config's commands (not its options and bindings) still do
+   not run in shared mode: tmux runs them once per server, the default mode
+   once per session, so it needs a decision first.
+
+   Also in round 21, found by the command sweep
+   (`tests/test_issue798_shared_command_sweep.ps1`: every command name of the
+   default mode's `list-commands`, bare, from the CLI and as a line on a
+   session's listener, in both modes): resize-pane, display-panes,
+   clock-mode, send-prefix, command-prompt, choose-tree, choose-client and
+   the `has` alias had copied arms but were refused as lines (a script, a
+   hook, a sourced file); they are served now, and list-commands got its
+   copied arm. Each answers as in the default mode and leaves the same state.
+
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
-   break-pane, join-pane, new-pane (floats),
+   break-pane, join-pane, move-pane, new-pane (floats),
    pipe-pane, move-window, swap-window, link-window, unlink-window,
    rename-session (the registry rename),
    choose-buffer, display-menu, display-popup, customize-mode,
    detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
-   `refresh-client -f` from an attached client, source-file,
-   list-commands, the prompt history commands, run-shell and wait-for. The
+   `refresh-client -f` from an attached client, if-shell as a line on a
+   listener (the CLI runs its condition itself and sends the branch; served
+   on the listener its branch would skip the router's check), the prompt
+   history commands, run-shell and wait-for (its channels would be per
+   session, tmux keeps them per server). The
    `router.rs` file also stops the internal request `__config-warnings`. An
    attached client sees the name `show-messages` in the status line message for
    this request. The requests the server sends itself (finished config jobs, cross session
    forwarding, control mode bookkeeping) are dropped silently, as before.
+   `tests-rs/test_issue798_shared_source_file.rs` keeps this list equal to
+   what the router refuses.
 4. Spare panes inside the shared process, so a new session's first pane is not a
    cold spawn.
 5. Then stage 2 of the plan: cross session move-window/join-pane/swap-pane as in

@@ -34,6 +34,18 @@ pub(crate) fn dispatch(
     let mut echo_pending_until = lp.echo_pending_until;
     let mut temp_focus_restore = lp.temp_focus_restore.take();
     #[allow(clippy::never_loop)]
+    // copied from run_server (server/mod.rs at 2014b9e8): a source job's
+    // command runs with its file as #{current_file}
+    // (source_job::CURRENT_FILE_PREFIX). The file it replaced is put back
+    // when this request is done, as run_server does before its next one.
+    let mut current_file_restore: Option<String> = None;
+    let req = match req {
+        CtrlReq::InFile(file, inner) => {
+            current_file_restore = Some(crate::config::swap_current_config_file(&file));
+            *inner
+        }
+        other => other,
+    };
     for req in std::iter::once(req) {
         temp_target::restore_temp_focus(app, &mut temp_focus_restore);
         let names_pane = matches!(&req, CtrlReq::Targeted(t, _)
@@ -3518,6 +3530,66 @@ pub(crate) fn dispatch(
                         meta_dirty = true;
                     }
                 }
+                // copied from run_server (server/mod.rs at 2014b9e8).
+                CtrlReq::ListCommands(args, resp) => {
+                    // An unknown or ambiguous command is the command's error.
+                    let args = crate::list_commands::ListCommandsArgs::parse(&args);
+                    let text = crate::list_commands::render_with_app(&app, &args)
+                        .unwrap_or_else(|e| format!("ERROR: {}", e));
+                    let _ = resp.send(text);
+                }
+                // copied from run_server (server/mod.rs at 2014b9e8, the
+                // SourceFile arm), with the shared changes: the server wide
+                // writes the parse applies go to every session
+                // (`source::finish_source`), the job runs on that thread, and
+                // there is no spare pane pool to reconcile.
+                CtrlReq::SourceFile(path, done) => {
+                    if crate::config::is_startup_config(&app, &path) {
+                        app.defaults_suppressed = false;
+                        app.key_tables.clear();
+                        crate::config::populate_default_bindings(&mut app);
+                    }
+                    let (parsed, writes) = super::source::capturing(|| crate::config::source_runtime(&mut app, &path));
+                    drop(spawn_plugin_scripts(&mut app));
+                    write_config_warnings_log(&app.config_warnings);
+                    resize_all_panes(&mut app);
+                    state_dirty = true;
+                    meta_dirty = true;
+                    let job = match (parsed.lines.is_empty(), app.control_port, app.control_tx.clone()) {
+                        (false, Some(port), Some(job_tx)) => Some((port, app.session_key.clone(), job_tx, parsed.lines)),
+                        _ => None,
+                    };
+                    let started = super::source::finish_source(super::source::Pending {
+                        own: app.session_name.clone(),
+                        writes,
+                        job,
+                        errors: parsed.errors,
+                        done,
+                    });
+                    if started {
+                        app.source_jobs_running += 1;
+                    }
+                }
+                // copied from run_server (the SourceReplay arm), the replayed
+                // line's server wide writes reaching every session first.
+                CtrlReq::SourceReplay(item, resp) => {
+                    let (result, writes) = super::source::capturing(|| crate::config::replay_deferred_line(&mut app, &item));
+                    drop(spawn_plugin_scripts(&mut app));
+                    resize_all_panes(&mut app);
+                    state_dirty = true;
+                    meta_dirty = true;
+                    super::source::finish_replay(&app, writes, result, resp);
+                }
+                // copied from run_server (the SourceJobDone arm).
+                CtrlReq::SourceJobDone { warnings, new_from, outcome, waiter } => {
+                    crate::config::finish_source_job_warnings(&mut app, &warnings, new_from);
+                    write_config_warnings_log(&app.config_warnings);
+                    state_dirty = true;
+                    meta_dirty = true;
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(outcome);
+                    }
+                }
                 // shared: everything else step 2 does not handle. A one shot
                 // command for it was refused by the router already, so what
                 // arrives here is an attached client's request (a binding,
@@ -3551,6 +3623,7 @@ pub(crate) fn dispatch(
             state_dirty = true;
         }
     }
+    crate::config::restore_current_config_file(&mut current_file_restore);
     lp.state_dirty = state_dirty;
     lp.meta_dirty = meta_dirty;
     lp.echo_pending_until = echo_pending_until;

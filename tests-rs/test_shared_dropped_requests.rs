@@ -167,8 +167,8 @@ fn the_window_and_client_batch_runs_as_one_shot_commands() {
         assert!(router::is_supported(ok), "BUG: {ok} is still refused");
     }
     // still refused: they need the server wide view or a design decision
-    for no in ["detach-client", "lock-client", "suspend-client", "source-file", "run-shell",
-        "wait-for", "pipe-pane", "rename-session", "list-commands"] {
+    for no in ["detach-client", "lock-client", "suspend-client", "run-shell",
+        "wait-for", "pipe-pane", "rename-session"] {
         assert!(!router::is_supported(no), "{no}");
     }
 }

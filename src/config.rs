@@ -1496,6 +1496,10 @@ pub fn parse_config_line(app: &mut AppState, line: &str) {
         return;
     }
 
+    // Shared server only (#798): a sourced file's server wide writes reach
+    // every session. Returns at once in any other server.
+    crate::server::shared::note_config_line(l);
+
     if l.starts_with("set-option ") || l.starts_with("set ") {
         parse_set_option(app, l, false);
     }

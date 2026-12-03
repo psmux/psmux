@@ -151,8 +151,12 @@ try {
         # same kill-session line as before unless -g is given under the shared
         # switch (unit test the_cli_line_is_masters_without_g_and_under_the_default_mode),
         # and its list-keys positional keeps the first key name as before.
+        # 4c83608d (round 21): source-file. config::parse_config_line calls
+        # shared::note_config_line on each line it applies, which returns at
+        # its first check (IN_SHARED_SERVER) in a per session server (unit
+        # test outside_the_shared_server_a_parse_notes_nothing).
         $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs',
-            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs')
+            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs')
         $outside = @()
         foreach ($c in $commits) {
             $outside += @(git -C $repo diff-tree --no-commit-id --name-only -r $c -- src ':!src/server/shared' | ForEach-Object { "$($c.Substring(0, 8)) $_" } | Where-Object { $allowed -notcontains $_ })
