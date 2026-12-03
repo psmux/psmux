@@ -1670,6 +1670,28 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
         env::set_var(crate::socket_path::SOCKET_PATH_ENV, path);
         crate::socket_path::set_cli_socket_path(path);
     }
+    // Neither -L nor -S: inside a pane, the server is the one `$TMUX` names,
+    // as tmux.c main() reads it, so `psmux ls` typed in a pane of `psmux -L
+    // work` lists `work`'s sessions. It used to look at the default namespace
+    // and say `no server running`, while commands that name a session found
+    // the pane's own server through `$TMUX`. Outside a pane, or under a
+    // `$TMUX` psmux did not write, nothing changes.
+    if l_socket_name.is_none() && s_socket_path.is_none() {
+        if let Ok(tmux) = env::var("TMUX") {
+            let dir = crate::paths::psmux_dir();
+            let live = |ns: &str, port: u16| crate::socket_path::namespace_has_port(&dir, ns, port);
+            if let Some(ns) = crate::socket_path::namespace_from_tmux_env(&tmux, &dir, live) {
+                if ns.as_deref().is_some_and(crate::socket_path::is_hashed_namespace) {
+                    // A `-S` server's pane: its exact path, for a server this
+                    // client spawns and for the errors it prints.
+                    let path = tmux.split(',').next().unwrap_or_default().to_string();
+                    env::set_var(crate::socket_path::SOCKET_PATH_ENV, &path);
+                    crate::socket_path::set_cli_socket_path(&path);
+                }
+                l_socket_name = ns;
+            }
+        }
+    }
     // What `no server running on ...` names: the `-S` path when one was given.
     let shown_socket: Option<String> = s_socket_path.clone();
 
@@ -4294,6 +4316,35 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     crate::session::remove_session_registry(&session_name);
                     eprintln!("psmux: can't find session: {}", shown);
                     std::process::exit(1);
+                }
+                // tmux's other flags (cmd-kill-session.c, `aCgf:t:`): -f needs
+                // -a and no -C, -C clears alerts, and -a ends every session
+                // but the target. This arm read only -t, so `kill-session -a
+                // -t B` ended B and kept the rest. The target's own server
+                // does -a and -C and answers once it is done.
+                {
+                    let own: Vec<&str> = cmd_args[1..].iter().map(|s| s.as_str()).collect();
+                    let filter = crate::commands::own_flag_value("kill-session", &own, 'f');
+                    let flag_a = crate::commands::own_flag_set("kill-session", &own, 'a');
+                    let flag_c = crate::commands::own_flag_set("kill-session", &own, 'C');
+                    if filter.is_some() && (!flag_a || flag_c) {
+                        eprintln!("psmux: -f only valid with -a");
+                        std::process::exit(1);
+                    }
+                    if flag_a || flag_c {
+                        let mut line = if flag_c { "kill-session -C".to_string() } else { "kill-session -a".to_string() };
+                        if let (false, Some(f)) = (flag_c, filter) {
+                            line.push_str(&format!(" -f {}", crate::util::quote_arg(f)));
+                        }
+                        line.push('\n');
+                        env::set_var("PSMUX_TARGET_SESSION", &session_name);
+                        let resp = crate::session::send_control_with_response_wait(line)?;
+                        if let Some(msg) = resp.trim_start().strip_prefix("ERROR: ") {
+                            eprintln!("psmux: {}", msg.trim_end());
+                            std::process::exit(1);
+                        }
+                        return Ok(());
+                    }
                 }
                 let mut gone = !was_alive;
                 let mut refused = false;

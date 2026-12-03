@@ -48,7 +48,9 @@ fn namespace_has_other_live_session() -> bool {
 /// Run `psmux [-L <this server's namespace>] new-session <args>` and return
 /// what it printed, with a failure turned into an `ERROR:` line (#734 follow
 /// up). The routing variables this server carries are removed so the child
-/// decides everything from the namespace alone. `config_session` marks the
+/// decides everything from the namespace alone: `TMUX` too, which a client
+/// with no -L or -S reads as its socket, and which this server's own
+/// environment may have inherited from a pane of another server. `config_session` marks the
 /// session as one a config file made (config::CONFIG_SESSION_ENV).
 fn run_cli_new_session(args: &[&str], config_session: bool) -> String {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
@@ -57,7 +59,7 @@ fn run_cli_new_session(args: &[&str], config_session: bool) -> String {
         cmd.arg("-L").arg(ns);
     }
     cmd.arg("new-session").args(args);
-    for var in ["PSMUX_TARGET_SESSION", "PSMUX_TARGET_FULL", crate::session::ROUTE_WARM_ENV] {
+    for var in ["PSMUX_TARGET_SESSION", "PSMUX_TARGET_FULL", crate::session::ROUTE_WARM_ENV, "TMUX"] {
         cmd.env_remove(var);
     }
     if config_session {
@@ -4765,6 +4767,44 @@ match cmd {
         release_one_shot();
         // #798: `-g` in the shared server ends the group too; no op anywhere else.
         crate::server::shared::note_group_kill_on_connection(&parsed);
+        // tmux reads `aCgf:t:` (cmd-kill-session.c): -f needs -a and no -C,
+        // -C only clears the alert flags, -a ends every session but the
+        // target. All three used to fall through to ending the target.
+        let filter = crate::commands::own_flag_value("kill-session", &args, 'f');
+        let flag_a = crate::commands::own_flag_set("kill-session", &args, 'a');
+        let flag_c = crate::commands::own_flag_set("kill-session", &args, 'C');
+        let mut flags_handled = true;
+        if filter.is_some() && (!flag_a || flag_c) {
+            let _ = writeln!(write_stream, "ERROR: -f only valid with -a");
+            let _ = write_stream.flush();
+            write_stream.mark_error();
+        } else if flag_c {
+            let (rtx, rrx) = mpsc::channel::<String>();
+            let _ = tx.send(CtrlReq::RunCommand("kill-session -C".to_string(), rtx));
+            let _ = rrx.recv_timeout(Duration::from_secs(5));
+        } else if flag_a {
+            match kill_other_sessions_on_connection(&tx, raw_target.as_deref(), filter) {
+                Ok(end_self) => {
+                    if !persistent {
+                        let _ = write!(write_stream, "OK\n");
+                        let _ = write_stream.flush();
+                    }
+                    if end_self {
+                        let _ = tx.send(CtrlReq::KillSession);
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(write_stream, "ERROR: {}", e);
+                    let _ = write_stream.flush();
+                    write_stream.mark_error();
+                }
+            }
+        } else {
+            flags_handled = false;
+        }
+        if flags_handled {
+            if !persistent && pending_chain.is_empty() { break; }
+        } else
         // If -t <target> is given, kill that session instead of self.
         // The target may be specified without the -L socket-name namespace
         // prefix (e.g. "worker1" instead of "ns1__worker1"), so if the raw
@@ -7729,6 +7769,49 @@ match cmd {
     }
 }
 
+/// `kill-session -a [-t keep] [-f filter]` run by this server: every other
+/// session of its namespace ends (cmd-kill-session.c, cmd_kill_session_all),
+/// the target is kept, and the target is this session when `-t` is absent or
+/// names it. `Ok(true)`: this session is not the kept one (and passes the
+/// filter), so the caller ends it after it has answered. A `-t` that names no
+/// session of the namespace is tmux's `can't find session`, and nothing ends.
+fn kill_other_sessions_on_connection(
+    tx: &TargetedSender<'_>,
+    raw_target: Option<&str>,
+    filter: Option<&str>,
+) -> Result<bool, String> {
+    let ns = crate::server::server_namespace();
+    let (rtx, rrx) = mpsc::channel::<String>();
+    let _ = tx.inner.send(CtrlReq::SessionInfo(rtx));
+    let self_name = rrx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "kill-session: the server did not answer".to_string())?
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let own = crate::session::session_name_base(ns.as_deref(), &self_name);
+    let spec = raw_target
+        .map(crate::cli::strip_exact_match_prefix)
+        .map(|t| t.split(':').next().unwrap_or(t))
+        .filter(|s| !s.is_empty() && *s != self_name);
+    let keep = match spec {
+        None => own.clone(),
+        Some(name) => {
+            let base = crate::session::namespaced_session_base(ns.as_deref(), name);
+            if crate::session::registry_case_variant(&base).is_some()
+                || !std::path::Path::new(&crate::paths::port_file(&base)).exists()
+            {
+                return Err(format!("can't find session: {}", name));
+            }
+            base
+        }
+    };
+    crate::session::kill_other_sessions(ns.as_deref(), &keep, Some(&own), filter);
+    Ok(keep != own && filter.map_or(true, |f| crate::session::session_filter_true(&own, f)))
+}
+
 /// Dispatch a command from a control mode client.
 /// Returns true if a response was sent through `resp_tx`, false for fire-and-forget commands.
 fn dispatch_control_command(
@@ -8688,8 +8771,31 @@ fn dispatch_control_command(
             true
         }
         "kill-session" => {
-            let _ = tx.send(CtrlReq::KillSession);
-            let _ = resp_tx.send(String::new());
+            // The same flags as the connection arm (cmd-kill-session.c).
+            let filter = crate::commands::own_flag_value("kill-session", args, 'f');
+            let flag_a = crate::commands::own_flag_set("kill-session", args, 'a');
+            let flag_c = crate::commands::own_flag_set("kill-session", args, 'C');
+            if filter.is_some() && (!flag_a || flag_c) {
+                let _ = resp_tx.send("\u{0001}ERR\u{0001}-f only valid with -a".to_string());
+            } else if flag_c {
+                let (rtx, rrx) = mpsc::channel::<String>();
+                let _ = tx.send(CtrlReq::RunCommand("kill-session -C".to_string(), rtx));
+                let _ = rrx.recv_timeout(Duration::from_secs(5));
+                let _ = resp_tx.send(String::new());
+            } else if flag_a {
+                match kill_other_sessions_on_connection(tx, raw_target, filter) {
+                    Ok(end_self) => {
+                        let _ = resp_tx.send(String::new());
+                        if end_self {
+                            let _ = tx.send(CtrlReq::KillSession);
+                        }
+                    }
+                    Err(e) => { let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}{}", e)); }
+                }
+            } else {
+                let _ = tx.send(CtrlReq::KillSession);
+                let _ = resp_tx.send(String::new());
+            }
             true
         }
         "kill-server" => {
