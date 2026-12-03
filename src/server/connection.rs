@@ -6883,7 +6883,13 @@ match cmd {
             // This client is part of the session, so it will be detached too.
             attached_sent = false;
         } else if detach_all_others {
-            let _ = tx.send(CtrlReq::DetachAllOtherClients(client_id, kill_parent));
+            // -a keeps the sender and the client -t names (tmux: every
+            // client but the target client).
+            let keep = target_str.as_ref().map(|t| match t.trim_start_matches('%').parse::<u64>() {
+                Ok(n) => format!("/dev/pts/{}", n),
+                Err(_) => t.clone(),
+            });
+            let _ = tx.send(CtrlReq::DetachAllOtherClients(client_id, keep, kill_parent));
             // Current client stays attached.
         } else if let Some(cid) = target_cid_numeric {
             if cid == client_id {
@@ -8762,7 +8768,11 @@ fn dispatch_control_command(
             if detach_session {
                 let _ = tx.send(CtrlReq::DetachAllClients(kill_parent));
             } else if detach_all_others {
-                let _ = tx.send(CtrlReq::DetachAllOtherClients(client_id, kill_parent));
+                let keep = target_str.map(|t| match t.trim_start_matches('%').parse::<u64>() {
+                    Ok(n) => format!("/dev/pts/{}", n),
+                    Err(_) => t,
+                });
+                let _ = tx.send(CtrlReq::DetachAllOtherClients(client_id, keep, kill_parent));
             } else if let Some(t) = target_str {
                 // `%N` and `N` name the client listed as /dev/pts/N, as on
                 // the attached route.

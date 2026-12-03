@@ -2127,6 +2127,55 @@ fn release_session_name(guard: &mut Option<crate::platform::SessionMutex>) {
     *guard = None; // drop releases and closes the mutex
 }
 
+/// The end of a session with `destroy-unattached on` after a detach arm
+/// removed its last client (tmux server_check_unattached): stop advertising
+/// it, let the DETACH the clients were just told reach the wire, kill the
+/// panes and exit.
+fn destroy_unattached_exit(app: &mut AppState, session_guard: &mut Option<crate::platform::SessionMutex>) -> ! {
+    if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(app, session_guard.take()); }
+    let regpath = crate::paths::port_file(&app.port_file_base());
+    let keypath = crate::paths::key_file(&app.port_file_base());
+    let _ = std::fs::remove_file(&regpath);
+    let _ = std::fs::remove_file(&keypath);
+    crate::session::remove_session_id_file(&app.port_file_base());
+    release_session_name(session_guard);
+    crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
+    crate::types::shutdown_persistent_streams();
+    tree::kill_all_children_batch(&mut app.windows);
+    app.warm_pane.kill_all();
+    // ...and the spares whose spawn is still in flight, which the pool
+    // cannot see because they have not reached AppState yet (#686).
+    crate::warm_pane_sync::reap_inflight_spares();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    app.pipe_panes.clear();
+    // Let one-shot replies already answered finish their close first.
+    crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
+    std::process::exit(0);
+}
+
+/// The client a detach `-t` names: by name the way tmux's cmd_find_client
+/// matches it (#724), or `/dev/pts/N` for a client still listed under its
+/// connection id N.
+pub(crate) fn resolve_detach_target(app: &AppState, tty: &str) -> Option<u64> {
+    crate::format::find_client_by_name(app, tty).or_else(|| {
+        tty.strip_prefix("/dev/pts/")
+            .and_then(|n| n.parse::<u64>().ok())
+            .filter(|cid| app.client_registry.contains_key(cid))
+    })
+}
+
+/// The clients `detach-client -a` detaches: every client but the sender
+/// `except_cid` and the client `-t` names (cmd-detach-client.c: `loop != tc`).
+pub(crate) fn detach_others_targets(app: &AppState, except_cid: u64, except_tty: Option<&str>) -> Vec<(u64, String)> {
+    let keep = except_tty.and_then(|t| resolve_detach_target(app, t));
+    let mut v: Vec<(u64, String)> = app.client_registry.iter()
+        .filter(|(cid, _)| **cid != except_cid && Some(**cid) != keep)
+        .map(|(cid, ci)| (*cid, ci.tty_name.clone()))
+        .collect();
+    v.sort();
+    v
+}
+
 fn rekey_session_guard(guard: &mut Option<crate::platform::SessionMutex>, new_base: &str) {
     *guard = None; // drop releases + closes the old name's mutex
     *guard = crate::platform::acquire_session_mutex(new_base);
@@ -7836,42 +7885,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     });
                     hook_event = Some("client-detached");
                     if app.attached_clients == 0 && app.destroy_unattached {
-                        if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
-                        let regpath = crate::paths::port_file(&app.port_file_base());
-                        let keypath = crate::paths::key_file(&app.port_file_base());
-                        let _ = std::fs::remove_file(&regpath);
-                        let _ = std::fs::remove_file(&keypath);
-                        crate::session::remove_session_id_file(&app.port_file_base());
-                        release_session_name(&mut session_guard);
-                        // The DETACH the clients were just told has to be on
-                        // the wire before the process goes.
-                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
-                        crate::types::shutdown_persistent_streams();
-                        tree::kill_all_children_batch(&mut app.windows);
-                        app.warm_pane.kill_all();
-                        // ...and the spares whose spawn is still in flight, which the pool
-                        // cannot see because they have not reached AppState yet. Without this,
-                        // a teardown during a surge left the shells born a few milliseconds
-                        // later parented to a dead psmux, idle at a prompt forever (#686).
-                        crate::warm_pane_sync::reap_inflight_spares();
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                        app.pipe_panes.clear();
-                        // Let one-shot replies already answered finish their close first.
-                        crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
-                        std::process::exit(0);
+                        destroy_unattached_exit(&mut app, &mut session_guard);
                     }
                 }
                 CtrlReq::ForceDetachClientByTty(tty, kill_parent) => {
                     // Look up the client by name the way tmux's cmd_find_client
                     // does (tty, tty without /dev/, trailing colon; #724).
-                    let target_cid: Option<u64> = crate::format::find_client_by_name(&app, &tty)
-                        .or_else(|| {
-                            // `detach-client -t %N` for a client still listed
-                            // under its connection id N.
-                            tty.strip_prefix("/dev/pts/")
-                                .and_then(|n| n.parse::<u64>().ok())
-                                .filter(|cid| app.client_registry.contains_key(cid))
-                        });
+                    let target_cid: Option<u64> = resolve_detach_target(&app, &tty);
                     let tty = target_cid
                         .and_then(|cid| app.client_registry.get(&cid))
                         .map(|ci| ci.tty_name.clone())
@@ -7902,15 +7922,20 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             client: tty.clone(),
                         });
                         hook_event = Some("client-detached");
+                        // The last client of a destroy-unattached session
+                        // takes the session with it, as every other detach
+                        // arm does.
+                        if was_present && app.attached_clients == 0 && app.destroy_unattached {
+                            destroy_unattached_exit(&mut app, &mut session_guard);
+                        }
                     }
                 }
-                CtrlReq::DetachAllOtherClients(except_cid, kill_parent) => {
-                    // Detach all clients except the one with except_cid.
-                    // Pass u64::MAX from CLI one-shot path to mean "no current client".
-                    let targets: Vec<(u64, String)> = app.client_registry.iter()
-                        .filter(|(cid, _)| **cid != except_cid)
-                        .map(|(cid, ci)| (*cid, ci.tty_name.clone()))
-                        .collect();
+                CtrlReq::DetachAllOtherClients(except_cid, except_tty, kill_parent) => {
+                    // Detach all clients except the sender (`except_cid`;
+                    // u64::MAX or a one-shot connection id means none) and the
+                    // client `-t` names: tmux's `detach-client -a -t X`
+                    // detaches every client but X.
+                    let targets = detach_others_targets(&app, except_cid, except_tty.as_deref());
                     // Send a clean directive to each target first so they exit instead
                     // of reconnecting on the stream drop. -P also kills the parent.
                     let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
@@ -7944,29 +7969,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         hook_event = Some("client-detached");
                     }
                     if app.attached_clients == 0 && app.destroy_unattached {
-                        if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
-                        let regpath = crate::paths::port_file(&app.port_file_base());
-                        let keypath = crate::paths::key_file(&app.port_file_base());
-                        let _ = std::fs::remove_file(&regpath);
-                        let _ = std::fs::remove_file(&keypath);
-                        crate::session::remove_session_id_file(&app.port_file_base());
-                        release_session_name(&mut session_guard);
-                        // The DETACH the clients were just told has to be on
-                        // the wire before the process goes.
-                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
-                        crate::types::shutdown_persistent_streams();
-                        tree::kill_all_children_batch(&mut app.windows);
-                        app.warm_pane.kill_all();
-                        // ...and the spares whose spawn is still in flight, which the pool
-                        // cannot see because they have not reached AppState yet. Without this,
-                        // a teardown during a surge left the shells born a few milliseconds
-                        // later parented to a dead psmux, idle at a prompt forever (#686).
-                        crate::warm_pane_sync::reap_inflight_spares();
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                        app.pipe_panes.clear();
-                        // Let one-shot replies already answered finish their close first.
-                        crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
-                        std::process::exit(0);
+                        destroy_unattached_exit(&mut app, &mut session_guard);
                     }
                 }
                 CtrlReq::DetachAllClients(kill_parent) => {
@@ -8007,29 +8010,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         hook_event = Some("client-detached");
                     }
                     if app.attached_clients == 0 && app.destroy_unattached {
-                        if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
-                        let regpath = crate::paths::port_file(&app.port_file_base());
-                        let keypath = crate::paths::key_file(&app.port_file_base());
-                        let _ = std::fs::remove_file(&regpath);
-                        let _ = std::fs::remove_file(&keypath);
-                        crate::session::remove_session_id_file(&app.port_file_base());
-                        release_session_name(&mut session_guard);
-                        // The DETACH the clients were just told has to be on
-                        // the wire before the process goes.
-                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
-                        crate::types::shutdown_persistent_streams();
-                        tree::kill_all_children_batch(&mut app.windows);
-                        app.warm_pane.kill_all();
-                        // ...and the spares whose spawn is still in flight, which the pool
-                        // cannot see because they have not reached AppState yet. Without this,
-                        // a teardown during a surge left the shells born a few milliseconds
-                        // later parented to a dead psmux, idle at a prompt forever (#686).
-                        crate::warm_pane_sync::reap_inflight_spares();
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                        app.pipe_panes.clear();
-                        // Let one-shot replies already answered finish their close first.
-                        crate::server::connection::wait_one_shot_replies(crate::server::connection::ONE_SHOT_EXIT_BUDGET);
-                        std::process::exit(0);
+                        destroy_unattached_exit(&mut app, &mut session_guard);
                     }
                 }
                 CtrlReq::SetClientLastSession(cid, prev) => {
@@ -10083,6 +10064,10 @@ fn clear_subscription_values(values: &mut std::collections::HashMap<String, Stri
 #[cfg(test)]
 #[path = "../../tests-rs/test_issue505_rename_session_guard.rs"]
 mod tests_issue505_rename_session_guard;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_detach_all_but_target.rs"]
+mod test_detach_all_but_target;
 
 #[cfg(test)]
 #[path = "../../tests-rs/test_issue574_rename_loop_guard.rs"]

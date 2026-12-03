@@ -4754,8 +4754,9 @@ pub enum CtrlReq {
     /// detach-client -a (or no-flag CLI invocation): detach every attached client
     /// of THIS session except the one whose ID is given.  Pass `u64::MAX` from the
     /// CLI one-shot path (no "current" client to exclude).  `kill_parent` honors
-    /// the tmux `-P` flag for force-detached clients.
-    DetachAllOtherClients(u64, bool),
+    /// the tmux `-P` flag for force-detached clients.  The `Option<String>` is
+    /// the client `-t` names, which is kept too (`detach-client -a -t X`).
+    DetachAllOtherClients(u64, Option<String>, bool),
     /// detach-client -s <session> (where session matches THIS server) or
     /// `psmux detach-client` from CLI: detach every attached client of this session.
     /// `kill_parent` honors the tmux `-P` flag.
