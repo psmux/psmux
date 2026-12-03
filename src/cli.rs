@@ -632,6 +632,9 @@ pub fn splits_flag_clusters(command: &str) -> bool {
             // Their arms read `-T table` as two exact tokens, so the attached
             // `-Troot` bound nothing and `-rT root` lost its table.
             | "bind-key" | "bind" | "unbind-key" | "unbind" | "list-keys" | "lsk"
+            // The CLI arm reads `-H` and `-t` as exact tokens, so
+            // `clear-history -Ht %1` cleared the ACTIVE pane and kept its links.
+            | "clear-history" | "clearhist"
     )
 }
 
