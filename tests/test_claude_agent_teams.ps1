@@ -339,16 +339,42 @@ try {
     Stop-Session
 } catch { Write-Fail "2.8 exception: $_"; Stop-Session }
 
-# --- 2.9 Claude Code cli.js shebang (real file) ---
-Write-Host "[2.9] Claude Code cli.js has #!/usr/bin/env node shebang"
+# --- 2.9 Claude Code as installed (real files) ---
+# The spawn command names what Claude Code itself runs from. The npm package
+# runs from cli.js, which the shim starts with node because of its shebang.
+# The native build (the native installer, %USERPROFILE%\.local\bin) is one
+# claude.exe with no cli.js, and names that exe, so the shim only has to start
+# it. Each install found is checked; with neither, the test skips.
+Write-Host "[2.9] Claude Code as installed: npm cli.js shebang, native claude.exe through env"
 try {
-    $ccCli = Join-Path $env:APPDATA "npm\node_modules\@anthropic-ai\claude-code\cli.js"
-    if (Test-Path $ccCli) {
+    $ccCli = @(
+        Join-Path $env:APPDATA "npm\node_modules\@anthropic-ai\claude-code\cli.js"
+        if (Get-Command npm -ErrorAction SilentlyContinue) {
+            $npmRoot = & npm root -g 2>$null | Select-Object -First 1
+            if ($npmRoot) { Join-Path "$npmRoot".Trim() "@anthropic-ai\claude-code\cli.js" }
+        }
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $ccExe = @(
+        Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+        if ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".local\bin\claude.exe" }
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if ($ccCli) {
         $firstLine = Get-Content $ccCli -TotalCount 1
-        if ($firstLine -match '^#!/usr/bin/env node') { Write-Pass "cli.js shebang: $firstLine" }
-        else { Write-Fail "cli.js first line is not shebang: $firstLine" }
-    } else { Write-Skip "Claude Code not installed at: $ccCli" }
-} catch { Write-Fail "2.9 exception: $_" }
+        if ($firstLine -match '^#!/usr/bin/env node') { Write-Pass "npm cli.js shebang: $firstLine" }
+        else { Write-Fail "npm cli.js first line is not shebang: $firstLine" }
+    }
+    if ($ccExe) {
+        Start-Session
+        & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 '$ccExe' --version" Enter
+        $cap = Wait-PaneText "\(Claude Code\)" -TimeoutSec 8
+        if ($cap -match "\(Claude Code\)") { Write-Pass "native claude.exe started through env: $ccExe" }
+        else { Write-Fail "No version from $ccExe within 8 s. Cap: $(Get-CapHead $cap)" }
+        Stop-Session
+    }
+    if (-not $ccCli -and -not $ccExe) {
+        Write-Skip "Claude Code not found: no cli.js in npm's global folder, no claude.exe on PATH or in %USERPROFILE%\.local\bin"
+    }
+} catch { Write-Fail "2.9 exception: $_"; Stop-Session }
 
 # ============================================================
 Write-Section "SECTION 3: RESIZE-PANE PERCENTAGE SUPPORT"
