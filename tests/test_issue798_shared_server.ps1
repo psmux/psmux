@@ -145,7 +145,14 @@ try {
         # f4e450dd: the rename-session arm takes its old in-memory rename only
         # when shared::in_shared_server_process() is true; a per session
         # server keeps 2a70181c's rename through its own server.
-        $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs')
+        # e97a275e (round 21): new-session -t and kill-session -g. The commands.rs
+        # and connection.rs arms ask shared:: first, which returns at its first
+        # check (IN_SHARED_SERVER) in a per session server; main.rs sends the
+        # same kill-session line as before unless -g is given under the shared
+        # switch (unit test the_cli_line_is_masters_without_g_and_under_the_default_mode),
+        # and its list-keys positional keeps the first key name as before.
+        $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs',
+            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs')
         $outside = @()
         foreach ($c in $commits) {
             $outside += @(git -C $repo diff-tree --no-commit-id --name-only -r $c -- src ':!src/server/shared' | ForEach-Object { "$($c.Substring(0, 8)) $_" } | Where-Object { $allowed -notcontains $_ })
