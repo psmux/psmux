@@ -5252,10 +5252,8 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         }
                         "-t" => { i += 1; } // target handled globally
                         arg if !arg.starts_with('-') => {
-                            // Positional: key name to filter
-                            if key_filter.is_none() {
-                                key_filter = Some(arg.to_string());
-                            }
+                            // Positional: key name to filter (the first one)
+                            key_filter.get_or_insert_with(|| arg.to_string());
                             cmd.push_str(&format!(" {}", arg));
                         }
                         _ => { cmd.push_str(&format!(" {}", cmd_args[i])); }
@@ -5715,7 +5713,14 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 } else if prev {
                     send_control("previous-layout\n".to_string())?;
                 } else if let Some(l) = layout {
-                    send_control(format!("select-layout {}\n", l))?;
+                    // Read the reply: a layout string that does not fit the
+                    // window is tmux's error on stderr at exit 1 (#1142),
+                    // where the fire and forget send exited 0 unchanged.
+                    let resp = send_control_with_response(format!("select-layout {}\n", crate::util::quote_arg(&l)))?;
+                    if let Some(msg) = resp.trim_start().strip_prefix("ERROR: ") {
+                        eprintln!("psmux: {}", msg.trim_end());
+                        std::process::exit(1);
+                    }
                 } else {
                     send_control("select-layout\n".to_string())?;
                 }
