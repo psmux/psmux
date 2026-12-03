@@ -957,7 +957,7 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    | `ls` | `(group NAME)` after the date | same |
    | `session_grouped`, `session_group` | 1, the name | same |
    | `session_group_size`, `_list`, `_attached`, `_attached_list`, `_many_attached` | over the members | same, in `ls -F`, `display -p` and the other format requests |
-   | `kill-session -g` | kills the whole group | not yet |
+   | `kill-session -g` | kills the whole group | same (round 21) |
    | window size with two clients of different sizes | over every session that has the window | the latest resize wins (as `window-size latest`) |
 
    How, all in `src/server/shared/`: `groups.rs` (pure: membership, the
@@ -999,16 +999,60 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    47 / 63, `send-keys` echo 92 / 74 against 86 / 66. No difference shows
    above the noise; an ungrouped session pays one map lookup per request.
 
+   **Sub step 2b (implemented, round 21): groups from inside, and
+   `kill-session -g`.** Measured on master first (shared mode,
+   `tests/test_issue798_shared_group_inside.ps1`, 13 of 27 checks failed):
+   a binding's or the prompt's `new-session -d -t A -s G1` exited quietly
+   and made G1 in NO group (one `cmd` window of its own, `session_group`
+   empty), because the protocol handler takes `-t` off the arguments before
+   its arm runs, so the `SetSessionGroup` branch was never reached; a hook's
+   `new-session -t` was made ungrouped the same way by the in server arm
+   (commands.rs), which skipped the `-t`; and `kill-session -g` ended only the
+   target, from the CLI, a binding and a hook alike (every route sends a bare
+   `kill-session`).
+
+   Now, still only under the switch:
+
+   * `new-session -t` on a connection thread (a binding or the prompt) is
+     made through the server's control listener exactly as the CLI's is
+     (`create_grouped_session`), and without `-d` the client switches to it;
+     on the loop thread (a hook) it is queued for the loop with its group
+     (`queue_grouped_start`), as a hook's ungrouped start already was.
+   * `kill-session -g` (tmux `aCgf:t:`, cmd-kill-session.c): the route that
+     ends the session marks it, by name; when the loop ends that session it
+     also ends every other member of its group (`end_group_members`). `-a`
+     and `-C` win over `-g`, as in tmux. A session in no group ends alone. A
+     mark nobody used (the kill was refused) lapses after 5 s. The CLI sends
+     `kill-session -g` instead of `kill-session` only when `-g` is given AND
+     the switch says shared.
+
+   The hooks this needs outside `src/server/shared/`, each returning at its
+   first check in a per session server (`IN_SHARED_SERVER` is false there):
+   the new-session and kill-session arms of `commands.rs` and of
+   `connection.rs`, and in `main.rs` the CLI's kill-session line (the same
+   bytes as master unless `-g` is given under the switch). The commit audit
+   in `tests/test_issue798_shared_server.ps1` lists them.
+
+   Tests: `tests/test_issue798_shared_group_inside.ps1` (27 checks: binding,
+   prompt with and without `-d`, hook, group sizes, `-g` on an ungrouped
+   session, from a binding, the CLI and a hook, a plain kill-session of a
+   member, the default mode) and `tests-rs/test_issue798_shared_group_inside.rs`
+   (8 unit tests: the getopt reading of `-g`/`-a`/`-C`/`-t`, the marks, the
+   CLI line in every mode, nothing taken outside the shared server).
+
    Still not done for groups and control mode:
 
-   * `new-session -t` from a key binding, the prompt or a hook (the per
-     session handler sends `SetSessionGroup`, still refused with `not
-     supported in shared server mode yet: new-session -t`).
-   * `kill-session -g`; `%sessions-changed` to the control clients of the
-     OTHER sessions on create and destroy; `%subscription-changed` (the
-     subscriptions are stored, but the loop does not check them yet).
+   * A one shot `new-session` line sent to a session's listener (not the
+     CLI, which works) is still `unknown command` in shared mode.
+   * `%sessions-changed` to the control clients of the OTHER sessions on
+     create and destroy; `%subscription-changed` (the subscriptions are
+     stored, but the loop does not check them yet). Left for a later round:
+     they need the loop to walk every session's control clients on each
+     create and destroy, and a subscription check pass, which is more than a
+     small step.
    * Window size over every member's clients (tmux), instead of the latest
-     resize.
+     resize. Left for a later round: it touches the resize path every
+     attached client takes, so it wants its own measured step.
    * `link-window`, and windows shared between sessions that are not grouped,
      still wait for the slab (stage 3 above).
 3. The rest of the command set, each a copied arm with its test. Done so far
@@ -1049,13 +1093,31 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    namespace, and the default namespace keeps one server per session. Nothing
    needed fixing.
 
+   Many servers, each with many sessions (round 21,
+   `tests/test_issue798_multi_server_multi_session.ps1`, 59 checks, all
+   passing on master and on this round's build): three shared `-L`
+   namespaces whose first sessions start at the same moment (twelve
+   concurrent `new-session`, four per namespace) get exactly one server each
+   with all four sessions; a namespace switched by its config file
+   (`set -s server-mode shared`) runs its own single server beside them; two
+   `-S` paths in shared mode are two more servers; names never cross between
+   any of the six (`has-session`, `attach -t`, `switch-client -t`), send-keys
+   and capture-pane reach only their own server, a command typed inside a
+   pane answers from that pane's server and `switch-client` there moves only
+   that namespace's client, `kill-session` and `kill-server -L x` / `-S p`
+   leave every other server, its sessions, files and attached clients
+   intact, a killed namespace restarts with a fresh shared server, and the
+   default namespace gains no process and no file. Nothing needed fixing.
+   Seen on the way, the same in the default mode, so not a shared mode bug
+   and left alone: `psmux ls` typed inside a `-L` pane does not find its
+   namespace (display-message there does).
+
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
    break-pane, join-pane, new-pane (floats),
    pipe-pane, move-window, swap-window, link-window, unlink-window,
-   rename-session (the registry rename), `new-session -t` from a binding,
-   the prompt or a hook (the CLI one works, item 2),
+   rename-session (the registry rename),
    choose-buffer, display-menu, display-popup, customize-mode,
    detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
    `refresh-client -f` from an attached client, source-file,

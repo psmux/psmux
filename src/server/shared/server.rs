@@ -91,13 +91,101 @@ fn take_forward() -> bool {
     true
 }
 
+/// `kill-session -g` (#798): the sessions whose kill asked for the whole
+/// group, by name, with when it was asked. The per session handler and the
+/// in server arm end the one session as before (`Flow::EndSession`); when the
+/// loop sees that end it also ends every other member of the session's group
+/// (`end_group_members`), as tmux's cmd-kill-session.c does. A mark nobody
+/// used (the kill was refused) lapses after `GROUP_KILL_TTL`.
+static GROUP_KILLS: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+const GROUP_KILL_TTL: Duration = Duration::from_secs(5);
+
+pub(crate) fn mark_group_kill(name: &str) {
+    if let Ok(mut v) = GROUP_KILLS.lock() {
+        v.retain(|(s, t)| s != name && t.elapsed() < GROUP_KILL_TTL);
+        v.push((name.to_string(), Instant::now()));
+    }
+}
+
+fn take_group_kill(name: &str) -> bool {
+    let Ok(mut v) = GROUP_KILLS.lock() else { return false };
+    let found = v.iter().any(|(s, t)| s == name && t.elapsed() < GROUP_KILL_TTL);
+    v.retain(|(s, t)| s != name && t.elapsed() < GROUP_KILL_TTL);
+    found
+}
+
 thread_local! {
-    static HOOK_STARTS: std::cell::RefCell<Vec<(usize, NewSessionArgs)>> =
+    /// The session whose listener this connection thread serves
+    /// (`serve_session_connection`), for a `kill-session -g` without `-t`
+    /// that the protocol handler runs on it.
+    static CONNECTION_SESSION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `kill-session -g` on a connection (connection.rs arm, an attached
+/// client's binding or prompt): mark the session it ends, `-t`'s exact name
+/// (the arm looks the target up by its exact registry name) or this
+/// connection's own session.
+pub(crate) fn note_group_kill_on_connection(words: &[String]) {
+    let Some((name, args)) = words.split_first() else { return };
+    if !matches!(name.as_str(), "kill-session" | "kill-ses") || !groups::kill_session_wants_group(args) {
+        return;
+    }
+    let target = match groups::kill_session_target(args) {
+        Some(t) => Some(crate::cli::strip_exact_match_prefix(groups::target_spec(&t)).to_string()),
+        None => CONNECTION_SESSION.with(|c| c.borrow().clone()),
+    };
+    if let Some(t) = target.filter(|t| !t.is_empty()) {
+        mark_group_kill(&t);
+    }
+}
+
+/// A one shot `kill-session -g` line served for session `sid` (after
+/// `sibling_peer` routed it): mark that session when the line's target is it
+/// (no `-t`, or a `-t` naming it), so a target that names nothing leaves no
+/// mark behind.
+fn note_group_kill_line(globals: &Globals, sid: usize, line: &str) {
+    let parts = crate::config::split_chained_commands_pub(line.trim());
+    if parts.len() != 1 {
+        return;
+    }
+    let words = crate::commands::parse_command_line(&parts[0]);
+    let Some((name, args)) = words.split_first() else { return };
+    if !matches!(name.as_str(), "kill-session" | "kill-ses") || !groups::kill_session_wants_group(args) {
+        return;
+    }
+    let Ok(peers) = globals.peers.read() else { return };
+    let Some(own) = peers.iter().find(|p| p.sid == sid) else { return };
+    let names_sid = match groups::kill_session_target(args) {
+        None => true,
+        Some(t) => {
+            let refs: Vec<route::SessionRef<'_>> = peers
+                .iter()
+                .map(|p| route::SessionRef { sid: p.sid, name: &p.name, base: &p.base })
+                .collect();
+            route::find_session(groups::target_spec(&t), &refs) == Some(sid)
+        }
+    };
+    if names_sid {
+        mark_group_kill(&own.name);
+    }
+}
+
+thread_local! {
+    /// Starts asked for on the loop thread (a hook's, binding's or the
+    /// prompt's new-session), each with the session it came from and, for
+    /// `new-session -t`, the group target.
+    static HOOK_STARTS: std::cell::RefCell<Vec<(usize, NewSessionArgs, Option<String>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn queue_start(hook_sid: usize, args: NewSessionArgs) {
-    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args)));
+    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args, None)));
+}
+
+/// `queue_start` for `new-session -t GROUP` (#798): the session joins the
+/// group when the loop makes it.
+pub(crate) fn queue_grouped_start(hook_sid: usize, args: NewSessionArgs, group: String) {
+    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args, Some(group))));
 }
 
 #[cfg(test)]
@@ -842,6 +930,7 @@ fn run(ns: Option<String>) -> ! {
         run_other_session_lines(&mut sessions, &groups, &mut ended, &mut ids, &mut bufs, &ns);
         if run_hook_starts(
             &mut sessions,
+            &mut groups,
             &mut ids,
             &mut bufs,
             &ns,
@@ -1494,6 +1583,7 @@ fn create_session_guarded(
 #[allow(clippy::too_many_arguments)]
 fn run_hook_starts(
     sessions: &mut BTreeMap<usize, Session>,
+    groups: &mut Groups,
     ids: &mut ServerIds,
     bufs: &mut ServerBuffers,
     ns: &Option<String>,
@@ -1503,9 +1593,9 @@ fn run_hook_starts(
 ) -> bool {
     let starts = HOOK_STARTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
     let mut made = false;
-    for (hook_sid, args) in starts {
+    for (hook_sid, args, group) in starts {
         made |= run_hook_start(
-            sessions, hook_sid, args, ids, bufs, ns, msg_tx, pty_system, globals,
+            sessions, groups, hook_sid, args, group, ids, bufs, ns, msg_tx, pty_system, globals,
         );
     }
     made
@@ -1514,8 +1604,10 @@ fn run_hook_starts(
 #[allow(clippy::too_many_arguments)]
 fn run_hook_start(
     sessions: &mut BTreeMap<usize, Session>,
+    groups: &mut Groups,
     hook_sid: usize,
     mut args: NewSessionArgs,
+    group: Option<String>,
     ids: &mut ServerIds,
     bufs: &mut ServerBuffers,
     ns: &Option<String>,
@@ -1529,6 +1621,29 @@ fn run_hook_start(
         ));
         return false;
     };
+    if let Some(target) = group {
+        // `new-session -t` (#798): made as the CLI's grouped start makes it.
+        let result = prepare_hook_start(&mut args, hook_cwd.as_deref()).and_then(|()| {
+            create_grouped_session(sessions, groups, &args, &target, ids, bufs, ns, msg_tx, pty_system, globals)
+        });
+        let msg = match result {
+            Ok(text) => {
+                if let Some(name) = text.lines().next().and_then(|l| l.strip_prefix("session=")) {
+                    let globals = globals.clone();
+                    let name = name.to_string();
+                    thread::spawn(move || replay_globals(&globals, &name));
+                }
+                return true;
+            }
+            Err(msg) => msg,
+        };
+        log_hook_start(&format!("new-session -t from a hook failed: {msg}"));
+        if let Some(s) = sessions.get_mut(&hook_sid) {
+            s.app.status_message = Some((msg, Instant::now(), None));
+            s.lp.state_dirty = true;
+        }
+        return false;
+    }
     let result = prepare_hook_start(&mut args, hook_cwd.as_deref())
         .and_then(|()| create_session_guarded(&args, ids, bufs, ns, msg_tx, pty_system, globals));
     let msg = match result {
@@ -1693,6 +1808,12 @@ fn serve_session_connection(
     // names whichever session the loop entered last, which is not this one
     // whenever the loop is not running this session's request.
     crate::commands::set_connection_job_env(Some(identity.clone()));
+    let own_name = globals
+        .peers
+        .read()
+        .ok()
+        .and_then(|peers| peers.iter().find(|p| p.sid == sid).map(|p| p.name.clone()));
+    CONNECTION_SESSION.with(|c| *c.borrow_mut() = own_name);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
     let mut buf = vec![0u8; 16 * 1024];
     let deadline = Instant::now() + Duration::from_millis(2000);
@@ -1754,6 +1875,7 @@ fn serve_session_connection(
             match router::first_unsupported_aliased(&line, |name| alias_of(&aliases, name)) {
                 Some(name) => refuse(stream, &Outcome::Unsupported(name), lines),
                 None => {
+                    note_group_kill_line(globals, sid, &line);
                     apply_global_writes(&line, sid, globals);
                     serve_gated(stream, tx, key, aliases, sid, globals, lines, identity);
                 }
@@ -2261,6 +2383,16 @@ fn end_group_members(
     let mut i = 0;
     while i < ended.len() {
         let sid = ended[i].0;
+        // `kill-session -g`: every member of the group ends with it.
+        let killed_group = ended[i].1 == "kill-session"
+            && sessions.get(&sid).is_some_and(|s| take_group_kill(&s.app.session_name));
+        if killed_group {
+            for m in groups.members(sid) {
+                if !ended.iter().any(|(e, _)| *e == m) {
+                    ended.push((m, "kill-session"));
+                }
+            }
+        }
         if groups.of(sid).is_some() {
             let holder = groups.holder_of(sid);
             let empty = sessions.get(&holder).map_or(true, |h| h.app.windows.is_empty());
@@ -2509,3 +2641,7 @@ mod tests_issue798_shared_direct_run;
 #[cfg(all(test, windows))]
 #[path = "../../../tests-rs/test_enter_send_keys.rs"]
 mod tests_enter_send_keys;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_group_inside.rs"]
+mod tests_issue798_shared_group_inside;
