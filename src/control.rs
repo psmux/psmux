@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 
 /// Compute tmux's 16-bit rotating checksum over the layout body.
 /// Matches `layout_checksum()` in tmux's layout-custom.c.
-fn layout_checksum(s: &str) -> u16 {
+pub(crate) fn layout_checksum(s: &str) -> u16 {
     let mut csum: u16 = 0;
     for b in s.bytes() {
         csum = (csum >> 1) | ((csum & 1) << 15);

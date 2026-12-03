@@ -4732,7 +4732,10 @@ pub enum CtrlReq {
     /// BEFORE spawning (CreateProcess can stall on a cold AV scan); their
     /// failures are reported on the status bar and never recorded.
     PipePane(String, bool, bool, bool, Option<mpsc::Sender<String>>),
-    SelectLayout(String),
+    /// select-layout: the layout name or string, and where to send why a
+    /// string was refused ("" when it was applied), tmux's
+    /// `<cause>: <layout>` (#1142).
+    SelectLayout(String, Option<mpsc::Sender<String>>),
     NextLayout,
     ListClients(mpsc::Sender<String>),
     /// `list-clients -F <format> [-f <filter>]` (issue #724).

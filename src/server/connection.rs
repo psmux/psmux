@@ -6452,7 +6452,16 @@ match cmd {
     }
     "select-layout" | "selectl" => {
         let layout = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"tiled").to_string();
-        let _ = tx.send(CtrlReq::SelectLayout(layout));
+        // A layout string that does not fit the window is refused with
+        // tmux's cause (#1142): exit 1 on the CLI, the status line from the
+        // command prompt.
+        let (rtx, rrx) = mpsc::channel::<String>();
+        let _ = tx.send(CtrlReq::SelectLayout(layout, Some(rtx)));
+        let refused = rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or_default();
+        if !refused.is_empty() {
+            let _ = writeln!(write_stream, "ERROR: {}", refused);
+            if !persistent && pending_chain.is_empty() { break; }
+        }
     }
     "next-layout" | "nextl" => {
         let _ = tx.send(CtrlReq::NextLayout);
@@ -8673,7 +8682,13 @@ fn dispatch_control_command(
         }
         "select-layout" | "selectl" => {
             if let Some(layout) = args.first() {
-                let _ = tx.send(CtrlReq::SelectLayout(layout.to_string()));
+                let (rtx, rrx) = mpsc::channel::<String>();
+                let _ = tx.send(CtrlReq::SelectLayout(layout.to_string(), Some(rtx)));
+                let refused = rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or_default();
+                if !refused.is_empty() {
+                    let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}{}", refused));
+                    return true;
+                }
             }
             let _ = resp_tx.send(String::new());
             true

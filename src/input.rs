@@ -525,19 +525,19 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                 }
                 // --- Meta+1..5 preset layouts (like tmux) ---
                 KeyCode::Char('1') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_layout(app, "even-horizontal"); true
+                    let _ = apply_layout(app, "even-horizontal"); true
                 }
                 KeyCode::Char('2') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_layout(app, "even-vertical"); true
+                    let _ = apply_layout(app, "even-vertical"); true
                 }
                 KeyCode::Char('3') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_layout(app, "main-horizontal"); true
+                    let _ = apply_layout(app, "main-horizontal"); true
                 }
                 KeyCode::Char('4') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_layout(app, "main-vertical"); true
+                    let _ = apply_layout(app, "main-vertical"); true
                 }
                 KeyCode::Char('5') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_layout(app, "tiled"); true
+                    let _ = apply_layout(app, "tiled"); true
                 }
                 // --- display pane info (i) ---
                 KeyCode::Char('i') => {
