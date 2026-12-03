@@ -2621,6 +2621,10 @@ if line.trim() == "PERSISTENT" {
             while let Ok(directive) = directive_rx.try_recv() {
                 if write!(ws_bg, "{}\n", directive).is_err() { return; }
                 if ws_bg.flush().is_err() { return; }
+                // The client exits on DETACH, so the connection is done: the
+                // guard shuts it down and reaps the client now, rather than
+                // the detaching side waiting a fixed time for this flush.
+                if crate::types::is_final_directive(&directive) { return; }
             }
             // 1. Drain pending command responses.
             //

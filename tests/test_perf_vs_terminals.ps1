@@ -928,6 +928,26 @@ $WT = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\wt.exe"
 if (-not (Test-Path $WT)) { $c = Get-Command wt.exe -ErrorAction SilentlyContinue; $WT = if ($c) { $c.Source } else { $null } }
 $WEZ = "C:\Program Files\WezTerm\wezterm.exe"
 if (-not (Test-Path $WEZ)) { $c = Get-Command wezterm.exe -ErrorAction SilentlyContinue; $WEZ = if ($c) { $c.Source } else { $null } }
+# WezTerm without a GPU. A Hyper-V guest has only the "Microsoft Hyper-V
+# Video" adapter, whose OpenGL is GDI's 1.1, and WezTerm's default front end
+# then exits before it opens a window ("The OpenGL implementation is too old to
+# work with glium" in its log), so every WezTerm cell read "no marker within
+# 30 s" in the r21 farm runs. Its WebGpu front end runs on Direct3D 12 WARP in
+# the same guest (prompt in ~520 ms). When every display adapter is one of
+# those software ones and the user has not chosen a WezTerm config, the WezTerm
+# cells get a suite owned config that says front_end = 'WebGpu'; the choice
+# goes into the JSON so a row from a VM is never mistaken for a GPU row.
+$WezFrontEnd = "default"
+if ($WEZ -and -not $env:WEZTERM_CONFIG_FILE -and -not (Test-Path (Join-Path $env:USERPROFILE ".wezterm.lua"))) {
+    $adapters = @()
+    try { $adapters = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.Name }) } catch { }
+    if ($adapters.Count -gt 0 -and -not ($adapters | Where-Object { $_ -notmatch 'Hyper-V Video|Basic Display|Basic Render' })) {
+        $wezCfg = Join-Path ([IO.Path]::GetTempPath()) "psmux_bench_wezterm_$PID.lua"
+        Set-Content -Path $wezCfg -Value "return { front_end = 'WebGpu' }" -Encoding UTF8
+        $env:WEZTERM_CONFIG_FILE = $wezCfg
+        $WezFrontEnd = "WebGpu (no GPU: $($adapters -join ', '))"
+    }
+}
 $ALAC = "C:\Program Files\Alacritty\alacritty.exe"
 if (-not (Test-Path $ALAC)) { $c = Get-Command alacritty.exe -ErrorAction SilentlyContinue; $ALAC = if ($c) { $c.Source } else { $null } }
 if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) { Write-Host "[SKIP] pwsh not on PATH; this suite needs PowerShell 7"; exit 0 }
@@ -1123,6 +1143,7 @@ function Save-Metrics {
             n = $N; keys = $Keys; creates = $Creates; idle_seconds = $IdleSeconds
             skip_launch = [bool]$SkipLaunch; skip_keys = [bool]$SkipKeys; skip_create = [bool]($SkipCreate -or $OnlyTabs); skip_tabs = [bool]$SkipTabs; only_tabs = [bool]$OnlyTabs
             quick = [bool]$Quick
+            wezterm_front_end = $WezFrontEnd
         }
         launch_to_prompt    = $script:Launch
         keystroke_to_screen = $kLat

@@ -180,7 +180,7 @@ fn shutdown_this_server(app: &mut AppState, session_guard: &mut Option<crate::pl
     }
     // Nobody attached: nothing to flush, so no wait.
     if crate::types::send_directive_to_all_clients("DETACH") > 0 {
-        std::thread::sleep(Duration::from_millis(50));
+        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
     }
     crate::types::shutdown_persistent_streams();
     // A last sweep: a spare whose CreateProcessW returned while the reap above
@@ -5862,7 +5862,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     if !app.control_clients.is_empty() {
                         std::thread::sleep(Duration::from_millis(80));
                     } else if told > 0 {
-                        std::thread::sleep(Duration::from_millis(50));
+                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
                     }
                     crate::types::shutdown_persistent_streams();
                     // Kill all child processes using a single process snapshot
@@ -7817,14 +7817,15 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                     // Send a clean DETACH directive first so the client exits instead
                     // of treating the stream drop as a transient disconnect and
-                    // reconnecting. Only wait if the directive was actually queued; a
-                    // failed send means the client is already gone, so blocking the
-                    // server loop would buy nothing.
-                    if crate::types::send_directive_to_client(target_cid, "DETACH") {
-                        std::thread::sleep(Duration::from_millis(50));
+                    // reconnecting.
+                    let told = crate::types::send_directive_to_client(target_cid, "DETACH");
+                    // Shut down the TCP stream to force disconnect: at once
+                    // when the client was not told, otherwise once its writer
+                    // has flushed the DETACH, off this loop.
+                    if !control::detach_control_client(&mut app, target_cid) {
+                        if told { crate::types::shutdown_client_stream_after_flush(target_cid); }
+                        else { crate::types::shutdown_client_stream(target_cid); }
                     }
-                    // Shut down the TCP stream to force disconnect
-                    if !control::detach_control_client(&mut app, target_cid) { crate::types::shutdown_client_stream(target_cid); }
                     // Recompute dynamic windows from the remaining clients.
                     if crate::resize_window::refresh_dynamic_window_sizes(&mut app) {
                         resize_all_panes(&mut app);
@@ -7842,6 +7843,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         let _ = std::fs::remove_file(&keypath);
                         crate::session::remove_session_id_file(&app.port_file_base());
                         release_session_name(&mut session_guard);
+                        // The DETACH the clients were just told has to be on
+                        // the wire before the process goes.
+                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
                         crate::types::shutdown_persistent_streams();
                         tree::kill_all_children_batch(&mut app.windows);
                         app.warm_pane.kill_all();
@@ -7875,12 +7879,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     if let Some(cid) = target_cid {
                         // Send a clean directive first so the client exits instead of
                         // reconnecting on the stream drop. -P also kills the parent.
-                        // Only wait if the directive was actually queued; a failed send
-                        // means the client is already gone.
+                        // A failed send means the client is already gone, and its
+                        // stream is shut at once.
                         let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
-                        if crate::types::send_directive_to_client(cid, directive) {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
+                        let told = crate::types::send_directive_to_client(cid, directive);
                         app.client_sizes.remove(&cid);
                         let was_present = app.client_registry.remove(&cid).is_some();
                         if was_present {
@@ -7889,7 +7891,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         if app.latest_client_id == Some(cid) {
                             app.latest_client_id = app.client_registry.keys().max().copied();
                         }
-                        if !control::detach_control_client(&mut app, cid) { crate::types::shutdown_client_stream(cid); }
+                        if !control::detach_control_client(&mut app, cid) {
+                            if told { crate::types::shutdown_client_stream_after_flush(cid); }
+                            else { crate::types::shutdown_client_stream(cid); }
+                        }
                         if crate::resize_window::refresh_dynamic_window_sizes(&mut app) {
                             resize_all_panes(&mut app);
                         }
@@ -7909,20 +7914,22 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // Send a clean directive to each target first so they exit instead
                     // of reconnecting on the stream drop. -P also kills the parent.
                     let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
-                    let mut any_sent = false;
+                    let mut told: std::collections::HashSet<u64> = std::collections::HashSet::new();
                     for (cid, _) in &targets {
-                        any_sent |= crate::types::send_directive_to_client(*cid, directive);
-                    }
-                    // Only wait if at least one directive was actually queued.
-                    if any_sent {
-                        std::thread::sleep(Duration::from_millis(50));
+                        if crate::types::send_directive_to_client(*cid, directive) { told.insert(*cid); }
                     }
                     for (cid, tty) in &targets {
                         app.client_sizes.remove(cid);
                         if app.client_registry.remove(cid).is_some() {
                             app.attached_clients = app.attached_clients.saturating_sub(1);
                         }
-                        if !control::detach_control_client(&mut app, *cid) { crate::types::shutdown_client_stream(*cid); }
+                        // A told client's stream closes once its writer has
+                        // flushed the DETACH, off this loop; it used to cost a
+                        // 50 ms sleep of the whole server here.
+                        if !control::detach_control_client(&mut app, *cid) {
+                            if told.contains(cid) { crate::types::shutdown_client_stream_after_flush(*cid); }
+                            else { crate::types::shutdown_client_stream(*cid); }
+                        }
                         control::emit_notification(&app, crate::types::ControlNotification::ClientDetached {
                             client: tty.clone(),
                         });
@@ -7944,6 +7951,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         let _ = std::fs::remove_file(&keypath);
                         crate::session::remove_session_id_file(&app.port_file_base());
                         release_session_name(&mut session_guard);
+                        // The DETACH the clients were just told has to be on
+                        // the wire before the process goes.
+                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
                         crate::types::shutdown_persistent_streams();
                         tree::kill_all_children_batch(&mut app.windows);
                         app.warm_pane.kill_all();
@@ -7967,20 +7977,22 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // Send a clean directive to each client first so they exit instead
                     // of reconnecting on the stream drop. -P also kills the parent.
                     let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
-                    let mut any_sent = false;
+                    let mut told: std::collections::HashSet<u64> = std::collections::HashSet::new();
                     for (cid, _) in &targets {
-                        any_sent |= crate::types::send_directive_to_client(*cid, directive);
-                    }
-                    // Only wait if at least one directive was actually queued.
-                    if any_sent {
-                        std::thread::sleep(Duration::from_millis(50));
+                        if crate::types::send_directive_to_client(*cid, directive) { told.insert(*cid); }
                     }
                     for (cid, tty) in &targets {
                         app.client_sizes.remove(cid);
                         if app.client_registry.remove(cid).is_some() {
                             app.attached_clients = app.attached_clients.saturating_sub(1);
                         }
-                        if !control::detach_control_client(&mut app, *cid) { crate::types::shutdown_client_stream(*cid); }
+                        // A told client's stream closes once its writer has
+                        // flushed the DETACH, off this loop; it used to cost a
+                        // 50 ms sleep of the whole server here.
+                        if !control::detach_control_client(&mut app, *cid) {
+                            if told.contains(cid) { crate::types::shutdown_client_stream_after_flush(*cid); }
+                            else { crate::types::shutdown_client_stream(*cid); }
+                        }
                         control::emit_notification(&app, crate::types::ControlNotification::ClientDetached {
                             client: tty.clone(),
                         });
@@ -8002,6 +8014,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         let _ = std::fs::remove_file(&keypath);
                         crate::session::remove_session_id_file(&app.port_file_base());
                         release_session_name(&mut session_guard);
+                        // The DETACH the clients were just told has to be on
+                        // the wire before the process goes.
+                        crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
                         crate::types::shutdown_persistent_streams();
                         tree::kill_all_children_batch(&mut app.windows);
                         app.warm_pane.kill_all();
@@ -9922,7 +9937,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 ));
                 release_session_name(&mut session_guard);
                 if crate::types::send_directive_to_all_clients("DETACH") > 0 {
-                    std::thread::sleep(Duration::from_millis(50));
+                    crate::types::wait_client_writers_gone(crate::types::DETACH_FLUSH_BUDGET);
                 }
                 crate::types::shutdown_persistent_streams();
                 // Kill warm pane's child (process::exit skips Drop)

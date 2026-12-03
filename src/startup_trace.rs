@@ -31,6 +31,8 @@
 //!   `cli.cfgwarn`      the client read `config-warnings.log`, with what it
 //!                      found. It has to land after `srv.cfgwarn` or the
 //!                      warnings are lost (#706)
+//!   `cli.colors.sent`  the host colour, cursor and DA1 queries are written
+//!   `cli.colors.done`  their replies are drained, with how many bytes came
 //!   `cli.attach`       the attach/TUI path is entered
 //!   `cli.connected`    the client's socket to the server is up
 //!   `cli.frame`        the client's reader received a frame line, with its size

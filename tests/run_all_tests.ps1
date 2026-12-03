@@ -1530,7 +1530,11 @@ $perfTests = @(
     # To the prompt VISIBLE in the console the user launched from (warm, cold,
     # bare pwsh), and real typing into an attached client, per character and
     # after Ctrl+C. Both write JSON to the metrics folder perf_summary reads.
-    "test_launch_visible_prompt_gate", "test_typing_benchmark"
+    "test_launch_visible_prompt_gate", "test_typing_benchmark",
+    # Attach to a session whose shell is already at its prompt, timed to the
+    # prompt visible in the client's own console, and detach until the client
+    # process is gone. Writes attach-latency-*.json.
+    "test_attach_latency_gate"
 )
 
 # Results tracking
