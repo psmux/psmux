@@ -141,7 +141,14 @@ try {
     $out = (Px detach-client -t $ocName) -join ' '
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt 6000 -and -not $oc.HasExited) { Start-Sleep -Milliseconds 200 }
-    if ($oc.HasExited) { Write-Pass "detach-client -t $ocName detached pid $($oc.Id) of session other ($out)" } else { Write-Fail "detach-client -t $ocName left pid $($oc.Id) attached ($out)" }
+    if ($oc.HasExited) { Write-Pass "detach-client -t $ocName detached pid $($oc.Id) of session other ($out)" } else {
+        # Seen once in a sweep (r20final3) and never in 960 stress cycles since:
+        # say which side lost the detach. Still listed = the server never acted
+        # on it; not listed = the client got it and did not exit.
+        $still = @(Px list-clients -F '#{client_pid} #{client_name} #{session_name}' | Where-Object { $_ -like "$($oc.Id) *" })
+        $late = $oc.WaitForExit(10000)
+        Write-Fail ("detach-client -t $ocName left pid $($oc.Id) attached ($out); server lists it: '{0}'; exited within 10 s more: {1}" -f ($still -join ' | '), $late)
+    }
     $bad = (Px detach-client -t /dev/pts/1) -join ' '
     if ($LASTEXITCODE -ne 0 -and $bad -match "can't find client") { Write-Pass "an unknown client is refused ($bad)" } else { Write-Fail "unknown client: rc $LASTEXITCODE '$bad'" }
 
