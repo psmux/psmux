@@ -26,10 +26,22 @@
 #   exited is the detach latency.
 #
 # GATES
-#   attach p50 <= $AttachMaxMs, hard. An attach starts one small exe, connects,
-#     authenticates and draws one frame; there is no shell to start.
-#   attach p50 < bare p50, hard when the machine was quiet: attaching to a
-#     shell that is already running must beat starting one.
+#   attach p50 / bare p50 <= $AttachRatioMax, hard. Both arms open a new
+#     console, and both stretch together when the machine is slow, so the
+#     ratio holds where an absolute number does not: measured 0.21 to 0.24 in a
+#     4 vCPU Hyper-V guest whether the bare arm read 480 or 643 ms. A regression
+#     that puts a shell start or a timed wait on the attach path breaks it.
+#   psmux's own share p50 <= $OwnMaxMs, hard. Every attach runs with
+#     PSMUX_STARTUP_TRACE, so the client stamps `cli.entry` (first line of main)
+#     on the same QPC clock the probe uses; visible minus cli.entry is the part
+#     psmux owns (argv, session probe, console setup, connect, first frame,
+#     draw). Measured 14 to 17 ms. The part before it is Windows creating the
+#     process and its console, ~60 to 75 ms in that guest for a 128 KB Rust exe
+#     with an empty main as much as for psmux, so it is reported, not judged.
+#   attach p50 <= $AttachMaxMs, hard when the machine was quiet, a warning when
+#     it was not.
+#   attach p50 < bare p50, hard: attaching to a shell that is already running
+#     must beat starting one.
 #   detach p50 <= $DetachMaxMs, hard.
 #   every attach sample leaves exactly one client on the session and it is gone
 #     after the detach (a client left behind would make every later sample lie).
@@ -41,6 +53,8 @@ param(
     [string]$Binary = "",
     [int]$Rounds = 10,
     [double]$AttachMaxMs = 150,
+    [double]$AttachRatioMax = 0.40,
+    [double]$OwnMaxMs = 40,
     [double]$DetachMaxMs = 300,
     [double]$QuietLoadPct = 25.0
 )
@@ -89,14 +103,29 @@ function Get-Clients {
 }
 
 # Runs one probe and returns @{ ms; pid }.
-function Invoke-Probe([string]$cmd, [string]$tag) {
+function Invoke-Probe([string]$cmd, [string]$tag, [switch]$Trace) {
     $out = Join-Path $run "p_$tag.txt"
+    $tb = Join-Path $run "t_$tag"
+    if ($Trace) { $env:PSMUX_STARTUP_TRACE = $tb }
     & $probe --out $out --cmd $cmd --timeout 20000 | Out-Null
+    if ($Trace) { Remove-Item Env:\PSMUX_STARTUP_TRACE -EA SilentlyContinue }
     $kv = @{}
     foreach ($l in (Get-Content $out -EA SilentlyContinue)) { $x = $l.Split(' '); if ($x.Count -ge 2) { $kv[$x[0]] = $x[1] } }
     $ms = -1
     if ($kv["visible"] -and [int64]$kv["visible"] -gt 0) { $ms = ([int64]$kv["visible"] - [int64]$kv["t0"]) * 1000.0 / $freq }
-    return @{ ms = $ms; pid = $(if ($kv["pid"]) { [int]$kv["pid"] } else { 0 }) }
+    # The client's own trace file: cli.entry is its first line of main.
+    $own = -1; $os = -1
+    $pidv = $(if ($kv["pid"]) { [int]$kv["pid"] } else { 0 })
+    if ($Trace -and $pidv -gt 0 -and $ms -ge 0) {
+        $tf = "$tb.$pidv"
+        $l = Get-Content $tf -EA SilentlyContinue | Where-Object { $_ -match '^\d+ cli\.entry' } | Select-Object -First 1
+        if ($l) {
+            $entry = [int64](($l -split ' ')[0])
+            $own = ([int64]$kv["visible"] - $entry) * 1000.0 / $freq
+            $os = ($entry - [int64]$kv["t0"]) * 1000.0 / $freq
+        }
+    }
+    return @{ ms = $ms; pid = $pidv; own = $own; os = $os }
 }
 
 function Close-Pid([int]$p) {
@@ -125,7 +154,7 @@ Start-Sleep -Milliseconds 3000
 $serverPid = Get-PerfServerPid -Ns $ns -Session $sess
 
 Add-PerfLoadSample "start" | Out-Null
-$samples = [ordered]@{ bare = @(); attach = @(); detach = @() }
+$samples = [ordered]@{ bare = @(); attach = @(); detach = @(); attach_psmux_own = @(); attach_process_start = @() }
 $clientCounts = @(); $leftAfterDetach = 0; $detachMissed = 0
 $resources = @()
 for ($r = 0; $r -lt $Rounds; $r++) {
@@ -136,8 +165,9 @@ for ($r = 0; $r -lt $Rounds; $r++) {
     Start-Sleep -Milliseconds 500
 
     # attach
-    $a = Invoke-Probe "`"$Binary`" -L $ns attach -t $sess" "attach_$r"
+    $a = Invoke-Probe "`"$Binary`" -L $ns attach -t $sess" "attach_$r" -Trace
     if ($a.ms -ge 0) { $samples.attach += [math]::Round($a.ms, 1) } else { Write-Info "attach round $r never showed the pane's prompt" }
+    if ($a.own -ge 0) { $samples.attach_psmux_own += [math]::Round($a.own, 1); $samples.attach_process_start += [math]::Round($a.os, 1) }
     $clients = Get-Clients
     $clientCounts += $clients.Count
     if ($r -eq 0 -or $r -eq ($Rounds - 1)) {
@@ -171,7 +201,7 @@ $stats = [ordered]@{}
 foreach ($c in @($samples.Keys)) {
     $st = Get-PerfStats $samples[$c] 1
     $stats[$c] = $st
-    Write-Info ("{0,-7} n={1,2} p50={2,7} p90={3,7} max={4,7} ms  [{5}]" -f $c, $st.n, $st.p50, $st.p90, $st.max, (($samples[$c] | ForEach-Object { [int]$_ }) -join ', '))
+    Write-Info ("{0,-20} n={1,2} p50={2,7} p90={3,7} max={4,7} ms  [{5}]" -f $c, $st.n, $st.p50, $st.p90, $st.max, (($samples[$c] | ForEach-Object { [int]$_ }) -join ', '))
 }
 $load = Get-PerfLoadSummary
 $quiet = Test-PerfMachineQuiet $QuietLoadPct
@@ -182,12 +212,19 @@ if ($null -eq $att -or $samples.attach.Count -lt [math]::Ceiling($Rounds / 2)) {
     Write-Fail "attach showed the pane in only $($samples.attach.Count) of $Rounds rounds"
 } else {
     if ($att -le $AttachMaxMs) { Write-Pass "attach to a visible prompt p50 $att ms is within $AttachMaxMs ms" }
-    else { Write-Fail "attach to a visible prompt p50 $att ms exceeds $AttachMaxMs ms" }
+    elseif ($quiet) { Write-Fail "attach to a visible prompt p50 $att ms exceeds $AttachMaxMs ms" }
+    else { Write-Warn "attach to a visible prompt p50 $att ms exceeds $AttachMaxMs ms on a loaded machine" }
     if ($null -ne $bare) {
         if ($att -lt $bare) { Write-Pass "attaching to a running shell beats starting one ($att < $bare ms)" }
-        elseif ($quiet) { Write-Fail "attach p50 $att ms is not ahead of a bare pwsh start $bare ms" }
-        else { Write-Warn "attach p50 $att ms is not ahead of a bare pwsh start $bare ms on a loaded machine" }
+        else { Write-Fail "attach p50 $att ms is not ahead of a bare pwsh start $bare ms" }
+        $ratio = [math]::Round($att / $bare, 3)
+        if ($ratio -le $AttachRatioMax) { Write-Pass "attach / bare pwsh start = $ratio (budget $AttachRatioMax)" }
+        else { Write-Fail "attach / bare pwsh start = $ratio exceeds $AttachRatioMax" }
     }
+    $own = $stats.attach_psmux_own.p50
+    if ($null -eq $own) { Write-Fail "no attach sample carried a cli.entry trace stamp, so psmux's own share was not measured" }
+    elseif ($own -le $OwnMaxMs) { Write-Pass "psmux's own share of the attach (main entry to visible) p50 $own ms is within $OwnMaxMs ms" }
+    else { Write-Fail "psmux's own share of the attach (main entry to visible) p50 $own ms exceeds $OwnMaxMs ms" }
 }
 $oneClient = @($clientCounts | Where-Object { $_ -eq 1 }).Count
 if ($oneClient -eq $Rounds) { Write-Pass "every attach registered exactly one client" }
@@ -202,6 +239,9 @@ else { Write-Fail "$leftAfterDetach rounds left a client registered after the de
 $json = Write-PerfMetrics -Suite "test_attach_latency_gate" -Binary $Binary -FileStem "attach-latency" -Data ([ordered]@{
     rounds = $Rounds
     attach_max_ms = $AttachMaxMs
+    attach_ratio_max = $AttachRatioMax
+    own_max_ms = $OwnMaxMs
+    attach_over_bare = $(if ($bare -and $att) { [math]::Round($att / $bare, 3) } else { $null })
     detach_max_ms = $DetachMaxMs
     machine_was_quiet = $quiet
     stats_ms = $stats

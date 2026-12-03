@@ -790,6 +790,7 @@ fn query_host_terminal_colors_impl() -> Option<String> {
             }
         }
 
+        crate::startup_trace::mark("cli.colors.sent");
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
         let mut buf: Vec<u8> = Vec::with_capacity(1024);
         let mut records: [InputRecord; 64] = [InputRecord {
@@ -861,6 +862,7 @@ fn query_host_terminal_colors_impl() -> Option<String> {
             if !sentinel { sentinel = find_csi_terminated(&buf, b'c'); }
         }
         SetConsoleMode(h_in, orig_mode);
+        crate::startup_trace::mark_detail("cli.colors.done", &format!("bytes={}", buf.len()));
 
         crate::rendering::note_host_blink_before(parse_decrqm_blink(&buf));
         crate::rendering::note_host_shape_before(parse_decrqss_cursor_style(&buf));
