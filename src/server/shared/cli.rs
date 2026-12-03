@@ -421,3 +421,115 @@ fn control_flag(args: &[String]) -> &'static str {
         _ => "-C",
     }
 }
+
+/// What a `new-session -t GROUP` line run inside the shared server asks for.
+struct GroupedStart {
+    args: NewSessionArgs,
+    group: String,
+    detached: bool,
+}
+
+/// Parse a `new-session` line's words (after the command name) for a start
+/// inside the shared server. None without `-t`; Err for a bad line or a
+/// reserved name.
+fn grouped_start(words: &[String]) -> Option<Result<GroupedStart, String>> {
+    let parsed = match parse_new_session(words) {
+        Ok(p) => p,
+        Err(e) => {
+            return words.iter().any(|w| w.starts_with("-t")).then_some(Err(e));
+        }
+    };
+    let group = parsed.group?;
+    let ns = crate::server::server_namespace();
+    if let Some(name) = parsed.args.name.as_deref().filter(|n| !n.is_empty()) {
+        if let Some(msg) = crate::session::reserved_session_name_error(ns.as_deref(), name) {
+            return Some(Err(msg));
+        }
+    }
+    Some(Ok(GroupedStart { args: parsed.args, group, detached: parsed.detached }))
+}
+
+/// Make a grouped session through the control listener, as the CLI's
+/// `new-session -t` does (`create_grouped_session`); the new session's name.
+/// Only from a thread the loop is not waiting on.
+fn make_grouped(mut start: GroupedStart) -> Result<String, String> {
+    start.args.cwd = std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned());
+    let ns = crate::server::server_namespace();
+    let marker = registry::live_marker(ns.as_deref()).ok_or_else(|| "cannot reach the shared server".to_string())?;
+    let mut lines = vec!["new-session".to_string()];
+    lines.extend(router::new_session_fields(&start.args));
+    lines.push(format!("group={}", router::encode_field(&start.group)));
+    lines.push("end".to_string());
+    let reply = control_request(&marker, &lines)?;
+    Ok(reply
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("session="))
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// `new-session -t GROUP` run by the in server arm (commands.rs): a hook's
+/// line, or any other line the server runs itself. That arm used to skip the
+/// `-t`, making a session in no group. On the loop thread, which cannot wait
+/// on itself, the start is queued for the loop (`queue_grouped_start`), as a
+/// hook's start is; elsewhere it is made through the control listener and,
+/// without `-d`, the client switches to it, as the arm does for a session in
+/// no group. False (the arm goes on) for a line without `-t`.
+pub(super) fn start_grouped_inside(app: &mut crate::types::AppState, parts: &[&str]) -> bool {
+    let words: Vec<String> = parts.iter().skip(1).map(|w| w.trim_matches('"').to_string()).collect();
+    let mut start = match grouped_start(&words) {
+        None => return false,
+        Some(Err(e)) => {
+            app.status_message = Some((e, Instant::now(), None));
+            return true;
+        }
+        Some(Ok(s)) => s,
+    };
+    let area = app.client_area;
+    if start.args.width.is_none() && start.args.height.is_none() && area.width > 1 && area.height > 1 {
+        start.args.width = Some(area.width);
+        start.args.height = Some(area.height);
+    }
+    if super::server::on_loop_thread() {
+        super::server::queue_grouped_start(app.session_id, start.args, start.group);
+        return true;
+    }
+    let detached = start.detached;
+    match make_grouped(start) {
+        Ok(name) => {
+            if !detached && !name.is_empty() {
+                if let Some(port) = app.control_port {
+                    let switch = format!("switch-client -t {}\n", crate::util::quote_arg(&name));
+                    let _ = crate::session::send_control_to_port(port, &switch, &app.session_key);
+                }
+            }
+            app.status_message = Some((format!("created session '{}'", name), Instant::now(), None));
+        }
+        Err(e) => app.status_message = Some((e, Instant::now(), None)),
+    }
+    true
+}
+
+/// `new-session -t GROUP` on a connection of the shared server: a key
+/// binding's or the prompt's line from an attached client, which the
+/// protocol handler (connection.rs) serves on its connection thread. The
+/// handler takes the `-t` off the arguments before its arm runs, so the arm
+/// made a session in no group. `words` are the command's own words as the
+/// handler parsed them (`parsed`, aliases expanded, `-t` still in), so only a
+/// `-t` the line itself carries counts. The session is made through the
+/// control listener; the arm then switches the client unless `-d`. None for
+/// a line without `-t` (the arm goes on as before); Some(Ok((name,
+/// detached))) when made, Some(Err) with the message otherwise.
+pub(super) fn start_grouped_on_connection(words: &[String]) -> Option<Result<(String, bool), String>> {
+    let (name, rest) = words.split_first()?;
+    if !matches!(name.as_str(), "new-session" | "new") {
+        return None;
+    }
+    let start = match grouped_start(rest)? {
+        Ok(s) => s,
+        Err(e) => return Some(Err(e)),
+    };
+    let detached = start.detached;
+    Some(make_grouped(start).map(|name| (name, detached)))
+}

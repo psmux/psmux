@@ -4763,6 +4763,8 @@ match cmd {
         // server (directly, or through send_control_to_port to its own port),
         // and it reads until the server is gone: the exit must not wait on it.
         release_one_shot();
+        // #798: `-g` in the shared server ends the group too; no op anywhere else.
+        crate::server::shared::note_group_kill_on_connection(&parsed);
         // If -t <target> is given, kill that session instead of self.
         // The target may be specified without the -L socket-name namespace
         // prefix (e.g. "worker1" instead of "ns1__worker1"), so if the raw
@@ -7208,6 +7210,32 @@ match cmd {
         if !persistent && pending_chain.is_empty() { break; }
     }
     "new-session" | "new" => {
+        // #798: `new-session -t` in the shared server joins the group there;
+        // None in a per session server, which goes on below unchanged.
+        if let Some(made) = crate::server::shared::grouped_start_on_connection(&parsed) {
+            match made {
+                Ok((name, detached)) => {
+                    if !detached && !from_startup_config {
+                        let _ = tx.send(CtrlReq::SwitchClient(name.clone(), 't', None));
+                    }
+                    if persistent {
+                        let _ = tx.send(CtrlReq::StatusMessage(format!("created session '{}'", name)));
+                    } else {
+                        let _ = write!(write_stream, "OK\n");
+                        let _ = write_stream.flush();
+                    }
+                }
+                Err(e) => {
+                    if persistent {
+                        let _ = tx.send(CtrlReq::StatusMessage(e));
+                    } else {
+                        let _ = writeln!(write_stream, "ERROR: {}", e);
+                        let _ = write_stream.flush();
+                    }
+                }
+            }
+            if !persistent && pending_chain.is_empty() { break; }
+        } else
         // new-session -t target: set session group on this server
         if let Some(target) = args.windows(2).find(|w| w[0] == "-t").map(|w| w[1].to_string()) {
             let _ = tx.send(CtrlReq::SetSessionGroup(target));

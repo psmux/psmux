@@ -4305,8 +4305,10 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // is about 60 (measured 2026-10-21, tests/test_creation_latency_gate
                 // kill-session row 248 ms flat across every run on record).
                 let server_exit = if was_alive { kill_session_exit_waiter(&port_path) } else { None };
+                // #798: "kill-session -g" only under the shared switch with -g given.
+                let kill_line = crate::server::shared::cli_kill_session_line(&cmd_args[1..]);
                 while !gone {
-                    match send_control("kill-session\n".to_string()) {
+                    match send_control(kill_line.to_string()) {
                         Ok(()) => {}
                         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => { refused = true; break; }
                         Err(_) => {} // busy/timeout — keep trying until the deadline
@@ -5253,9 +5255,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         "-t" => { i += 1; } // target handled globally
                         arg if !arg.starts_with('-') => {
                             // Positional: key name to filter
-                            if key_filter.is_none() {
-                                key_filter = Some(arg.to_string());
-                            }
+                            key_filter.get_or_insert_with(|| arg.to_string());
                             cmd.push_str(&format!(" {}", arg));
                         }
                         _ => { cmd.push_str(&format!(" {}", cmd_args[i])); }

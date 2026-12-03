@@ -275,6 +275,73 @@ pub fn check_server_start() -> Result<(), String> {
     }
 }
 
+/// `new-session -t GROUP` run by the in server arm (commands.rs) of the
+/// shared server: a binding, the prompt or a hook (#798). True when this
+/// function took the line; false outside the shared server (first check, so
+/// a per session server goes on with master's arm unchanged) and for a line
+/// without `-t`.
+pub fn new_grouped_session_inside(app: &mut crate::types::AppState, parts: &[&str]) -> bool {
+    if !server::in_shared_server() {
+        return false;
+    }
+    if !matches!(resolve_for_this_process(), Ok(ServerMode::Shared)) {
+        return false;
+    }
+    cli::start_grouped_inside(app, parts)
+}
+
+/// `new-session -t GROUP` on a connection of the shared server (connection.rs
+/// arm: a binding's or the prompt's line from an attached client). None
+/// outside the shared server (first check, so a per session server's arm
+/// runs exactly master's code) and for a line without `-t`; otherwise the new
+/// session's name and whether `-d` was given, or the error to report.
+pub fn grouped_start_on_connection(words: &[String]) -> Option<Result<(String, bool), String>> {
+    if !server::in_shared_server() {
+        return None;
+    }
+    if !matches!(resolve_for_this_process(), Ok(ServerMode::Shared)) {
+        return None;
+    }
+    cli::start_grouped_on_connection(words)
+}
+
+/// `kill-session -g` run by the in server arm (commands.rs) of the shared
+/// server: marks the session so the loop ends its whole group with it
+/// (tmux cmd-kill-session.c). Does nothing outside the shared server.
+/// `args` are the words after the command name.
+pub fn note_group_kill(session_name: &str, args: &[&str]) {
+    if !server::in_shared_server() {
+        return;
+    }
+    if groups::kill_session_wants_group(args) {
+        server::mark_group_kill(session_name);
+    }
+}
+
+/// `kill-session -g` on a connection of the shared server (connection.rs
+/// arm): marks the session it ends so the loop ends its group too. `words`
+/// are the command's own words. Does nothing outside the shared server.
+pub fn note_group_kill_on_connection(words: &[String]) {
+    if !server::in_shared_server() {
+        return;
+    }
+    server::note_group_kill_on_connection(words);
+}
+
+/// The line the CLI's `kill-session` sends the session (main.rs): master's
+/// `kill-session` unless `-g` is given AND the switch says shared, when it is
+/// `kill-session -g` for the shared server to end the group. The flags are
+/// read first, so a line without `-g` reads nothing else.
+pub fn cli_kill_session_line<S: AsRef<str>>(args: &[S]) -> &'static str {
+    if !groups::kill_session_wants_group(args) {
+        return "kill-session\n";
+    }
+    match resolve_for_this_process() {
+        Ok(ServerMode::Shared) => "kill-session -g\n",
+        _ => "kill-session\n",
+    }
+}
+
 pub fn queue_loop_start(
     name: Option<&str>,
     window_name: Option<&str>,

@@ -4228,6 +4228,8 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                     }
                 }
             }
+            // #798: `-g` in the shared server ends the group too; no op anywhere else.
+            crate::server::shared::note_group_kill(&app.session_name, &parts[1..]);
             if let Some(port) = app.control_port {
                 let _ = send_control_to_port(port, "kill-session\n", &app.session_key);
             }
@@ -4836,6 +4838,8 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             // Already running
         }
         "new-session" | "new" => {
+            // #798: `new-session -t` inside the shared server; false anywhere else.
+            if crate::server::shared::new_grouped_session_inside(app, &parts) { return Ok(()); }
             // Issue #200: create a new session from inside a running session.
             // Parse flags: -s name, -d (detached), -n windowname, -c startdir, -e env
             let mut session_name: Option<String> = None;

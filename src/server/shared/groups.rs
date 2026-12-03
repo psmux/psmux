@@ -176,6 +176,69 @@ pub(crate) fn target_spec(t: &str) -> &str {
     t.strip_suffix(':').unwrap_or(t)
 }
 
+/// `kill-session` asking for its whole group: tmux's getopt `aCgf:t:`
+/// (cmd-kill-session.c), read over `args` (the words after the command name).
+/// True for `-g` without `-a` or `-C`, which tmux checks first: `-C` only
+/// clears alerts and `-a` kills every other session, whatever `-g` says.
+/// Parsing stops at `--`, a bare `-` or the first operand, as getopt does.
+pub(crate) fn kill_session_wants_group<S: AsRef<str>>(args: &[S]) -> bool {
+    let (mut g, mut a, mut c) = (false, false, false);
+    let mut i = 0;
+    while i < args.len() {
+        let w = args[i].as_ref();
+        if w == "--" || w == "-" || !w.starts_with('-') {
+            break;
+        }
+        for (at, f) in w[1..].char_indices() {
+            match f {
+                'g' => g = true,
+                'a' => a = true,
+                'C' => c = true,
+                // A value flag takes the rest of the word or the next word.
+                'f' | 't' => {
+                    if at + 1 == w.len() - 1 {
+                        i += 1;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    g && !a && !c
+}
+
+/// The `-t` value of a `kill-session` line's words after the command name,
+/// read the same way as [`kill_session_wants_group`] (None without `-t`).
+pub(crate) fn kill_session_target<S: AsRef<str>>(args: &[S]) -> Option<String> {
+    let mut found = None;
+    let mut i = 0;
+    while i < args.len() {
+        let w = args[i].as_ref();
+        if w == "--" || w == "-" || !w.starts_with('-') {
+            break;
+        }
+        for (at, f) in w[1..].char_indices() {
+            if matches!(f, 'f' | 't') {
+                let rest = &w[1 + at + 1..];
+                let value = if rest.is_empty() {
+                    i += 1;
+                    args.get(i).map(|v| v.as_ref().to_string())
+                } else {
+                    Some(rest.to_string())
+                };
+                if f == 't' {
+                    found = value;
+                }
+                break;
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
 /// What the group formats of the session a request runs for expand to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GroupView {
