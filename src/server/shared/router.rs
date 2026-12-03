@@ -36,6 +36,15 @@ pub const SUPPORTED: &[&str] = &[
     "respawn-window", "respawnw",
     "resize-window", "resizew",
     "find-window", "findw",
+    // round 21: the dispatcher had their arms (copied), but a line on a
+    // session's listener (a script, a hook, a sourced file) was refused here
+    "resize-pane", "resizep",
+    "display-panes", "displayp",
+    "clock-mode",
+    "send-prefix",
+    "command-prompt",
+    "choose-tree", "choose-client",
+    "list-commands", "lscm",
     // copy mode: the dispatcher had its arms (CopyEnter, CopyModeCmd) from
     // step 2, but a one shot `copy-mode` was refused here, so a script's
     // `copy-mode -t s:` left pane_in_mode at 0 at exit 0
@@ -55,6 +64,9 @@ pub const SUPPORTED: &[&str] = &[
     // a prompt on the attached client, or one a script answers when nobody
     // is attached (the dispatch arms came in 8bf883ac)
     "confirm-before", "confirm",
+    // a sourced file runs in the session it was sent to, and its server wide
+    // writes in every session (`shared::source`)
+    "source-file", "source",
     // listings
     "list-windows", "lsw",
     "list-panes", "lsp",
@@ -67,7 +79,7 @@ pub const SUPPORTED: &[&str] = &[
     // sessions and the server
     "session-info",
     "list-sessions", "ls",
-    "has-session",
+    "has-session", "has",
     "kill-session", "kill-ses",
     "kill-server",
     // options, environment, hooks and key bindings (see `is_global_write`)
@@ -264,17 +276,31 @@ pub fn parse_opening(peeked: &[u8]) -> Opening {
         return Opening::Undecided;
     };
     let key = key.trim().to_string();
-    let Some(second) = lines.get(1).map(|l| l.trim_end_matches('\r').trim()) else {
+    // A source job's connection (source_job.rs) opens with `SOURCE-JOB` and
+    // an optional `CURRENT-FILE <path>` before the usual optional TARGET line,
+    // in the order the protocol handler reads them (connection.rs).
+    let header = |i: usize| lines.get(i).map(|l| l.trim_end_matches('\r').trim());
+    let mut at = 1;
+    if matches!(
+        header(at),
+        Some(crate::server::source_job::SOURCE_JOB_LINE) | Some(crate::server::source_job::STARTUP_JOB_LINE)
+    ) {
+        at += 1;
+        if header(at).is_some_and(|l| l.starts_with(crate::server::source_job::CURRENT_FILE_PREFIX.trim_end())) {
+            at += 1;
+        }
+    }
+    let Some(second) = header(at) else {
         return Opening::Undecided;
     };
     match second {
-        "PERSISTENT" => Opening::Persistent { key },
-        "CONTROL" | "CONTROL_QUIET" | "CONTROL_NOECHO" => Opening::Control { key },
-        s if s.starts_with("TARGET ") => match lines.get(2) {
-            Some(l) => Opening::Command { key, line: l.trim_end_matches('\r').trim().to_string(), lines: 3 },
+        "PERSISTENT" if at == 1 => Opening::Persistent { key },
+        "CONTROL" | "CONTROL_QUIET" | "CONTROL_NOECHO" if at == 1 => Opening::Control { key },
+        s if s.starts_with("TARGET ") => match lines.get(at + 1) {
+            Some(l) => Opening::Command { key, line: l.trim_end_matches('\r').trim().to_string(), lines: at + 2 },
             None => Opening::Undecided,
         },
-        line => Opening::Command { key, line: line.to_string(), lines: 2 },
+        line => Opening::Command { key, line: line.to_string(), lines: at + 1 },
     }
 }
 

@@ -857,9 +857,20 @@ fn run(ns: Option<String>) -> ! {
                     }
                     // #798 step 3: switch-client to a window or pane of a
                     // sibling session selects it there first, in process.
+                    // A source job's command comes wrapped with its file
+                    // (CtrlReq::InFile); `dispatch` unwraps it, and the
+                    // switch above has to see the command inside.
+                    let (in_file, req) = match req {
+                        CtrlReq::InFile(file, inner) => (Some(file), *inner),
+                        other => (None, other),
+                    };
                     let req = match switch_across(&mut sessions, &groups, sid, req, &mut ids, &mut bufs, &ns, &*pty_system, &mut ended) {
                         Some(req) => req,
                         None => continue,
+                    };
+                    let req = match in_file {
+                        Some(file) => CtrlReq::InFile(file, Box::new(req)),
+                        None => req,
                     };
                     // What a grouped member's request changes, the other
                     // members show too; a frame pull or a wake changes nothing.
@@ -2146,6 +2157,37 @@ fn refuse(stream: std::net::TcpStream, outcome: &Outcome, opening_lines: usize) 
             break;
         }
     }
+}
+
+/// shared (#798, source-file): server wide writes a sourced file applied in
+/// session `own`'s state alone (`source::note_applied_line`). They join the
+/// replay list for sessions made later at once, then a thread delivers them
+/// to every other session of the server and runs `then`, so what the source
+/// does next (its next command, its answer to the client) comes after every
+/// session has them. Called on the loop thread, which the deliveries need
+/// free, so it never waits here.
+pub(super) fn spread_writes_then(own: String, writes: Vec<String>, then: impl FnOnce() + Send + 'static) {
+    let others: Vec<Peer> = match LOOP_GLOBALS.with(|g| g.borrow().clone()) {
+        Some(globals) if !writes.is_empty() => {
+            if let Ok(mut r) = globals.replay.lock() {
+                r.extend(writes.iter().cloned());
+            }
+            globals
+                .peers
+                .read()
+                .map(|p| p.iter().filter(|p| p.name != own).cloned().collect())
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    thread::spawn(move || {
+        for p in &others {
+            for w in &writes {
+                deliver(p, w);
+            }
+        }
+        then();
+    });
 }
 
 fn replay_globals(globals: &Globals, name: &str) {

@@ -44,6 +44,7 @@ mod dispatch;
 mod frame;
 mod refused;
 mod server;
+mod source;
 
 /// The name of the environment switch.
 pub const ENV_VAR: &str = "PSMUX_SERVER_MODE";
@@ -316,6 +317,17 @@ pub fn note_group_kill(session_name: &str, args: &[&str]) {
     if groups::kill_session_wants_group(args) {
         server::mark_group_kill(session_name);
     }
+}
+
+/// A config line `config::parse_config_line` is about to apply in place.
+/// Inside the shared server, while a runtime `source-file` parses, its server
+/// wide writes are noted so every session gets them (`source`). Does nothing
+/// outside the shared server.
+pub fn note_config_line(line: &str) {
+    if !server::in_shared_server() {
+        return;
+    }
+    source::note_applied_line(line);
 }
 
 /// `kill-session -g` on a connection of the shared server (connection.rs
