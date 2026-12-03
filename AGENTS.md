@@ -22,9 +22,12 @@
   investigate if it changes.
 - Clean up only the test namespace with
   `psmux -L <unique-test-namespace> kill-server`.
-- Never use bare `psmux kill-server` for test cleanup: it is scoped to the
-  DEFAULT namespace (#649), so it misses your test namespace and hits whatever
-  the user is running in the default one. Never use `kill-server -a` either,
+- Never use bare `psmux kill-server` for test cleanup: outside a pane it is
+  scoped to the DEFAULT namespace (#649), so it misses your test namespace and
+  hits whatever the user is running in the default one. Inside a pane of a
+  `-L <ns>` server (for example an amesh pane), bare commands follow `$TMUX`
+  to that pane's own server as tmux does, so a bare `kill-server` there ends
+  the server hosting the pane, and possibly you. Never use `kill-server -a` either,
   which is the deliberate every-namespace sweep.
 - Run the full test suite only in CI or another disposable Windows environment
   where user sessions cannot be affected.
