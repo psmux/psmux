@@ -112,23 +112,37 @@ struct Inner {
     resize_hook: Option<Box<dyn FnMut() + Send>>,
 }
 
-/// One Shift key press and release, in the win32-input-mode form conhost
-/// parses on a pseudoconsole's input pipe.  It produces no character.
+/// Two Shift key presses and releases, in the win32-input-mode form conhost
+/// parses on a pseudoconsole's input pipe.  They produce no character.
 ///
 /// The Cygwin console runtime (Git for Windows bash, MSYS2, Cygwin) loses the
 /// first input record that wakes its read after the console was resized.
 /// Measured on a bare ConPTY with no psmux in the loop, Git bash on MSYS
 /// 3.6.7: after ResizePseudoConsole the next typed key went missing in 4/15,
 /// 8/20 and 7/15 runs (0/15 without the resize), at any delay from 0 to
-/// 1000 ms, because nothing looks at the new size until input arrives.  With
-/// this Shift press written right after the resize, the Shift is the record
-/// that goes and the typed key survives: 0/20 and 0/20.  A tty delivers
-/// SIGWINCH outside the input queue, so tmux never meets this.
+/// 1000 ms, because nothing looks at the new size until input arrives.  A tty
+/// delivers SIGWINCH outside the input queue, so tmux never meets this.
 ///
-/// The owner sends it through [`MasterPty::set_resize_hook`], on the same
-/// queue as the pane's other input, so it can never land inside a paste or
-/// an escape sequence that is still being written.
-pub const CYGWIN_RESIZE_PRIME: &[u8] = b"\x1b[16;42;0;1;16;1_\x1b[16;42;0;0;16;1_";
+/// The prime gives the runtime a record to lose in place of the typed key.
+/// Where it goes and how long it is were measured on a bare ConPTY too (Git
+/// bash 5.3.15, Windows 11 26300, two machines, bash started at 120x40, left
+/// at its prompt for 2 s, resized to 60x40, then "echo <marker>" typed):
+///
+/// | prime                         | keys at once | keys 80 ms later | 300 ms later |
+/// |-------------------------------|--------------|------------------|--------------|
+/// | none                          | 23 of 107    |                  | 7 of 40      |
+/// | one pair, right after resize  | 21 of 600    | 7 of 100         |              |
+/// | two pairs, right after resize | 0 of 480     | 2 of 100         |              |
+/// | one pair, right before keys   | (as above)   | 0 of 100         |              |
+/// | two pairs, right before keys  | (as above)   | 0 of 100         | 0 of 100     |
+///
+/// Sent right after the resize, the prime can be read before the runtime has
+/// taken the size change in, and the key typed later is then the record
+/// lost; so the owner holds it back and writes it right before the next input
+/// (see [`MasterPty::set_resize_hook`]).  Keys that follow the resize at once
+/// still need the second pair.
+pub const CYGWIN_RESIZE_PRIME: &[u8] =
+    b"\x1b[16;42;0;1;16;1_\x1b[16;42;0;0;16;1_\x1b[16;42;0;1;16;1_\x1b[16;42;0;0;16;1_";
 
 /// Whether the prime does its job on this Windows: build 22000 (Windows 11)
 /// or later.

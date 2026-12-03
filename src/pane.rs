@@ -80,7 +80,7 @@ impl PaneInputSink for QueuedPaneWriter {
         let closed = self.closed.clone();
         Some(Box::new(move || {
             if !closed.load(Ordering::Acquire) {
-                let _ = tx.send(PaneInput::Bytes(portable_pty::win::conpty::CYGWIN_RESIZE_PRIME.to_vec()));
+                let _ = tx.send(PaneInput::ResizePrime);
             }
         }))
     }
@@ -139,6 +139,10 @@ pub(crate) enum PaneInput {
     /// (`WriteConsoleInputW`), the route `input::choose_paste_route` picks
     /// where conhost strips the paste markers from the pipe (issue #684).
     InjectPaste(InjectPaste),
+    /// A Cygwin runtime pane was resized here: the writer thread writes
+    /// [`portable_pty::win::conpty::CYGWIN_RESIZE_PRIME`] right before the
+    /// next input queued after this mark (see [`wire_resize_prime`]).
+    ResizePrime,
 }
 
 /// A bracketed paste waiting on a pane's queue to be injected into the pane
@@ -176,26 +180,34 @@ pub trait PaneInputSink: std::io::Write + Send {
         Err(job)
     }
 
-    /// A hook that queues the Cygwin resize prime behind everything already
-    /// queued for this pane (see [`wire_resize_prime`]).  `None` when this
+    /// A hook that has the Cygwin resize prime written right before the next
+    /// input this pane gets (see [`wire_resize_prime`]).  `None` when this
     /// writer has no queue to keep it in order.
     fn resize_prime_hook(&self) -> Option<Box<dyn FnMut() + Send>> {
         None
     }
 }
 
-/// Hand `master` a hook that queues
-/// [`portable_pty::win::conpty::CYGWIN_RESIZE_PRIME`] on `writer`'s queue
-/// after every resize that changes the size.  The master keeps it only when
-/// the pane child runs on the Cygwin console runtime (Git bash, MSYS2,
-/// Cygwin), which loses the first input record after a resize; other panes
-/// never see the prime.
+/// Hand `master` a hook that, after every resize that changes the size, has
+/// [`portable_pty::win::conpty::CYGWIN_RESIZE_PRIME`] written right before
+/// the next input `writer` delivers.  The master keeps it only when the pane
+/// child runs on the Cygwin console runtime (Git bash, MSYS2, Cygwin), which
+/// loses the first input record after a resize; other panes never see the
+/// prime.
 ///
-/// The prime rides the pane's own input queue, not a second handle on the
-/// pipe: resizes and every write that queues pane input run on the server
-/// thread, and the pane writer thread delivers queued items whole and in
-/// order, so the prime lands after whatever was queued before the resize (a
-/// whole paste, a whole key sequence) and never inside it.
+/// The hook queues a mark ([`PaneInput::ResizePrime`]) on the pane's own
+/// input queue: resizes and every write that queues pane input run on the
+/// server thread, so the mark sits after whatever was queued before the
+/// resize (a whole paste, a whole key sequence) and before anything queued
+/// after it.  The pane writer thread, the one thread that writes the pipe,
+/// passes the mark and writes the prime, in a write of its own, right before
+/// the next input it delivers; never inside a paste or a key sequence.
+/// Written at the resize instead, it could be read before the
+/// runtime took the size change in, and the key typed later was then the
+/// record lost (see the table at `CYGWIN_RESIZE_PRIME`): through psmux,
+/// test_gitbash_split_first_key lost the first key after 5 of 100 splits on
+/// Windows 11 26300 that way, and 0 of 100 with the prime held back.  No
+/// input, no prime.
 pub(crate) fn wire_resize_prime(master: &dyn portable_pty::MasterPty, writer: &dyn PaneInputSink) {
     if let Some(hook) = writer.resize_prime_hook() {
         let _ = master.set_resize_hook(hook);
@@ -392,6 +404,8 @@ pub(crate) fn spawn_pane_write_queue_with(
         .name("pane-writer".to_string())
         .spawn(move || {
             let mut broken = false;
+            // A ResizePrime mark was passed and no input has followed it yet.
+            let mut prime_pending = false;
             // An item taken while coalescing that is not bytes: it is next.
             let mut next: Option<PaneInput> = None;
             loop {
@@ -420,6 +434,7 @@ pub(crate) fn spawn_pane_write_queue_with(
                         if broken || closed_rx.load(Ordering::Acquire) {
                             continue;
                         }
+                        write_pending_resize_prime(&mut *inner, &mut prime_pending);
                         if inner.write_all(&buf).is_err() {
                             broken = true;
                             failed_rx.store(true, Ordering::Release);
@@ -432,6 +447,7 @@ pub(crate) fn spawn_pane_write_queue_with(
                         if broken || closed_rx.load(Ordering::Acquire) {
                             continue;
                         }
+                        write_pending_resize_prime(&mut *inner, &mut prime_pending);
                         if inner.write_all(&buf).is_err() {
                             broken = true;
                             failed_rx.store(true, Ordering::Release);
@@ -443,6 +459,15 @@ pub(crate) fn spawn_pane_write_queue_with(
                     PaneInput::InjectPaste(job) => {
                         if closed_rx.load(Ordering::Acquire) {
                             continue;
+                        }
+                        // The prime goes down the pipe and the paste into the
+                        // console input directly, so the two are not ordered
+                        // against each other.  Injection is the route only
+                        // below build 22523 (input::choose_paste_route) and
+                        // the prime is sent only from 22000, so this meets
+                        // 22000 to 22522 alone.
+                        if !broken {
+                            write_pending_resize_prime(&mut *inner, &mut prime_pending);
                         }
                         let r = injector(job.pid, &job.text, &closed_rx);
                         crate::debug_log::input_log(
@@ -470,10 +495,25 @@ pub(crate) fn spawn_pane_write_queue_with(
                             failed_rx.store(true, Ordering::Release);
                         }
                     }
+                    PaneInput::ResizePrime => prime_pending = true,
                 }
             }
         });
     Box::new(QueuedPaneWriter { tx, closed, pipe_bytes, failed })
+}
+
+/// Write [`portable_pty::win::conpty::CYGWIN_RESIZE_PRIME`] to `inner` when
+/// a [`PaneInput::ResizePrime`] mark was passed since the last input, so it
+/// lands right before the input about to be written.
+fn write_pending_resize_prime(inner: &mut dyn std::io::Write, pending: &mut bool) {
+    if !std::mem::take(pending) {
+        return;
+    }
+    let prime = portable_pty::win::conpty::CYGWIN_RESIZE_PRIME;
+    if inner.write_all(prime).is_ok() {
+        let _ = inner.flush();
+        crate::pty_trace::mark("w", 0, prime);
+    }
 }
 
 /// Cached resolved shell path to avoid repeated `which::which()` PATH scans.
