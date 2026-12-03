@@ -79,6 +79,31 @@ function Capture-Pane {
     & $PSMUX capture-pane -t $Target -p 2>&1 | Out-String
 }
 
+# Reads the pane until $Pattern shows up or $TimeoutSec passes, and returns
+# the last capture. The .js tests used to read it once, 2 s after the
+# command: on a machine where node took longer than that to start, every one
+# of them saw only the typed command (a full run on Windows 11, 2026-12-01),
+# and the same comes back here with node made 3 s slower.
+function Wait-PaneText {
+    param([string]$Pattern, [int]$TimeoutSec = $NodeWaitSec, [string]$Target = $SESSION)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        $cap = Capture-Pane $Target
+        if ($cap -match $Pattern) { return $cap }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    return $cap
+}
+
+# The .js tests skip only when there is no node to run them. With node on
+# PATH, no output means the shim or node failed, which used to pass as a skip.
+# Without node they wait 2 s as before, so the suite takes no longer there.
+# 8 s with node keeps the suite inside the runner's 240 s even when every
+# .js test waits it out (node 12 s slower: 226 s, where 10 s gave 242 s).
+$NODE = Get-Command node -ErrorAction SilentlyContinue
+$NodeWaitSec = if ($NODE) { 8 } else { 2 }
+function Get-CapHead { param([string]$Cap, [int]$Len = 300) $Cap.Substring(0, [Math]::Min($Len, $Cap.Length)) }
+
 # ============================================================
 Write-Section "SECTION 1: ENV SHIM — POSIX escape stripping (_pu helper)"
 # ============================================================
@@ -182,12 +207,12 @@ try {
     $jsFile = Join-Path $TESTDIR "agent_test.js"
     Set-Content -Path $jsFile -Value "console.log('${m}:JS_NODE_OK');" -Encoding UTF8
     & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 '$jsFile'" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    $cap = Wait-PaneText "${m}:|WScript|WSH|ActiveX"
     if ($cap -match "${m}:JS_NODE_OK") { Write-Pass ".js file executed via node successfully" }
     elseif ($cap -match "WScript|WSH|ActiveX") { Write-Fail ".js file ran via WScript instead of node!" }
     elseif ($cap -match $m) { Write-Fail "Partial match but unexpected output" }
-    else { Write-Skip "No output captured (is node installed?)" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "No output from node within $NodeWaitSec s. Cap: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.1 exception: $_"; Stop-Session }
 
@@ -199,10 +224,10 @@ try {
     $mjsFile = Join-Path $TESTDIR "agent_test.mjs"
     Set-Content -Path $mjsFile -Value "console.log('${m}:MJS_NODE_OK');" -Encoding UTF8
     & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 '$mjsFile'" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    $cap = Wait-PaneText "${m}:"
     if ($cap -match "${m}:MJS_NODE_OK") { Write-Pass ".mjs file executed via node" }
-    else { Write-Skip ".mjs test inconclusive (node ESM support varies)" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "No output from node within $NodeWaitSec s. Cap: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.2 exception: $_"; Stop-Session }
 
@@ -219,14 +244,15 @@ console.log('${m}:ARGS=' + process.argv.slice(2).join(','));
 "@
     Set-Content -Path $jsFile -Value $jsContent -Encoding UTF8
     & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 ANTHROPIC_BASE_URL=https\://api.minimax.io/anthropic '$jsFile' --agent-id test1 --agent-name Agent1" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    # ARGS is the script's last line.
+    $cap = Wait-PaneText "${m}:ARGS="
     $ccOk = $cap -match "${m}:CC=1"
     $urlOk = $cap -match "${m}:URL=https://api\.minimax\.io/anthropic"
     $argsOk = $cap -match "${m}:ARGS=--agent-id,test1,--agent-name,Agent1"
     if ($ccOk -and $urlOk -and $argsOk) { Write-Pass "Full .js + env vars + args works" }
     elseif ($ccOk -or $urlOk -or $argsOk) { Write-Fail "Partial: CC=$ccOk URL=$urlOk ARGS=$argsOk" }
-    else { Write-Skip "No output captured" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "No output from node within $NodeWaitSec s. Cap: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.3 exception: $_"; Stop-Session }
 
@@ -257,11 +283,11 @@ try {
     Set-Content -Path $jsFile -Value "#!/usr/bin/env node`nconsole.log('${m}:SCOPED_PKG_OK');" -Encoding UTF8
     # Run using the full Windows path (C:\...\@test-scope\test-pkg\index.js)
     & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 '$jsFile'" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    $cap = Wait-PaneText "${m}:|Cannot find module"
     if ($cap -match "${m}:SCOPED_PKG_OK") { Write-Pass "Windows path \\@scope preserved correctly" }
     elseif ($cap -match "Cannot find module") { Write-Fail "\\@ in path was stripped (the node_modules\@scope bug)" }
-    else { Write-Fail "Unexpected: $($cap.Substring(0,[Math]::Min(300,$cap.Length)))" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "Unexpected: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.5 exception: $_"; Stop-Session }
 
@@ -273,12 +299,12 @@ try {
     $jsFile = Join-Path $TESTDIR "arg_test_26.js"
     Set-Content -Path $jsFile -Value "#!/usr/bin/env node`nconsole.log('${m}:'+process.argv.slice(2).join(','));" -Encoding UTF8
     & $PSMUX send-keys -t $SESSION "env DUMMY=1 '$jsFile' --agent-id test\@enhancement" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    $cap = Wait-PaneText "${m}:"
     if ($cap -match "${m}:--agent-id,test@enhancement") { Write-Pass "\\@ in arg stripped to @" }
     elseif ($cap -match "${m}:--agent-id,test\\@enhancement") { Write-Fail "\\@ in arg NOT stripped" }
     elseif ($cap -match $m) { Write-Fail "Partial output" }
-    else { Write-Skip "No output captured" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "No output from node within $NodeWaitSec s. Cap: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.6 exception: $_"; Stop-Session }
 
@@ -291,10 +317,10 @@ try {
     $jsContent = "#!/usr/bin/env node`nconsole.log('${m}:SHEBANG_NODE');"
     Set-Content -Path $jsFile -Value $jsContent -Encoding UTF8
     & $PSMUX send-keys -t $SESSION "env DUMMY=1 '$jsFile'" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    $cap = Wait-PaneText "${m}:"
     if ($cap -match "${m}:SHEBANG_NODE") { Write-Pass "Shebang #!/usr/bin/env node detected" }
-    else { Write-Skip "No output captured" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "No output from node within $NodeWaitSec s. Cap: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.7 exception: $_"; Stop-Session }
 
@@ -306,23 +332,49 @@ try {
     $jsFile = Join-Path $TESTDIR "no_shebang_test.js"
     Set-Content -Path $jsFile -Value "console.log('${m}:FALLBACK_NODE');" -Encoding UTF8
     & $PSMUX send-keys -t $SESSION "env DUMMY=1 '$jsFile'" Enter
-    Start-Sleep -Seconds 2
-    $cap = Capture-Pane
+    $cap = Wait-PaneText "${m}:|WScript|WSH|ActiveX"
     if ($cap -match "${m}:FALLBACK_NODE") { Write-Pass "No-shebang .js fell back to node correctly" }
-    else { Write-Skip "No output captured" }
+    elseif (-not $NODE) { Write-Skip "node is not on PATH" }
+    else { Write-Fail "No output from node within $NodeWaitSec s. Cap: $(Get-CapHead $cap)" }
     Stop-Session
 } catch { Write-Fail "2.8 exception: $_"; Stop-Session }
 
-# --- 2.9 Claude Code cli.js shebang (real file) ---
-Write-Host "[2.9] Claude Code cli.js has #!/usr/bin/env node shebang"
+# --- 2.9 Claude Code as installed (real files) ---
+# The spawn command names what Claude Code itself runs from. The npm package
+# runs from cli.js, which the shim starts with node because of its shebang.
+# The native build (the native installer, %USERPROFILE%\.local\bin) is one
+# claude.exe with no cli.js, and names that exe, so the shim only has to start
+# it. Each install found is checked; with neither, the test skips.
+Write-Host "[2.9] Claude Code as installed: npm cli.js shebang, native claude.exe through env"
 try {
-    $ccCli = Join-Path $env:APPDATA "npm\node_modules\@anthropic-ai\claude-code\cli.js"
-    if (Test-Path $ccCli) {
+    $ccCli = @(
+        Join-Path $env:APPDATA "npm\node_modules\@anthropic-ai\claude-code\cli.js"
+        if (Get-Command npm -ErrorAction SilentlyContinue) {
+            $npmRoot = & npm root -g 2>$null | Select-Object -First 1
+            if ($npmRoot) { Join-Path "$npmRoot".Trim() "@anthropic-ai\claude-code\cli.js" }
+        }
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $ccExe = @(
+        Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+        if ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".local\bin\claude.exe" }
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if ($ccCli) {
         $firstLine = Get-Content $ccCli -TotalCount 1
-        if ($firstLine -match '^#!/usr/bin/env node') { Write-Pass "cli.js shebang: $firstLine" }
-        else { Write-Fail "cli.js first line is not shebang: $firstLine" }
-    } else { Write-Skip "Claude Code not installed at: $ccCli" }
-} catch { Write-Fail "2.9 exception: $_" }
+        if ($firstLine -match '^#!/usr/bin/env node') { Write-Pass "npm cli.js shebang: $firstLine" }
+        else { Write-Fail "npm cli.js first line is not shebang: $firstLine" }
+    }
+    if ($ccExe) {
+        Start-Session
+        & $PSMUX send-keys -t $SESSION "env CLAUDECODE=1 '$ccExe' --version" Enter
+        $cap = Wait-PaneText "\(Claude Code\)" -TimeoutSec 8
+        if ($cap -match "\(Claude Code\)") { Write-Pass "native claude.exe started through env: $ccExe" }
+        else { Write-Fail "No version from $ccExe within 8 s. Cap: $(Get-CapHead $cap)" }
+        Stop-Session
+    }
+    if (-not $ccCli -and -not $ccExe) {
+        Write-Skip "Claude Code not found: no cli.js in npm's global folder, no claude.exe on PATH or in %USERPROFILE%\.local\bin"
+    }
+} catch { Write-Fail "2.9 exception: $_"; Stop-Session }
 
 # ============================================================
 Write-Section "SECTION 3: RESIZE-PANE PERCENTAGE SUPPORT"
@@ -623,10 +675,9 @@ console.log('${m}:ID=' + process.argv.slice(2).filter((_,i,a) => a[i-1]==='--age
     # Step 2: Send the exact command pattern Claude Code uses
     $agentCmd = "cd '$TESTDIR' && env CLAUDECODE=1 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 ANTHROPIC_BASE_URL=https\://api.minimax.io/anthropic '$jsFile' --agent-id agent001 --agent-name Agent1"
     & $PSMUX send-keys -t $SESSION "$agentCmd" Enter
-    Start-Sleep -Seconds 2
-    
-    # Step 3: Capture and verify
-    $cap = Capture-Pane
+
+    # Step 3: Capture and verify (ID is the script's last line)
+    $cap = Wait-PaneText "${m}:ID=|Cannot find module"
     $started = $cap -match "${m}:AGENT_STARTED"
     $ccOk = $cap -match "${m}:CC=1"
     $teamsOk = $cap -match "${m}:TEAMS=1"
@@ -638,8 +689,10 @@ console.log('${m}:ID=' + process.argv.slice(2).filter((_,i,a) => a[i-1]==='--age
     } elseif ($started) {
         $detail = "CC=$ccOk TEAMS=$teamsOk URL=$urlOk ID=$idOk"
         Write-Fail "Agent started but some checks failed: $detail"
+    } elseif (-not $NODE) {
+        Write-Skip "node is not on PATH"
     } else {
-        Write-Fail "Agent did not start. Cap: $($cap.Substring(0,[Math]::Min(400,$cap.Length)))"
+        Write-Fail "Agent did not start. Cap: $(Get-CapHead $cap 400)"
     }
     Stop-Session
 } catch { Write-Fail "9.1 exception: $_"; Stop-Session }

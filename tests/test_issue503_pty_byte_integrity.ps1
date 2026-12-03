@@ -56,8 +56,20 @@ function Normalize($t) {
     return ($t -replace "[\r\n]", "")
 }
 
+# A record runs from its LAST opening tag to its closing tag. ConPTY renders on
+# a timer, and the Windows 10 inbox one (19041) often paints a line while the
+# child is still halfway through writing it, then goes back and paints the
+# whole line again: "<S000018>" and four Thai letters, ESC[23X (erase 23
+# cells), CR, then "<S000018>" and the full payload. Normalize strips the
+# escapes and the CR, so the payload used to read "<prefix><S000018><full>" and
+# fail as corrupt. Measured on Windows 10 22H2 with 7 byte writes: 180 such
+# records over 172 runs through psmux, and the same split in 10 of 12 runs of a
+# bare ConPTY with psmux nowhere in the path; every one of those records was
+# byte exact in the pane grid and every capture was valid UTF-8. A payload
+# that is wrong in its final paint still fails, as does a record never painted
+# whole.
 function Get-Records($text) {
-    return [regex]::Matches($text, '<S(\d{6})>(.*?)</S\1>')
+    return [regex]::Matches($text, '<S(\d{6})>((?:(?!<S\1>).)*?)</S\1>')
 }
 
 function Cleanup {

@@ -107,6 +107,16 @@ function Invoke-Wheel {
     return @($all[$before..($all.Count-1)] | Where-Object { $_ -like 'RECV*' })
 }
 
+# The last wheel report with SGR button $Code among the lines the child logged.
+# It is looked for rather than taken from the last line: a report of another
+# kind can come after it when the real pointer moves over the client's window
+# (a motion report the 2026-12-01 Windows 11 full run saw after the wheel, see
+# helpers\cursor_aside.ps1).
+function Find-WheelReport {
+    param($Recv, [int]$Code)
+    return @($Recv | Where-Object { $_ -match "<ESC>\[<$Code;\d+;\d+M" }) | Select-Object -Last 1
+}
+
 Write-Host "`n=== Issue #598: the wheel must not type into an app that never asked for the mouse ===" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------------------
@@ -155,7 +165,7 @@ if (-not $c) {
     Write-Fail "could not start the mouse-registered alt-screen model app"
 } else {
     $recv = Invoke-Wheel $c "up" 1
-    $line = $recv | Select-Object -Last 1
+    $line = Find-WheelReport $recv 64
     if ($line -match '<ESC>\[<64;(\d+);(\d+)M') {
         $col = [int]$Matches[1]; $row = [int]$Matches[2]
         $expCol = [int]($c.W / 2) + 1
@@ -170,7 +180,7 @@ if (-not $c) {
     }
 
     $recvDown = Invoke-Wheel $c "down" 1
-    if (($recvDown | Select-Object -Last 1) -match '<ESC>\[<65;\d+;\d+M') { Write-Pass "wheel-down forwarded as SGR 65" }
+    if (Find-WheelReport $recvDown 65) { Write-Pass "wheel-down forwarded as SGR 65" }
     elseif ($Win10 -and -not $recvDown) { Write-Pass "on this host the wheel-down did not reach it either, as measured" }
     else { Write-Fail "wheel-down not forwarded (got: $($recvDown -join ' | '))" }
 
@@ -188,7 +198,7 @@ if (-not $c) {
     Write-Fail "could not start the main-screen mouse consumer"
 } else {
     $recv = Invoke-Wheel $c "up" 1
-    if (($recv | Select-Object -Last 1) -match '<ESC>\[<64;\d+;\d+M') { Write-Pass "main-screen mouse consumer received the wheel" }
+    if (Find-WheelReport $recv 64) { Write-Pass "main-screen mouse consumer received the wheel" }
     elseif ($Win10 -and -not $recv) { Write-Pass "on this host the VT reading consumer got no SGR wheel report, as measured" }
     else { Write-Fail "main-screen mouse consumer got nothing (got: $($recv -join ' | '))" }
 
