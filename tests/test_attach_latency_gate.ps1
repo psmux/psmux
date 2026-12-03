@@ -43,6 +43,13 @@
 #   attach p50 < bare p50, hard: attaching to a shell that is already running
 #     must beat starting one.
 #   detach p50 <= $DetachMaxMs, hard.
+#   detach p50 minus a plain one shot command's p50 <= $DetachOverOneShotMaxMs,
+#     hard. Both are the same CLI started the same way against the same
+#     server, timed back to back each round (`has-session` is the one shot), so
+#     the difference is what the detach itself costs the server. The server
+#     used to sleep 50 ms on its event loop between queueing DETACH and closing
+#     the client's stream: detach-client read 77 ms against 28 for has-session
+#     in a 4 vCPU guest, and nothing else in the session moved for those 50 ms.
 #   every attach sample leaves exactly one client on the session and it is gone
 #     after the detach (a client left behind would make every later sample lie).
 #
@@ -56,6 +63,7 @@ param(
     [double]$AttachRatioMax = 0.40,
     [double]$OwnMaxMs = 40,
     [double]$DetachMaxMs = 300,
+    [double]$DetachOverOneShotMaxMs = 20,
     [double]$QuietLoadPct = 25.0
 )
 $ErrorActionPreference = "Continue"
@@ -154,7 +162,7 @@ Start-Sleep -Milliseconds 3000
 $serverPid = Get-PerfServerPid -Ns $ns -Session $sess
 
 Add-PerfLoadSample "start" | Out-Null
-$samples = [ordered]@{ bare = @(); attach = @(); detach = @(); attach_psmux_own = @(); attach_process_start = @() }
+$samples = [ordered]@{ bare = @(); attach = @(); detach = @(); oneshot = @(); attach_psmux_own = @(); attach_process_start = @() }
 $clientCounts = @(); $leftAfterDetach = 0; $detachMissed = 0
 $resources = @()
 for ($r = 0; $r -lt $Rounds; $r++) {
@@ -178,6 +186,14 @@ for ($r = 0; $r -lt $Rounds; $r++) {
         $resources += [ordered]@{ round = $r; memory = (Get-PerfMemorySummary $snap); idle_cpu_pct_of_one_core = $idle.pct_of_one_core; idle_window_ms = $idle.window_ms }
         Write-Info (Format-PerfResourceLine $snap "attached, round $r")
     }
+
+    # A plain one shot command against the same server with the client
+    # attached, started the same way as the detach below: the baseline the
+    # detach is judged against.
+    $osw = [Diagnostics.Stopwatch]::StartNew()
+    & $Binary -L $ns has-session -t $sess 2>&1 | Out-Null
+    $osw.Stop()
+    $samples.oneshot += [math]::Round($osw.Elapsed.TotalMilliseconds, 1)
 
     # detach: until the client process has exited
     $cp = if ($a.pid -gt 0) { Get-Process -Id $a.pid -EA SilentlyContinue } else { $null }
@@ -233,6 +249,12 @@ if ($null -ne $det -and $detachMissed -eq 0) {
     if ($det -le $DetachMaxMs) { Write-Pass "detach until the client exits p50 $det ms is within $DetachMaxMs ms" }
     else { Write-Fail "detach until the client exits p50 $det ms exceeds $DetachMaxMs ms" }
 } else { Write-Fail "the client outlived detach-client by 5 s in $detachMissed of $Rounds rounds" }
+$one = $stats.oneshot.p50
+if ($null -ne $det -and $null -ne $one) {
+    $over = [math]::Round($det - $one, 1)
+    if ($over -le $DetachOverOneShotMaxMs) { Write-Pass "detach costs $over ms over a plain one shot command ($det vs $one ms, budget $DetachOverOneShotMaxMs)" }
+    else { Write-Fail "detach costs $over ms over a plain one shot command ($det vs $one ms), over $DetachOverOneShotMaxMs ms: the server is waiting on something while it detaches" }
+}
 if ($leftAfterDetach -eq 0) { Write-Pass "no client left registered after any detach" }
 else { Write-Fail "$leftAfterDetach rounds left a client registered after the detach" }
 
@@ -243,6 +265,8 @@ $json = Write-PerfMetrics -Suite "test_attach_latency_gate" -Binary $Binary -Fil
     own_max_ms = $OwnMaxMs
     attach_over_bare = $(if ($bare -and $att) { [math]::Round($att / $bare, 3) } else { $null })
     detach_max_ms = $DetachMaxMs
+    detach_over_oneshot_max_ms = $DetachOverOneShotMaxMs
+    detach_minus_oneshot_ms = $(if ($null -ne $stats.detach.p50 -and $null -ne $stats.oneshot.p50) { [math]::Round($stats.detach.p50 - $stats.oneshot.p50, 1) } else { $null })
     machine_was_quiet = $quiet
     stats_ms = $stats
     samples_ms = $samples

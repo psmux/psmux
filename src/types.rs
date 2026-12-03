@@ -5787,14 +5787,79 @@ pub fn register_directive_channel(client_id: u64) -> std::sync::mpsc::Receiver<S
 
 /// Send a directive to a specific persistent client. Returns true if sent.
 pub fn send_directive_to_client(client_id: u64, directive: &str) -> bool {
-    if let Ok(channels) = DIRECTIVE_CHANNELS.lock() {
-        for (cid, tx) in channels.iter() {
-            if *cid == client_id {
-                return tx.send(directive.to_string()).is_ok();
-            }
+    let sent = if let Ok(channels) = DIRECTIVE_CHANNELS.lock() {
+        channels
+            .iter()
+            .find(|(cid, _)| *cid == client_id)
+            .map_or(false, |(_, tx)| tx.send(directive.to_string()).is_ok())
+    } else {
+        false
+    };
+    if sent {
+        poke_writer(client_id);
+    }
+    sent
+}
+
+/// Wake a client's writer thread now, so a directive just queued is written
+/// at once rather than on the writer's next 5 ms response poll. A spurious
+/// `Frame` wake only makes the writer look at an empty slot.
+fn poke_writer(client_id: u64) {
+    if let Ok(slots) = FRAME_PUSH_SLOTS.lock() {
+        for r in slots.iter().filter(|r| r.client_id == client_id) {
+            let _ = r.poke.send(WriterWake::Frame);
         }
     }
-    false
+}
+
+/// A directive that ends the client: it exits as soon as it reads one, so the
+/// writer thread closes the connection right after flushing it.
+pub fn is_final_directive(directive: &str) -> bool {
+    matches!(directive, "DETACH" | "DETACH-KILL-PARENT")
+}
+
+/// How long a detached client's writer gets to flush its DETACH before the
+/// stream is shut down regardless (a writer stuck on a slow client).
+pub const DETACH_FLUSH_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Shut a detached client's stream once its writer had the chance to flush
+/// the DETACH queued just before, WITHOUT holding up the caller.
+///
+/// The detach arms of the server loop used to sleep 50 ms on the loop itself
+/// between queueing DETACH and shutting the stream, so a `detach-client`
+/// froze every pane and every other client for that long and took ~80 ms
+/// where any other one shot command takes ~28 (measured in a 4 vCPU guest).
+/// The writer now closes the stream itself right after the DETACH is out
+/// (see `is_final_directive`), and this backstop, on a thread of its own,
+/// covers a writer that cannot.
+pub fn shutdown_client_stream_after_flush(client_id: u64) {
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + DETACH_FLUSH_BUDGET;
+        while std::time::Instant::now() < deadline && directive_channel_open(client_id) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        shutdown_client_stream(client_id);
+    });
+}
+
+/// Whether a client's writer is still running (its directive channel is
+/// removed by the writer's exit guard and by `shutdown_client_stream`).
+fn directive_channel_open(client_id: u64) -> bool {
+    DIRECTIVE_CHANNELS.lock().map_or(false, |v| v.iter().any(|(cid, _)| *cid == client_id))
+}
+
+/// Before the process exits: wait, at most `budget`, for every client writer
+/// to have flushed its DETACH and gone. Returns as soon as none is left, so a
+/// teardown with clients attached no longer pays a fixed 50 ms.
+pub fn wait_client_writers_gone(budget: std::time::Duration) {
+    let deadline = std::time::Instant::now() + budget;
+    while std::time::Instant::now() < deadline {
+        let any = DIRECTIVE_CHANNELS.lock().map_or(false, |v| !v.is_empty());
+        if !any {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Unit tests that capture what a command sends a client, keyed by the test
@@ -5831,19 +5896,21 @@ fn other_threads_capture(client_id: u64) -> bool {
 /// Returns how many clients the directive was queued for, so a teardown can
 /// skip waiting for writers to flush it when nobody is attached.
 pub fn send_directive_to_all_clients(directive: &str) -> usize {
+    let mut told: Vec<u64> = Vec::new();
     if let Ok(channels) = DIRECTIVE_CHANNELS.lock() {
-        let mut sent = 0;
-        for (_cid, tx) in channels.iter() {
+        for (cid, tx) in channels.iter() {
             #[cfg(test)]
-            if other_threads_capture(*_cid) {
+            if other_threads_capture(*cid) {
                 continue;
             }
             let _ = tx.send(directive.to_string());
-            sent += 1;
+            told.push(*cid);
         }
-        return sent;
     }
-    0
+    for cid in &told {
+        poke_writer(*cid);
+    }
+    told.len()
 }
 
 /// Remove a client's directive channel (called on disconnect).
@@ -5896,6 +5963,10 @@ mod tests_issue232_unchanged_frame;
 #[cfg(test)]
 #[path = "../tests-rs/test_client_connection_teardown.rs"]
 mod tests_client_connection_teardown;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_detach_flush_off_loop.rs"]
+mod tests_detach_flush_off_loop;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue434_reap_client.rs"]
