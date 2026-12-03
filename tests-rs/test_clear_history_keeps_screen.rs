@@ -133,3 +133,18 @@ fn the_command_reads_h_from_its_flags() {
         assert_eq!(uri.is_none(), gone, "{cmd}");
     }
 }
+
+#[test]
+fn a_flag_cluster_is_split_for_every_route() {
+    // The CLI arm in main.rs reads `-H` and `-t` as exact tokens, so the
+    // cluster tmux's getopt reads as `-H -t %1` cleared the active pane.
+    let split = |args: &[&str]| crate::cli::split_command_flag_clusters("clear-history", args);
+    assert_eq!(split(&["-Ht", "%1"]), Some(vec!["-H".to_string(), "-t".to_string(), "%1".to_string()]));
+    assert_eq!(split(&["-Ht%1"]), Some(vec!["-H".to_string(), "-t".to_string(), "%1".to_string()]));
+    assert_eq!(
+        crate::cli::split_command_flag_clusters("clearhist", &["-tH"]),
+        Some(vec!["-t".to_string(), "H".to_string()]),
+        "-tH is a target named H"
+    );
+    assert_eq!(split(&["-H", "-t", "%1"]), None, "nothing to split");
+}
