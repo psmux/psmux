@@ -4069,7 +4069,9 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                 let _ = send_control_to_port(port, &format!("{}\n", cmd), &app.session_key);
             } else {
                 let layout = parts.get(1).unwrap_or(&"tiled");
-                crate::layout::apply_layout(app, layout);
+                if let Err(e) = crate::layout::apply_layout(app, layout) {
+                    app.status_message = Some((e, Instant::now(), None));
+                }
             }
         }
         "next-layout" => {

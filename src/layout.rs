@@ -1641,7 +1641,7 @@ pub fn layout_main_sizes(total: u16, main_opt: &str, other_opt: &str, default_ma
 /// Collects ALL leaf panes and rebuilds the tree structure from scratch, in
 /// cells, the way tmux's layout-set.c does it, and leaves the active pane
 /// where it was: tmux's layout_set never touches `w->active`.
-pub fn apply_layout(app: &mut AppState, layout: &str) {
+pub fn apply_layout(app: &mut AppState, layout: &str) -> Result<(), String> {
     // #648: main-pane-width / main-pane-height are WINDOW options, so the
     // layout this window gets comes from this window's own entries with the
     // server wide values as the parent. Resolved before the mutable borrow.
@@ -1661,6 +1661,20 @@ pub fn apply_layout(app: &mut AppState, layout: &str) {
     let (w, h) = (if area.width > 0 { area.width } else { 120 }, if area.height > 0 { area.height } else { 30 });
     let active_id = crate::tree::get_active_pane_id(&win.root, &win.active_path);
 
+    // A preset name (or the start of exactly one) picks that preset; anything
+    // else must be a layout string that fits this window's panes, checked
+    // before the tree is touched, as tmux layout_parse does (#1142). A string
+    // that did not fit used to drop panes: two panes on a three cell string
+    // left the window with none, three on a two cell string lost the third.
+    let preset = layout_set_lookup(layout);
+    let custom = match preset {
+        Some(_) => None,
+        None => {
+            let npanes = crate::tree::count_panes(&win.root);
+            Some(layout_parse_checked(layout, npanes).map_err(|cause| format!("{}: {}", cause, layout))?)
+        }
+    };
+
     // Collect all leaf panes from the current tree
     let old_root = std::mem::replace(&mut win.root, Node::Split { kind: LayoutKind::Horizontal, sizes: vec![], children: vec![] });
     let mut leaves = crate::tree::collect_leaves(old_root);
@@ -1670,7 +1684,7 @@ pub fn apply_layout(app: &mut AppState, layout: &str) {
         if let Some(leaf) = leaves.into_iter().next() {
             win.root = leaf;
         }
-        return;
+        return Ok(());
     }
 
     // Equal weights, for when there is not a cell for every pane.
@@ -1686,14 +1700,11 @@ pub fn apply_layout(app: &mut AppState, layout: &str) {
     let min_cols = crate::pane::MIN_PTY_COLS;
 
     // tmux layout_set_select records the layout for next/previous-layout.
-    let lname = layout.to_lowercase();
-    let canonical = match lname.as_str() {
-        "even-h" => "even-horizontal", "even-v" => "even-vertical",
-        "main-h" => "main-horizontal", "main-v" => "main-vertical", other => other,
-    };
-    if let Some(i) = LAYOUT_NAMES.iter().position(|n| *n == canonical) { win.layout_index = i + 1; }
+    if let Some(i) = preset.and_then(|name| LAYOUT_NAMES.iter().position(|n| *n == name)) {
+        win.layout_index = i + 1;
+    }
 
-    match lname.as_str() {
+    match preset.unwrap_or("") {
         "even-horizontal" | "even-h" => {
             let sizes = spread(w, pane_count);
             win.root = Node::Split { kind: LayoutKind::Horizontal, sizes, children: leaves };
@@ -1761,8 +1772,10 @@ pub fn apply_layout(app: &mut AppState, layout: &str) {
                 else { Node::Split { kind: LayoutKind::Vertical, sizes: row_sizes, children: row_nodes } };
         }
         _ => {
-            // Unknown layout name — try to parse as tmux layout string
-            let new_root = parse_tmux_layout_string(layout, &mut leaves);
+            // A checked layout string: one cell per pane, so every pane
+            // gets a cell, and each cell's size is its split weight, so the
+            // cells come back as written.
+            let new_root = custom.as_ref().and_then(|parsed| layout_node_to_node(parsed, &mut leaves));
             if let Some(root) = new_root {
                 win.root = root;
             } else {
@@ -1778,6 +1791,21 @@ pub fn apply_layout(app: &mut AppState, layout: &str) {
     win.active_path = active_id
         .and_then(|id| crate::tree::find_path_by_id(&win.root, id))
         .unwrap_or_else(|| crate::tree::first_leaf_path(&win.root));
+    Ok(())
+}
+
+/// tmux layout_set_lookup: a preset's full name, or the start of exactly one
+/// (`even-h`, `ti`); a start shared by two presets names none. psmux has
+/// always taken the names in any case.
+pub fn layout_set_lookup(name: &str) -> Option<&'static str> {
+    let lname = name.to_lowercase();
+    if let Some(n) = LAYOUT_NAMES.iter().find(|n| **n == lname) { return Some(n); }
+    if lname.is_empty() { return None; }
+    let mut hits = LAYOUT_NAMES.iter().filter(|n| n.starts_with(lname.as_str()));
+    match (hits.next(), hits.next()) {
+        (Some(n), None) => Some(n),
+        _ => None,
+    }
 }
 
 const LAYOUT_NAMES: [&str; 5] = ["even-horizontal", "even-vertical", "main-horizontal", "main-vertical", "tiled"];
@@ -1795,7 +1823,7 @@ pub fn cycle_layout(app: &mut AppState) {
     let n = LAYOUT_NAMES.len();
     let next_idx = if win.layout_index == 0 { 0 } else { win.layout_index % n };
     win.layout_index = next_idx + 1;
-    apply_layout(app, LAYOUT_NAMES[next_idx]);
+    let _ = apply_layout(app, LAYOUT_NAMES[next_idx]);
 }
 
 /// Cycle through available layouts (reverse): tmux layout_set_previous.
@@ -1805,7 +1833,7 @@ pub fn cycle_layout_reverse(app: &mut AppState) {
     let n = LAYOUT_NAMES.len();
     let prev_idx = if win.layout_index == 0 { n - 1 } else { (win.layout_index - 1 + n - 1) % n };
     win.layout_index = prev_idx + 1;
-    apply_layout(app, LAYOUT_NAMES[prev_idx]);
+    let _ = apply_layout(app, LAYOUT_NAMES[prev_idx]);
 }
 
 /// Parse a tmux layout string into a Node tree.
@@ -1863,16 +1891,6 @@ pub fn parse_layout_string(layout_str: &str) -> Option<LayoutNode> {
     Some(node)
 }
 
-/// Parse a tmux layout string into a Node tree using existing panes.
-///
-/// Parses the layout string into a LayoutNode descriptor, then converts
-/// it to a Node tree by assigning panes from the provided vec in leaf order.
-/// Returns `None` if parsing fails or there aren't enough panes.
-pub fn parse_tmux_layout_string(layout_str: &str, panes: &mut Vec<Node>) -> Option<Node> {
-    let layout = parse_layout_string(layout_str)?;
-    layout_node_to_node(&layout, panes)
-}
-
 /// The split weights for a parsed split's children: each child's cell size
 /// along the split axis.  `split_with_gaps` hands out the parent's cells less
 /// the borders in proportion to the weights, and the children of a tmux
@@ -1889,6 +1907,133 @@ pub fn layout_split_weights(kind: LayoutKind, children: &[LayoutNode]) -> Vec<u1
         return vec![100 / n; children.len()];
     }
     dims
+}
+
+/// select-layout's check of a layout string for a window of `npanes` panes,
+/// tmux layout_parse (layout-custom.c): the checksum must be the body's and
+/// the body one whole cell; while there are more cells than panes the bottom
+/// right cell goes and its neighbour takes its space; more panes than cells
+/// is refused; the top cell is set to what its children add up to; and every
+/// split's children must fill it exactly. The error is tmux's cause, which
+/// the caller follows with `: <layout>`.
+pub fn layout_parse_checked(layout_str: &str, npanes: usize) -> Result<LayoutNode, String> {
+    let invalid = || "invalid layout".to_string();
+    // A saved layout read back on Windows can carry the line's \r.
+    let s = layout_str.trim();
+    let b = s.as_bytes();
+    if b.len() < 5 || b[4] != b',' || !b[..4].iter().all(u8::is_ascii_hexdigit) {
+        return Err(invalid());
+    }
+    let csum = u16::from_str_radix(&s[..4], 16).map_err(|_| invalid())?;
+    let body = &s[5..];
+    if csum != crate::control::layout_checksum(body) {
+        return Err(invalid());
+    }
+    let (mut root, used) = parse_layout_node(body).ok_or_else(invalid)?;
+    if used != body.len() {
+        return Err(invalid());
+    }
+    loop {
+        let ncells = root.count_leaves();
+        if npanes > ncells {
+            return Err(format!("have {} panes but need {}", npanes, ncells));
+        }
+        if npanes == ncells { break; }
+        root = layout_destroy_bottomright(root);
+    }
+    // Older tmux wrote some top cells a size off; the children decide.
+    if let LayoutNode::Split { kind, width, height, children, .. } = &mut root {
+        if !children.is_empty() {
+            let (mut sx, mut sy) = (0u32, 0u32);
+            for c in children.iter() {
+                match kind {
+                    LayoutKind::Horizontal => { sy = c.height() as u32 + 1; sx += c.width() as u32 + 1; }
+                    LayoutKind::Vertical => { sx = c.width() as u32 + 1; sy += c.height() as u32 + 1; }
+                }
+            }
+            match (u16::try_from(sx - 1), u16::try_from(sy - 1)) {
+                (Ok(w), Ok(h)) => { *width = w; *height = h; }
+                _ => return Err("size mismatch after applying layout".to_string()),
+            }
+        }
+    }
+    if !layout_check(&root) {
+        return Err("size mismatch after applying layout".to_string());
+    }
+    Ok(root)
+}
+
+/// tmux layout_check: each split's children span it across and add up to it
+/// (with a border between each two) along it.
+fn layout_check(node: &LayoutNode) -> bool {
+    let LayoutNode::Split { kind, width, height, children, .. } = node else { return true };
+    let mut n: u32 = 0;
+    for c in children {
+        let (across, along) = match kind {
+            LayoutKind::Horizontal => (c.height() == *height, c.width()),
+            LayoutKind::Vertical => (c.width() == *width, c.height()),
+        };
+        if !across || !layout_check(c) { return false; }
+        n += along as u32 + 1;
+    }
+    let size = match kind { LayoutKind::Horizontal => *width, LayoutKind::Vertical => *height };
+    n.wrapping_sub(1) == size as u32
+}
+
+/// tmux layout_find_bottomright + layout_destroy_cell for a layout that has
+/// more cells than the window has panes: the last cell of the last split
+/// goes, the cell before it grows by its size and border, and a split left
+/// with one cell is replaced by that cell.
+fn layout_destroy_bottomright(node: LayoutNode) -> LayoutNode {
+    let LayoutNode::Split { kind, width, height, x, y, mut children } = node else { return node };
+    let Some(last) = children.pop() else {
+        return LayoutNode::Split { kind, width, height, x, y, children };
+    };
+    match last {
+        LayoutNode::Split { .. } => children.push(layout_destroy_bottomright(last)),
+        LayoutNode::Leaf { .. } => {
+            let change = match kind { LayoutKind::Horizontal => last.width(), LayoutKind::Vertical => last.height() } as u32 + 1;
+            if let Some(prev) = children.last_mut() {
+                layout_resize_adjust(prev, kind, change);
+            }
+        }
+    }
+    if children.len() == 1 {
+        return children.pop().unwrap();
+    }
+    LayoutNode::Split { kind, width, height, x, y, children }
+}
+
+/// tmux layout_resize_adjust, growing only: a cell grows by `change` along
+/// `kind`; a split across it grows every child by all of it, a split along
+/// it hands it out one cell at a time from the first child.
+fn layout_resize_adjust(node: &mut LayoutNode, kind: LayoutKind, change: u32) {
+    let grow = |v: &mut u16, by: u32| *v = (*v as u32 + by).min(u16::MAX as u32) as u16;
+    match node {
+        LayoutNode::Leaf { width, height, .. } => match kind {
+            LayoutKind::Horizontal => grow(width, change),
+            LayoutKind::Vertical => grow(height, change),
+        },
+        LayoutNode::Split { kind: own, width, height, children, .. } => {
+            match kind {
+                LayoutKind::Horizontal => grow(width, change),
+                LayoutKind::Vertical => grow(height, change),
+            }
+            if children.is_empty() { return; }
+            if *own != kind {
+                for c in children.iter_mut() { layout_resize_adjust(c, kind, change); }
+            } else {
+                let mut left = change;
+                while left > 0 {
+                    for c in children.iter_mut() {
+                        if left == 0 { break; }
+                        layout_resize_adjust(c, kind, 1);
+                        left -= 1;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Convert a LayoutNode descriptor tree into a Node tree,
@@ -2013,3 +2158,7 @@ mod test_issue1030_copy_mode_hyperlink;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue685_pane_palette.rs"]
 mod test_issue685_pane_palette;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1142_select_layout_string.rs"]
+mod test_issue1142_select_layout_string;

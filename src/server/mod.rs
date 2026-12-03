@@ -7726,9 +7726,12 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         let _ = reply.send(outcome);
                     }
                 }
-                CtrlReq::SelectLayout(layout) => {
+                CtrlReq::SelectLayout(layout, reply) => {
                     unzoom_if_zoomed(&mut app);
-                    apply_layout(&mut app, &layout);
+                    let applied = apply_layout(&mut app, &layout);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(applied.as_ref().err().cloned().unwrap_or_default());
+                    }
                     resize_all_panes(&mut app);
                     meta_dirty = true;
                     state_dirty = true;
@@ -7736,7 +7739,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // cmd-select-layout.c:41 `.flags = CMD_AFTERHOOK`, which
                     // cmd-queue.c:635 turns into one `after-select-layout`
                     // (issue #691, it fired nothing before).
-                    hook_event = Some("after-select-layout");
+                    if applied.is_ok() { hook_event = Some("after-select-layout"); }
                 }
                 CtrlReq::NextLayout => {
                     unzoom_if_zoomed(&mut app);
