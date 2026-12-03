@@ -623,6 +623,9 @@ function Show-T {
     Show-TrendRow "visible prompt: psmux cold cmd" "ms" 0 (Get-TrendSeries "launch-visible-prompt-*.json" @() { param($j) & $lvp $j "cold_cmd" })
     Show-TrendRow "visible prompt: psmux cold default" "ms" 0 (Get-TrendSeries "launch-visible-prompt-*.json" @() { param($j) & $lvp $j "cold_default" })
     Show-TrendRow "visible prompt: bare pwsh" "ms" 0 (Get-TrendSeries "launch-visible-prompt-*.json" @() { param($j) & $lvp $j "bare" })
+    # Attach to a running session and detach (test_attach_latency_gate).
+    Show-TrendRow "attach: to a visible prompt" "ms" 0 (Get-TrendSeries "attach-latency-*.json" @() { param($j) & $lvp $j "attach" })
+    Show-TrendRow "detach: until the client exits" "ms" 0 (Get-TrendSeries "attach-latency-*.json" @() { param($j) & $lvp $j "detach" })
 
     # B: keystroke
     Show-TrendRow "keystroke echo p50" "ms" 2 (Get-TrendSeries "keystroke-latency-*.json" $kExcl { param($j) Prop (Prop $j "pooled") "median" })
