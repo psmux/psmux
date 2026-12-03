@@ -134,7 +134,8 @@ function Run-Host($label, $column, [switch]$CompareHost) {
         # where it keeps the wide character after the new one (the inbox
         # conhost of build 26300 blanks it), are left as tmux has them.
         if ($CompareHost -and $c[0] -notlike 'DCH 1 on the left half*' -and $c[0] -notlike 'insert mode*') {
-            Check "${label}: $($c[0]), the host's row" (Host-Row $cells) $got
+            # Expected: the host's own row; got: psmux's.
+            Check "${label}: $($c[0]), psmux matches the host's row" $got (Host-Row $cells)
         }
     }
     P kill-server | Out-Null
