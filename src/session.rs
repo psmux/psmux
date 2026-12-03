@@ -3611,6 +3611,105 @@ pub fn exchange_on_port(
 }
 
 /// Send a control message to a specific port with authentication
+/// tmux's `format_true` (format.c): a value is true unless it is empty or the
+/// single character `0`.
+pub fn format_value_true(value: &str) -> bool {
+    !value.is_empty() && value != "0"
+}
+
+/// Whether the `kill-session -f` filter is true in the session `base`, which
+/// expands it on its own server (`display-message -p`), as tmux expands it
+/// with that session's format defaults (cmd-kill-session.c,
+/// cmd_kill_session_filter). A server that does not answer is not ended.
+pub fn session_filter_true(base: &str, filter: &str) -> bool {
+    let Some(port) = std::fs::read_to_string(crate::paths::port_file(base))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+    else {
+        return false;
+    };
+    let key = read_session_key(base).unwrap_or_default();
+    let line = format!("display-message -p {}\n", crate::util::quote_arg(filter));
+    match exchange_with_read_only_retry(port, &key, None, &line, Some(Duration::from_millis(3000))) {
+        Ok(reply) if !reply.starts_with("ERROR") => format_value_true(reply.trim_end_matches(['\r', '\n'])),
+        _ => false,
+    }
+}
+
+/// The sessions `kill-session -a` ends: every session of namespace `ns` but
+/// `keep` and `own` (the server running the command, which ends itself
+/// after it has answered), warm standbys never included.
+pub fn other_session_bases(names: &[String], keep: &str, own: Option<&str>) -> Vec<String> {
+    names
+        .iter()
+        .filter(|b| b.as_str() != keep && Some(b.as_str()) != own && !is_warm_session(b))
+        .cloned()
+        .collect()
+}
+
+/// tmux `kill-session -a` (cmd-kill-session.c, cmd_kill_session_all): end
+/// every session of namespace `ns` except `keep`. `own` is the base of the
+/// server running this, left for the caller to end itself once it has
+/// answered. With `filter`, only a session where it expands true ends.
+///
+/// Each session has its own server here, so each is sent `kill-session` and
+/// this waits (5 s at most) until its registry is gone, so a `list-sessions`
+/// right after the command no longer shows it. A server that died without
+/// cleaning up has its registry reaped. Returns the bases that were ended.
+pub fn kill_other_sessions(ns: Option<&str>, keep: &str, own: Option<&str>, filter: Option<&str>) -> Vec<String> {
+    let candidates = other_session_bases(&list_session_names_ns(ns), keep, own);
+    let victims: Vec<String> = match filter {
+        Some(f) => candidates.into_iter().filter(|b| session_filter_true(b, f)).collect(),
+        None => candidates,
+    };
+    let handles: Vec<std::thread::JoinHandle<()>> = victims
+        .iter()
+        .cloned()
+        .map(|base| {
+            std::thread::spawn(move || {
+                let Some(port) = std::fs::read_to_string(crate::paths::port_file(&base))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                else {
+                    return;
+                };
+                let key = read_session_key(&base).unwrap_or_default();
+                let addr = format!("127.0.0.1:{}", port);
+                if let Ok(sock) = addr.parse() {
+                    if let Ok(mut stream) = std::net::TcpStream::connect_timeout(&sock, Duration::from_millis(500)) {
+                        let _ = stream.set_nodelay(true);
+                        let _ = write!(stream, "AUTH {}\nkill-session\n", key);
+                        let _ = stream.flush();
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
+                        let mut buf = [0u8; 64];
+                        while let Ok(n) = std::io::Read::read(&mut stream, &mut buf) {
+                            if n == 0 { break; }
+                        }
+                    }
+                }
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    if !Path::new(&crate::paths::port_file(&base)).exists() {
+                        break;
+                    }
+                    if registry_pid_anchor_alive(&base) == Some(false) {
+                        remove_session_registry(&base);
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        let _ = h.join();
+    }
+    victims
+}
+
 pub fn send_control_to_port(port: u16, msg: &str, session_key: &str) -> io::Result<()> {
     let addr = format!("127.0.0.1:{}", port);
     if let Ok(mut stream) = std::net::TcpStream::connect(&addr) {
@@ -4186,3 +4285,7 @@ mod tests_server_marker_prune_zombie;
 #[cfg(test)]
 #[path = "../tests-rs/test_stale_registry_exited_pid.rs"]
 mod tests_stale_registry_exited_pid;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_kill_session_all.rs"]
+mod tests_kill_session_all;

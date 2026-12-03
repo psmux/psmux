@@ -116,6 +116,57 @@ pub fn namespace_for_socket_path(path: &str, psmux_dir: &str) -> Result<Option<S
     Ok(Some(hashed_namespace(path)))
 }
 
+/// The server a client given neither `-L` nor `-S` talks to when it runs
+/// inside a pane: tmux.c `main()` takes `$TMUX` up to its first comma as the
+/// socket path, so `tmux ls` typed in a pane of `tmux -L work` lists the
+/// `work` server. `Some(ns)` adopts that namespace (`Some(None)` is the
+/// default one); `None` leaves the client where it was.
+///
+/// Only a `$TMUX` psmux wrote is adopted: the `/tmp/psmux-<pid>/<label>`
+/// shape of default and `-L` servers, a path inside the data dir, or the
+/// exact path of a `-S` server, and that one only when `live(ns, port)` finds
+/// a session of its namespace on the port `$TMUX` carries. The variable of a
+/// real tmux (MSYS2, Cygwin) running psmux.exe names a path psmux never
+/// made, and must not send the client to a namespace that does not exist.
+pub fn namespace_from_tmux_env(
+    tmux: &str,
+    psmux_dir: &str,
+    live: impl Fn(&str, u16) -> bool,
+) -> Option<Option<String>> {
+    if tmux.is_empty() || tmux.starts_with(',') {
+        return None;
+    }
+    let mut fields = tmux.split(',');
+    let path = fields.next()?;
+    if let Some(label) = legacy_tmux_label(path) {
+        return Some(label_namespace(label));
+    }
+    match namespace_for_socket_path(path, psmux_dir).ok()? {
+        Some(ns) if is_hashed_namespace(&ns) => {
+            let port: u16 = fields.next()?.trim().parse().ok()?;
+            live(&ns, port).then_some(Some(ns))
+        }
+        other => Some(other),
+    }
+}
+
+/// Whether a session of namespace `ns` in `psmux_dir` has `port` in its
+/// `.port` file: the `live` test of [`namespace_from_tmux_env`].
+pub fn namespace_has_port(psmux_dir: &str, ns: &str, port: u16) -> bool {
+    let prefix = format!("{}__", ns);
+    let Ok(entries) = std::fs::read_dir(psmux_dir) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { return false };
+        name.starts_with(&prefix)
+            && name.ends_with(".port")
+            && std::fs::read_to_string(e.path())
+                .ok()
+                .and_then(|s| s.trim().parse::<u16>().ok())
+                == Some(port)
+    })
+}
+
 /// `#{socket_path}` of a server in namespace `ns`: `<psmux_dir>/default`,
 /// `<psmux_dir>/<label>`, or the `-S` path that created a hashed namespace
 /// (`recorded`, when it is known and really hashes to `ns`).
@@ -186,3 +237,7 @@ pub fn cli_socket_path() -> Option<&'static str> {
 #[cfg(test)]
 #[path = "../tests-rs/test_issue730_socket_path.rs"]
 mod tests_issue730_socket_path;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_tmux_env_socket.rs"]
+mod tests_tmux_env_socket;

@@ -194,16 +194,87 @@ fn no_arguments_sends_kill_session() {
     assert_kill_sent(&listener);
 }
 
+// ---- kill-session -a / -C / -f (cmd-kill-session.c, `aCgf:t:`) ----------
+// `-a` keeps the target and ends every other session; it used to end the
+// target (this session), the opposite of tmux.
+
+fn register(name: &str) {
+    let dir = std::path::PathBuf::from(std::env::var("PSMUX_DATA_DIR").unwrap());
+    std::fs::write(dir.join(format!("{name}.port")), "1").unwrap();
+    std::fs::write(dir.join(format!("{name}.key")), "k").unwrap();
+}
+
+fn assert_line_sent(listener: &std::net::TcpListener, line: &str) {
+    assert_eq!(
+        received_lines(listener),
+        vec!["AUTH key".to_string(), line.to_string()]
+    );
+    assert!(nothing_sent(listener), "a second connection reached the session's own port");
+}
+
 #[test]
-fn other_flag_shapes_keep_sending_kill_session() {
-    for command in [
-        "kill-session -a",
-        "kill-session -a -t D",
-    ] {
+fn kill_session_a_keeps_this_session() {
+    let _isolated = PrivateDataDir::new();
+    let (mut app, listener) = server_app();
+    execute_command_string(&mut app, "kill-session -a").unwrap();
+    assert_line_sent(&listener, "kill-session -a -t \"=A\"");
+}
+
+#[test]
+fn kill_session_a_t_other_keeps_the_other() {
+    let _isolated = PrivateDataDir::new();
+    register("D");
+    let (mut app, listener) = server_app();
+    execute_command_string(&mut app, "kill-session -a -t D").unwrap();
+    assert_line_sent(&listener, "kill-session -a -t \"=D\"");
+    assert!(app.status_message.is_none());
+}
+
+#[test]
+fn kill_session_a_t_prefix_is_spelled_out() {
+    let _isolated = PrivateDataDir::new();
+    register("Dev");
+    let (mut app, listener) = server_app();
+    execute_command_string(&mut app, "kill-session -at De").unwrap();
+    assert_line_sent(&listener, "kill-session -a -t \"=Dev\"");
+}
+
+#[test]
+fn kill_session_a_t_missing_is_refused() {
+    let _isolated = PrivateDataDir::new();
+    let (mut app, listener) = server_app();
+    execute_command_string(&mut app, "kill-session -a -t D").unwrap();
+    assert_not_found(&app, &listener, "D");
+}
+
+#[test]
+fn kill_session_a_f_passes_the_filter_on() {
+    let _isolated = PrivateDataDir::new();
+    let (mut app, listener) = server_app();
+    execute_command_string(&mut app, "kill-session -a -f '#{session_attached}'").unwrap();
+    assert_line_sent(&listener, "kill-session -a -t \"=A\" -f \"#{session_attached}\"");
+}
+
+#[test]
+fn kill_session_f_without_a_or_with_c_is_refused() {
+    for command in ["kill-session -f 1", "kill-session -a -C -f 1", "kill-session -aCf1"] {
         let _isolated = PrivateDataDir::new();
         let (mut app, listener) = server_app();
         execute_command_string(&mut app, command).unwrap();
-        assert_kill_sent(&listener);
+        assert!(nothing_sent(&listener), "{command}: something was sent");
+        let message = app.status_message.as_ref().map(|(text, _, _)| text.as_str());
+        assert_eq!(message, Some("-f only valid with -a"), "{command}");
+    }
+}
+
+#[test]
+fn kill_session_c_ends_nothing() {
+    for command in ["kill-session -C", "kill-session -a -C", "kill-session -C -t A"] {
+        let _isolated = PrivateDataDir::new();
+        let (mut app, listener) = server_app();
+        execute_command_string(&mut app, command).unwrap();
+        assert!(nothing_sent(&listener), "{command}: kill-session was sent");
+        assert!(app.status_message.is_none(), "{command}");
     }
 }
 

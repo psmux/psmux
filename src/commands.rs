@@ -4219,8 +4219,57 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             // above; one that does not is tmux's error, read from the same
             // getopt walk so `-tD` and `D:1` are covered (#938). tmux names
             // only the session part (cmd-find.c:1258), and `A:1` is this
-            // session. `-a` is left as it was.
-            if !own_flag_set(parts[0], &parts[1..], 'a') {
+            // session.
+            //
+            // tmux's flags (cmd-kill-session.c, `aCgf:t:`): -f needs -a and
+            // no -C; -C clears the alert flags of the session's windows and
+            // ends nothing; -a ends every OTHER session, keeping the target.
+            // The last two used to end this session.
+            let filter = own_flag_value(parts[0], &parts[1..], 'f');
+            let flag_a = own_flag_set(parts[0], &parts[1..], 'a');
+            let flag_c = own_flag_set(parts[0], &parts[1..], 'C');
+            if filter.is_some() && (!flag_a || flag_c) {
+                app.status_message = Some(("-f only valid with -a".to_string(), Instant::now(), None));
+                return Ok(());
+            }
+            if flag_c {
+                for w in app.windows.iter_mut() {
+                    w.activity_flag = false;
+                    w.bell_flag = false;
+                    w.silence_flag = false;
+                }
+                return Ok(());
+            }
+            if flag_a {
+                // The kept session by its exact name, resolved here as every
+                // other target of this session (prefix, pattern, `$id`); the
+                // server's connection arm does the ending, off this loop.
+                let keep = match own_target_flag(parts[0], &parts[1..]) {
+                    None => app.session_name.clone(),
+                    Some(target) => {
+                        let spec = target.split(':').next().unwrap_or(target);
+                        match resolve_named_session(app, spec) {
+                            NamedSession::Own => app.session_name.clone(),
+                            NamedSession::Other(name) => name,
+                            NamedSession::Missing => {
+                                let shown = crate::cli::strip_exact_match_prefix(spec);
+                                app.status_message = Some((format!("can't find session: {}", shown), Instant::now(), None));
+                                return Ok(());
+                            }
+                        }
+                    }
+                };
+                let mut line = format!("kill-session -a -t {}", crate::util::quote_arg(&format!("={}", keep)));
+                if let Some(f) = filter {
+                    line.push_str(&format!(" -f {}", crate::util::quote_arg(f)));
+                }
+                line.push('\n');
+                if let Some(port) = app.control_port {
+                    let _ = send_control_to_port(port, &line, &app.session_key);
+                }
+                return Ok(());
+            }
+            {
                 if let Some(target) = own_target_flag(parts[0], &parts[1..]) {
                     let spec = target.split(':').next().unwrap_or(target);
                     if resolve_named_session(app, spec) != NamedSession::Own {
