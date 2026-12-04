@@ -119,7 +119,7 @@ fn supported_and_unsupported_commands() {
         assert!(router::is_supported(ok), "{ok}");
     }
     for no in ["break-pane", "move-window", "link-window", "join-pane", "swap-window",
-        "new-session", "rename-session", "run-shell", "if-shell"] {
+        "new-session", "rename-session"] {
         assert!(!router::is_supported(no), "{no}");
     }
     assert_eq!(router::first_unsupported("list-windows -F '#{window_id}'"), None);

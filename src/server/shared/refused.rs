@@ -19,7 +19,6 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::NewFloat { .. } => "new-pane",
         CtrlReq::RespawnWindow(..) => "respawn-window",
         CtrlReq::ResizeWindow(..) => "resize-window",
-        CtrlReq::PipePane(..) => "pipe-pane",
         CtrlReq::MoveWindow { .. } => "move-window",
         CtrlReq::SwapWindow { .. } => "swap-window",
         CtrlReq::LinkWindowReq { .. } => "link-window",
@@ -27,18 +26,6 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::FindWindow(..) => "find-window",
         CtrlReq::RenameSession(..) => "rename-session",
         CtrlReq::SetSessionGroup(..) => "new-session -t",
-        CtrlReq::ChooseBuffer(..) => "choose-buffer",
-        CtrlReq::DisplayMenu(..) | CtrlReq::DisplayMenuDirect(..) => "display-menu",
-        CtrlReq::MenuSelect(..) | CtrlReq::MenuNavigate(..) => "display-menu",
-        CtrlReq::DisplayPopup(..) | CtrlReq::PopupInput(..) => "display-popup",
-        CtrlReq::CustomizeMode
-        | CtrlReq::CustomizeNavigate(..)
-        | CtrlReq::CustomizeFilter(..)
-        | CtrlReq::CustomizeEdit
-        | CtrlReq::CustomizeEditCancel
-        | CtrlReq::CustomizeEditConfirm
-        | CtrlReq::CustomizeEditUpdate(..)
-        | CtrlReq::CustomizeResetDefault => "customize-mode",
         CtrlReq::ListClients(..) | CtrlReq::ListClientsFormat(..) => "list-clients",
         CtrlReq::DetachAllClients(..) | CtrlReq::DetachAllOtherClients(..) => "detach-client -a",
         CtrlReq::ForceDetachClient(..) | CtrlReq::ForceDetachClientByTty(..) => "detach-client",
@@ -50,8 +37,7 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::ShowWindowOptions(..) => "show-window-options",
         CtrlReq::ShowPromptHistory(..) => "show-prompt-history",
         CtrlReq::ClearPromptHistory => "clear-prompt-history",
-        CtrlReq::RunCommand(..) => "run-shell",
-        CtrlReq::WaitFor(..) => "wait-for",
+        CtrlReq::RunCommand(..) => "run-command",
         // Not the user's doing: internal or bookkeeping requests.
         CtrlReq::ClaimSession(..)
         | CtrlReq::SourceJobDone { .. }

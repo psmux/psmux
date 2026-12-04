@@ -31,9 +31,9 @@ $Exe = (Resolve-Path $Exe).Path
 # The commands the shared server still refuses (section 11 of the design doc).
 # Keep this list and the doc in step.
 $KnownGaps = @(
-    'break-pane', 'choose-buffer', 'customize-mode', 'display-menu', 'display-popup', 'if-shell',
-    'join-pane', 'link-window', 'move-pane', 'move-window', 'new-pane', 'pipe-pane', 'rename-session',
-    'run-shell', 'swap-window', 'unlink-window', 'wait-for'
+    'break-pane',
+    'join-pane', 'link-window', 'move-pane', 'move-window', 'new-pane', 'rename-session',
+    'swap-window', 'unlink-window'
 )
 
 $saved = @{ PSMUX_DATA_DIR = $env:PSMUX_DATA_DIR; PSMUX_SERVER_MODE = $env:PSMUX_SERVER_MODE; PSMUX_CONFIG_FILE = $env:PSMUX_CONFIG_FILE; PSMUX_RUN_NOPAUSE = $env:PSMUX_RUN_NOPAUSE }

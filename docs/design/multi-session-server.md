@@ -1161,19 +1161,45 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    hook, a sourced file); they are served now, and list-commands got its
    copied arm. Each answers as in the default mode and leaves the same state.
 
+   Round 22 (`tests/test_issue798_shared_menus_shell.ps1`). Measured on master
+   first (shared mode): run-shell, if-shell, wait-for, pipe-pane, display-menu,
+   display-popup, choose-buffer and customize-mode as a line on a session's
+   listener all answered `unknown command: <name>`, and so did the CLI's
+   pipe-pane and display-popup. They are served now, as the default mode
+   serves them (copied arms, and the popup close and pipe-pane pumps of
+   run_server's loop in `upkeep`), plus what many sessions need:
+   * run-shell's job runs as the session it was sent to: `#{session_name}`,
+     its environment, and a `psmux` it runs reaches that session (the job
+     identity `serve_session_connection` already set). From a line, a
+     binding, the prompt, a hook and a `-CC` client.
+   * if-shell on a listener: the router reads its branches (flags, `-t`,
+     `{ }` blocks, aliases, a branch's own if-shell) and refuses the line
+     when either branch names a command the shared server does not run, so
+     the branch the protocol handler runs in place cannot skip the check.
+   * wait-for: one channel table for the server (`shared::wait_for`), as tmux
+     keeps one per server, never shared with another namespace's server.
+     Not the same as tmux yet, in both modes: `wait-for ch` does not block
+     (run_server registers no waiter, and the CLI reads the reply with a 3 s
+     bound), so there is nothing for `-S` to wake. Making it block needs the
+     CLI and the protocol handler, outside `src/server/shared`, and the same
+     change in the default mode: an owner decision.
+   * a menu item naming a command the shared server does not run puts the
+     refusal on the status line instead of running it in place.
+   * a customize-mode edit or reset is a global write: every other session
+     gets it, and sessions made later (`set -g`, `set -s` for a server option).
+   * choose-buffer lists the server's one set of buffers.
+   Seen on the way, the same in the default mode, so left alone: pipe-pane is
+   not a control mode (`-CC`) command, and `#{pane_pipe}` is always 0.
+
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
    break-pane, join-pane, move-pane, new-pane (floats),
-   pipe-pane, move-window, swap-window, link-window, unlink-window,
+   move-window, swap-window, link-window, unlink-window,
    rename-session (the registry rename),
-   choose-buffer, display-menu, display-popup, customize-mode,
    detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
-   `refresh-client -f` from an attached client, if-shell as a line on a
-   listener (the CLI runs its condition itself and sends the branch; served
-   on the listener its branch would skip the router's check), the prompt
-   history commands, run-shell and wait-for (its channels would be per
-   session, tmux keeps them per server). The
+   `refresh-client -f` from an attached client, the prompt
+   history commands. The
    `router.rs` file also stops the internal request `__config-warnings`. An
    attached client sees the name `show-messages` in the status line message for
    this request. The requests the server sends itself (finished config jobs, cross session

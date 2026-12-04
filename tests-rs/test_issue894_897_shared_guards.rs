@@ -205,7 +205,7 @@ fn a_delivery_runs_on_the_receiving_sessions_handler() {
 
 #[test]
 fn a_delivery_cannot_run_a_refused_command_through_the_receivers_alias() {
-    let (peer, rx) = delivery_peer(Some("bind=if-shell -F 1 'set -g @x value'"));
+    let (peer, rx) = delivery_peer(Some("bind=if-shell -F 1 'link-window -d'"));
     deliver(&peer, "bind -n F7 send-keys -l XQ");
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
 }
