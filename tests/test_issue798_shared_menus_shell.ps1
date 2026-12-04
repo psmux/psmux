@@ -260,6 +260,7 @@ try {
     & $injector $proc.Id "{ESC}{SLEEP:300}" | Out-Null
     & $injector $proc.Id "{F5}{SLEEP:600}a" | Out-Null
     Check (WaitFor { (G A '@menuk') -eq 'yes' }) "a menu from a binding runs the item picked" "A=$(G A '@menuk') msg=$(Msg A)"
+    Check (WaitFor { (G B '@menuk') -eq 'yes' }) "and the item's set -g reaches B" "B=$(G B '@menuk')"
     & $injector $proc.Id "{F5}{SLEEP:600}b" | Out-Null
     Check (WaitFor { (Msg A) -match 'not supported in shared server mode yet: link-window' }) "an item the shared server does not run says so" (Msg A)
     Check ((One list-windows -t '=B' -F '#{window_index}') -notmatch '8') "and runs nothing" ""

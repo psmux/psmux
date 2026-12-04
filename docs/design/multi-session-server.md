@@ -1184,12 +1184,21 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
      CLI and the protocol handler, outside `src/server/shared`, and the same
      change in the default mode: an owner decision.
    * a menu item naming a command the shared server does not run puts the
-     refusal on the status line instead of running it in place.
+     refusal on the status line instead of running it in place; a menu
+     item's server wide writes (`set -g`, `bind`) reach every session.
    * a customize-mode edit or reset is a global write: every other session
      gets it, and sessions made later (`set -g`, `set -s` for a server option).
    * choose-buffer lists the server's one set of buffers.
    Seen on the way, the same in the default mode, so left alone: pipe-pane is
    not a control mode (`-CC`) command, and `#{pane_pipe}` is always 0.
+   Open, measured on master too: a server wide write that the protocol
+   handler runs in place for an attached client (`set -g` from a key binding
+   or the prompt) reaches only that client's session; a line, the CLI, a
+   sourced file and now a menu item reach every session. An if-shell line on
+   a listener whose chosen branch is such a write is in the same class (its
+   branch is not known before the condition runs). One fix for the class
+   (the shared dispatch spreading a global SetOption, SetHook, BindKey and
+   SetEnvironment request it serves) is the next step.
 
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`

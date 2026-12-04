@@ -3835,6 +3835,13 @@ pub(crate) fn dispatch(
                                     }
                                     None => {
                                         let _ = execute_command_string(&mut app, &cmd);
+                                        // shared: its server wide writes
+                                        // (`set -g`, `bind`, ...) reach every
+                                        // session, as a line's do.
+                                        let writes = super::router::global_writes(&cmd);
+                                        if !writes.is_empty() {
+                                            super::server::spread_writes_then(app.session_name.clone(), writes, || {});
+                                        }
                                     }
                                 }
                                 state_dirty = true;
