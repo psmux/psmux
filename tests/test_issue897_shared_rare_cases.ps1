@@ -132,19 +132,19 @@ try {
     $b = New-Ns "b"
     foreach ($s in 'A', 'B') { Run $b 'shared' @('new-session', '-d', '-s', $s, '-x', '120', '-y', '30') | Out-Null }
     S $b @('split-window', '-t', 'A') | Out-Null
-    $zoom = { (S $b @('display-message', '-p', '-t', 'A', '#{window_zoomed_flag}')).Out }
-    Check ((& $zoom) -eq '0' -and (S $b @('list-panes', '-t', 'A')).Out.Split("`n").Count -eq 2) "A has two panes, not zoomed"
-    $refusal = "OK`nERROR: unknown command: resize-pane`n"
+    $zoom = { [string]((S $b @('list-panes', '-t', 'A')).Out.Split("`n").Count) }
+    Check ((& $zoom) -eq '2') "A has two panes"
+    $refusal = "OK`nERROR: unknown command: break-pane`n"
 
-    $r = Tcp-Raw $b 'A' @('resize-pane -Z')
-    Check ($r -ceq $refusal -and (& $zoom) -eq '0') "control: resize-pane -Z alone is refused" (Show $r)
+    $r = Tcp-Raw $b 'A' @('break-pane -d')
+    Check ($r -ceq $refusal -and (& $zoom) -eq '2') "control: break-pane -d alone is refused" (Show $r)
 
-    $r = Tcp-Raw $b 'A' @('send-keys -t A -l z', 'resize-pane -Z', 'session-info')
-    Check ((& $zoom) -eq '0') "a. resize-pane -Z on the second line does not run" "zoom=$(& $zoom)"
-    Check ($r.EndsWith("ERROR: unknown command: resize-pane`n") -and $r -notmatch 'windows \(created') "a. it gets the unknown command reply, and the line after it never runs" (Show $r)
+    $r = Tcp-Raw $b 'A' @('send-keys -t A -l z', 'break-pane -d', 'session-info')
+    Check ((& $zoom) -eq '2') "a. break-pane -d on the second line does not run" "panes=$(& $zoom)"
+    Check ($r.EndsWith("ERROR: unknown command: break-pane`n") -and $r -notmatch 'windows \(created') "a. it gets the unknown command reply, and the line after it never runs" (Show $r)
 
-    $r = Tcp-Raw $b 'A' @((' ' * 17000) + 'resize-pane -Z')
-    Check ($r -ceq $refusal -and (& $zoom) -eq '0') "b. behind a first line over 16 KiB it is refused" (Show $r)
+    $r = Tcp-Raw $b 'A' @((' ' * 17000) + 'break-pane -d')
+    Check ($r -ceq $refusal -and (& $zoom) -eq '2') "b. behind a first line over 16 KiB it is refused" (Show $r)
 
     # c. A client that sends AUTH alone and waits is taken for one waiting
     # for OK (an attach) and goes straight to the handler, whose own 2 s wait
@@ -152,13 +152,13 @@ try {
     # 2.5 s after AUTH is dropped there too (no reply, nothing runs). The peek
     # used to spend those 2 s first, so the handler's wait started late and
     # the command ran.
-    $r = Tcp-Raw $b 'A' @('resize-pane -Z') 2500
-    Check ($r -notmatch 'resize-pane|windows' -and (& $zoom) -eq '0') "c. sent 2.5 s after AUTH it does not run, as per session" (Show $r)
+    $r = Tcp-Raw $b 'A' @('break-pane -d') 2500
+    Check ($r -notmatch 'break-pane|windows' -and (& $zoom) -eq '2') "c. sent 2.5 s after AUTH it does not run, as per session" (Show $r)
 
-    $r = S $b @('set', '-s', 'command-alias', 'list-tree=resize-pane -Z')
-    Check ($r.Code -eq 0) "d. an alias list-tree=resize-pane -Z is set" $r.Out
+    $r = S $b @('set', '-s', 'command-alias', 'list-tree=break-pane -d')
+    Check ($r.Code -eq 0) "d. an alias list-tree=break-pane -d is set" $r.Out
     $r = Tcp-Raw $b 'A' @('list-tree')
-    Check ($r -ceq $refusal -and (& $zoom) -eq '0') "d. the alias does not carry resize-pane in" (Show $r)
+    Check ($r -ceq $refusal -and (& $zoom) -eq '2') "d. the alias does not carry break-pane in" (Show $r)
 
     $r = Tcp-Raw $b 'A' @('send-keys -t A -l q', 'session-info')
     Check ($r -match '(?m)^A: \d+ windows' -and $r -notmatch 'ERROR') "an ordinary batch with the session-info barrier still runs" (Show $r)
@@ -169,8 +169,8 @@ try {
     Check ($r -ceq "OK`nfirst897`n") "display-message -p ends the batch as a per session server does" (Show $r)
     $r = S $b @('send-keys', '-t', 'A', 'echo ok897', 'Enter')
     Check ($r.Code -eq 0) "CLI send-keys still works" $r.Out
-    $r = S $b @('resize-pane', '-Z', '-t', 'A')
-    Check ((& $zoom) -eq '0') "CLI resize-pane is still refused" $r.Out
+    $r = S $b @('break-pane', '-d', '-t', 'A')
+    Check ((& $zoom) -eq '2') "CLI break-pane is still refused" $r.Out
     Check (@(Shared-Procs $b.Ns).Count -eq 1) "the shared server is still up"
 
     Head "B2: an attach is not held at the gate"
