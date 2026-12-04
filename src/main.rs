@@ -1018,7 +1018,16 @@ fn run_command_list_on(
             .map(|c| crate::cli::with_client_path(c, path.as_deref()))
             .collect();
         let line = crate::cli::command_list_wire_line(&with_path[0], &with_path[1..]);
-        let reply = match send_control_with_response(format!("{}\n", line)) {
+        // A list holding a `wait-for` that blocks waits as long as it does.
+        let waits = commands[..shared].iter().any(|c| {
+            matches!(c.first().map(String::as_str), Some("wait-for" | "wait"))
+                && !c.iter().any(|a| a == "-S" || a == "-U")
+        });
+        let reply = match if waits {
+            crate::session::send_control_with_response_wait(format!("{}\n", line))
+        } else {
+            send_control_with_response(format!("{}\n", line))
+        } {
             Ok(reply) => reply,
             Err(e) => {
                 eprintln!("psmux: {}", e);
@@ -5707,35 +5716,25 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
             }
             // wait-for - Wait for a signal
             "wait-for" | "wait" => {
-                let mut lock = false;
-                let mut signal = false;
-                let mut unlock = false;
-                let mut channel: Option<String> = None;
-                let mut i = 1;
-                
-                while i < cmd_args.len() {
-                    match cmd_args[i].as_str() {
-                        "-L" => { lock = true; }
-                        "-S" => { signal = true; }
-                        "-U" => { unlock = true; }
-                        s if !s.starts_with('-') => { channel = Some(s.to_string()); }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                
-                if let Some(ch) = channel {
+                let words = cmd_args.get(1..).unwrap_or(&[]);
+                let (flags, at) = crate::cli::options_and_operand_start("wait-for", words);
+                let lock = flags.contains('L');
+                let signal = flags.contains('S');
+                let unlock = flags.contains('U');
+                if let Some(ch) = words.get(at) {
+                    let ch = crate::util::quote_arg_if_needed(ch);
+                    let ch = if ch.starts_with('-') { format!("-- {}", ch) } else { ch };
                     if signal {
                         send_control(format!("wait-for -S {}\n", ch))?;
-                    } else if lock {
-                        send_control(format!("wait-for -L {}\n", ch))?;
-                    } else if unlock {
-                        send_control(format!("wait-for -U {}\n", ch))?;
                     } else {
-                        // Wait for channel - this blocks
-                        let resp = send_control_with_response(format!("wait-for {}\n", ch))?;
-                        if !resp.is_empty() {
-                            print!("{}", resp);
+                        // `wait-for ch` and a queued `-L` end only when the
+                        // channel releases them, however long that takes, as
+                        // a tmux client waits: the server holds the reply.
+                        let flag = if lock { "-L " } else if unlock { "-U " } else { "" };
+                        let resp = crate::session::send_control_with_response_wait(format!("wait-for {}{}\n", flag, ch))?;
+                        if let Some(msg) = resp.trim_start().strip_prefix("ERROR: ") {
+                            eprintln!("psmux: {}", msg.trim_end());
+                            std::process::exit(1);
                         }
                     }
                 }

@@ -11,46 +11,20 @@
 //! exactly as run_server's arm applies it to `app.wait_channels`. Each server
 //! is its own process, so this table is per server, as tmux's is per socket.
 
+use crate::server::wait_for::Waiter;
 use crate::types::{WaitChannel, WaitForOp};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 static CHANNELS: Mutex<Option<HashMap<String, WaitChannel>>> = Mutex::new(None);
 
-/// Apply one wait-for request to the server's table: the operations of
-/// run_server's `CtrlReq::WaitFor` arm (server/mod.rs at 6048ad78), on the
-/// server wide table instead of the session's.
-pub(crate) fn apply(channel: String, op: WaitForOp) {
+/// Apply one wait-for request to the server's table: the state machine of
+/// server/wait_for.rs that run_server's `CtrlReq::WaitFor` arm applies, on
+/// the server wide table instead of the session's.
+pub(crate) fn apply(channel: String, op: WaitForOp, waiter: &Arc<Waiter>) {
     let Ok(mut guard) = CHANNELS.lock() else { return };
     let table = guard.get_or_insert_with(HashMap::new);
-    apply_to(table, channel, op);
-}
-
-pub(crate) fn apply_to(table: &mut HashMap<String, WaitChannel>, channel: String, op: WaitForOp) {
-    match op {
-        WaitForOp::Lock => {
-            let entry = table.entry(channel).or_insert_with(|| WaitChannel { locked: false, waiters: Vec::new() });
-            entry.locked = true;
-        }
-        WaitForOp::Unlock => {
-            if let Some(ch) = table.get_mut(&channel) {
-                ch.locked = false;
-                for waiter in ch.waiters.drain(..) {
-                    let _ = waiter.send(());
-                }
-            }
-        }
-        WaitForOp::Signal => {
-            if let Some(ch) = table.get_mut(&channel) {
-                for waiter in ch.waiters.drain(..) {
-                    let _ = waiter.send(());
-                }
-            }
-        }
-        WaitForOp::Wait => {
-            table.entry(channel).or_insert_with(|| WaitChannel { locked: false, waiters: Vec::new() });
-        }
-    }
+    crate::server::wait_for::apply(table, channel, op, waiter);
 }
 
 /// Whether the server's table holds `channel` locked (tests and diagnostics).

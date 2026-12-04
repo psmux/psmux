@@ -4,9 +4,8 @@
 
 use super::router;
 use super::wait_for;
-use crate::types::{WaitChannel, WaitForOp};
+use crate::types::WaitForOp;
 use std::collections::HashMap;
-use std::sync::mpsc;
 
 #[test]
 fn the_round_22_commands_and_their_aliases_are_served() {
@@ -92,35 +91,22 @@ fn a_branch_carried_in_by_an_alias_is_checked() {
 }
 
 #[test]
-fn wait_for_channels_follow_run_servers_arm() {
-    let mut table: HashMap<String, WaitChannel> = HashMap::new();
-    wait_for::apply_to(&mut table, "ch".into(), WaitForOp::Wait);
-    assert!(table.contains_key("ch") && !table["ch"].locked);
-    wait_for::apply_to(&mut table, "ch".into(), WaitForOp::Lock);
-    assert!(table["ch"].locked);
-    let (tx, rx) = mpsc::channel();
-    table.get_mut("ch").unwrap().waiters.push(tx);
-    wait_for::apply_to(&mut table, "ch".into(), WaitForOp::Unlock);
-    assert!(!table["ch"].locked);
-    assert!(rx.try_recv().is_ok(), "-U wakes the waiters");
-    let (tx, rx) = mpsc::channel();
-    table.get_mut("ch").unwrap().waiters.push(tx);
-    wait_for::apply_to(&mut table, "ch".into(), WaitForOp::Signal);
-    assert!(rx.try_recv().is_ok(), "-S wakes the waiters");
-    // -S and -U on a channel nobody named create nothing
-    wait_for::apply_to(&mut table, "none".into(), WaitForOp::Signal);
-    wait_for::apply_to(&mut table, "none2".into(), WaitForOp::Unlock);
-    assert!(!table.contains_key("none") && !table.contains_key("none2"));
-}
-
-#[test]
 fn wait_for_has_one_table_for_the_server() {
     // Two sessions' requests land in the same table: a lock taken through one
-    // is the lock the other one sees.
+    // is the lock the other one sees, and its -L queues behind it.
+    use crate::server::wait_for::{WaitState, Waiter};
     let ch = format!("r22-{}", std::process::id());
-    wait_for::apply(ch.clone(), WaitForOp::Lock);
+    let first = Waiter::new();
+    wait_for::apply(ch.clone(), WaitForOp::Lock, &first);
+    assert_eq!(first.state(), WaitState::Done);
     assert!(wait_for::is_locked(&ch));
-    wait_for::apply(ch.clone(), WaitForOp::Unlock);
+    let second = Waiter::new();
+    wait_for::apply(ch.clone(), WaitForOp::Lock, &second);
+    assert_eq!(second.state(), WaitState::Queued, "the other session's -L waits");
+    wait_for::apply(ch.clone(), WaitForOp::Unlock, &Waiter::new());
+    assert_eq!(second.state(), WaitState::Done, "-U hands the lock over");
+    assert!(wait_for::is_locked(&ch));
+    wait_for::apply(ch.clone(), WaitForOp::Unlock, &Waiter::new());
     assert!(!wait_for::is_locked(&ch));
 }
 

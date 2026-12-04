@@ -1609,10 +1609,15 @@ impl Drop for PipePaneState {
     }
 }
 
-/// Wait-for channel state
+/// Wait-for channel state (see server/wait_for.rs).
+#[derive(Default)]
 pub struct WaitChannel {
     pub locked: bool,
-    pub waiters: Vec<mpsc::Sender<()>>,
+    /// A `-S` with nobody waiting, latched for the next wait.
+    pub woken: bool,
+    pub waiters: Vec<std::sync::Arc<crate::server::wait_for::Waiter>>,
+    /// `-L` callers queued behind the lock, first come first served.
+    pub lockers: std::collections::VecDeque<std::sync::Arc<crate::server::wait_for::Waiter>>,
 }
 
 pub enum Mode {
@@ -4853,7 +4858,8 @@ pub enum CtrlReq {
     /// client's socket — its `-L` namespace, or the default one — and then this
     /// one. `true` is `-a`, the psmux-only sweep of every namespace (#649).
     KillServerScoped(bool),
-    WaitFor(String, WaitForOp),
+    /// A wait-for request and the waiter its connection sleeps on.
+    WaitFor(String, WaitForOp, std::sync::Arc<crate::server::wait_for::Waiter>),
     DisplayMenu(String, Option<i16>, Option<i16>),
     DisplayMenuDirect(Menu),
     /// Parsed `display-popup` arguments, and for a command line, where its

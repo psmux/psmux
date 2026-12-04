@@ -2132,7 +2132,12 @@ fn serve_gated(
             done.store(true, Ordering::Release);
         })
     };
-    let _ = outer.set_read_timeout(Some(Duration::from_millis(200)));
+    // The timeout only lets this loop see `done` for a client that keeps its
+    // end open after the reply's EOF; a CLI closes it, which ends the read at
+    // once. A wait-for held open for a long time (#968) costs one wake per
+    // tick, so the tick is long: 50 parked waits at 200 ms cost 1.25 percent
+    // of a core.
+    let _ = outer.set_read_timeout(Some(Duration::from_millis(1000)));
     let mut r = io::BufReader::new(outer);
     let mut pending: Vec<u8> = Vec::new();
     let mut index = 0usize;

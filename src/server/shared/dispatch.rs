@@ -3994,8 +3994,8 @@ pub(crate) fn dispatch(
                 // shared (round 22): run_server's arm (server/mod.rs line 8427
                 // at 6048ad78) on the server's one channel table, which tmux
                 // keeps per server (cmd-wait-for.c), not on this session's.
-                CtrlReq::WaitFor(channel, op) => {
-                    super::wait_for::apply(channel, op);
+                CtrlReq::WaitFor(channel, op, waiter) => {
+                    super::wait_for::apply(channel, op, &waiter);
                 }
                 // copied from server/mod.rs run_server (line 8459 at 6048ad78)
                 CtrlReq::DisplayMenu(menu_def, x, y) => {
