@@ -42,6 +42,7 @@ pub(crate) mod router;
 mod cli;
 mod dispatch;
 mod frame;
+mod moves;
 mod refused;
 mod server;
 mod source;

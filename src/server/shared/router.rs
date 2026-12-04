@@ -49,6 +49,13 @@ pub const SUPPORTED: &[&str] = &[
     // step 2, but a one shot `copy-mode` was refused here, so a script's
     // `copy-mode -t s:` left pane_in_mode at 0 at exit 0
     "copy-mode",
+    // round 22: moves within one session, with the default mode's arms
+    // (copied); one naming another session stays refused (`moves`)
+    "break-pane", "breakp",
+    "join-pane", "joinp",
+    "move-pane", "movep",
+    "move-window", "movew",
+    "swap-window", "swapw",
     // input and output
     "send-keys", "send",
     "send-text", "send-key", "send-paste",
@@ -82,6 +89,8 @@ pub const SUPPORTED: &[&str] = &[
     "has-session", "has",
     "kill-session", "kill-ses",
     "kill-server",
+    // round 22: the registry rename (files, port, `ls`), as the default mode
+    "rename-session", "rename",
     // options, environment, hooks and key bindings (see `is_global_write`)
     "set-option", "set", "set-window-option", "setw",
     "show-options", "show", "show-window-options", "showw",

@@ -139,22 +139,22 @@ fn the_namespace_lock_is_never_a_session_lock() {
 #[test]
 fn an_alias_cannot_carry_a_refused_command_in() {
     let mut map = std::collections::HashMap::new();
-    map.insert("list-tree".to_string(), "break-pane -d".to_string());
+    map.insert("list-tree".to_string(), "link-window -d".to_string());
     map.insert("lw".to_string(), "list-windows -a".to_string());
     let lookup = |n: &str| map.get(n).cloned();
-    assert_eq!(router::first_unsupported_aliased("list-tree", lookup), Some("break-pane".into()));
+    assert_eq!(router::first_unsupported_aliased("list-tree", lookup), Some("link-window".into()));
     assert_eq!(router::first_unsupported_aliased("lw", lookup), None);
-    assert_eq!(router::first_unsupported_aliased("send-keys x ; list-tree", lookup), Some("break-pane".into()));
+    assert_eq!(router::first_unsupported_aliased("send-keys x ; list-tree", lookup), Some("link-window".into()));
     // An alias runs every command of its value, so each one is checked.
-    map.insert("two".to_string(), "list-windows -a ; break-pane -d".to_string());
+    map.insert("two".to_string(), "list-windows -a ; link-window -d".to_string());
     let lookup = |n: &str| map.get(n).cloned();
-    assert_eq!(router::first_unsupported_aliased("two", lookup), Some("break-pane".into()));
+    assert_eq!(router::first_unsupported_aliased("two", lookup), Some("link-window".into()));
     map.insert("none".to_string(), String::new());
     let lookup = |n: &str| map.get(n).cloned();
     assert_eq!(router::first_unsupported_aliased("none", lookup), None, "an alias with no command runs nothing");
     // No alias: the plain check, unchanged.
     assert_eq!(router::first_unsupported("list-tree"), None);
-    assert_eq!(router::first_unsupported("break-pane -d"), Some("break-pane".into()));
+    assert_eq!(router::first_unsupported("link-window -d"), Some("link-window".into()));
 }
 
 #[test]

@@ -1,8 +1,9 @@
 # shared (#798): an attached client's binding that the shared server dropped.
 # prefix Space (next-layout) and prefix ] (paste-buffer) did nothing in shared
-# mode, and prefix ! (break-pane, still not run there) gave no word either.
-# Now the first two run, list-buffers runs as a one shot command, and the
-# refused one says so on the status line.
+# mode, and prefix ! (break-pane, not run there then) gave no word either.
+# Now the first two run, list-buffers runs as a one shot command, prefix !
+# runs break-pane (served within a session since #798 round 22), and a
+# binding of a command still refused (link-window) says so on the status line.
 #
 # Isolation: a unique -L namespace, a private PSMUX_DATA_DIR, an empty config;
 # cleanup only with `-L <ns> kill-server` and the client window by PID.
@@ -107,14 +108,21 @@ try {
     if ($cap -match 'DROPS_MARKER_42') { Write-Pass "prefix ] pastes the buffer into the pane" } else { Write-Fail "prefix ] pasted nothing" }
 
     if ($Mode -eq "shared") {
+        P split-window -d -t A | Out-Null
         $w0 = (P display -p -t A '#{session_windows}') -join ''
         & $injector $proc.Id "^b{SLEEP:400}!" | Out-Null
         Start-Sleep -Milliseconds 1200
         $w1 = (P display -p -t A '#{session_windows}') -join ''
+        if ([int]$w1 -eq [int]$w0 + 1) { Write-Pass "prefix ! runs break-pane ($w0 -> $w1 windows)" } else { Write-Fail "prefix ! windows $w0 -> $w1" }
+        P bind -n F9 link-window -d | Out-Null
+        Start-Sleep -Milliseconds 400
+        & $injector $proc.Id "{F9}" | Out-Null
+        Start-Sleep -Milliseconds 1200
+        $w2 = (P display -p -t A '#{session_windows}') -join ''
         $dump = (P dump-state -t A) -join ''
         $sm = if ($dump -match '"status_message":"([^"]*)"') { $Matches[1] } else { '' }
-        if ($sm -eq 'not supported in shared server mode yet: break-pane') { Write-Pass "prefix ! says break-pane is not supported yet" } else { Write-Fail "prefix ! status message: '$sm'" }
-        if ($w0 -eq $w1) { Write-Pass "the refused break-pane changed nothing ($w0 windows)" } else { Write-Fail "windows $w0 -> $w1" }
+        if ($sm -eq 'not supported in shared server mode yet: link-window') { Write-Pass "a binding's link-window says it is not supported yet" } else { Write-Fail "F9 link-window status message: '$sm'" }
+        if ($w1 -eq $w2) { Write-Pass "the refused link-window changed nothing ($w1 windows)" } else { Write-Fail "windows $w1 -> $w2" }
         $dumpB = (P dump-state -t B) -join ''
         if ($dumpB -notmatch 'not supported in shared server mode yet') { Write-Pass "session B is not told" } else { Write-Fail "B got A's message" }
     }

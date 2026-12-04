@@ -14,18 +14,13 @@ use crate::types::CtrlReq;
 /// would only flash a message the user did not cause.
 pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
     Some(match req {
-        CtrlReq::BreakPaneReq { .. } => "break-pane",
-        CtrlReq::JoinPane { .. } => "join-pane",
         CtrlReq::NewFloat { .. } => "new-pane",
         CtrlReq::RespawnWindow(..) => "respawn-window",
         CtrlReq::ResizeWindow(..) => "resize-window",
         CtrlReq::PipePane(..) => "pipe-pane",
-        CtrlReq::MoveWindow { .. } => "move-window",
-        CtrlReq::SwapWindow { .. } => "swap-window",
         CtrlReq::LinkWindowReq { .. } => "link-window",
         CtrlReq::UnlinkWindowReq { .. } => "unlink-window",
         CtrlReq::FindWindow(..) => "find-window",
-        CtrlReq::RenameSession(..) => "rename-session",
         CtrlReq::SetSessionGroup(..) => "new-session -t",
         CtrlReq::ChooseBuffer(..) => "choose-buffer",
         CtrlReq::DisplayMenu(..) | CtrlReq::DisplayMenuDirect(..) => "display-menu",

@@ -669,7 +669,8 @@ Gate: section 7 in full, twice (both modes), plus the shared mode only suites.
 * `move-window -s A:2 -t B:` moves the `Window` between two `AppState`s in one
   process. Ids are kept.
 * `join-pane`, `swap-pane`, `break-pane` between sessions of one shared server become
-  in process tree moves. The proxy remains only for moves between different servers
+  in process tree moves. (Their forms inside one session, and move-window and
+  swap-window inside one session, are served since round 22, see section 11.) The proxy remains only for moves between different servers
   (different namespaces, or a mixed namespace), and only after its stage 0 bug fixes.
 * Parity suites: tmux 3.4 transcripts of each command and its error strings.
 
@@ -1161,12 +1162,52 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    hook, a sourced file); they are served now, and list-commands got its
    copied arm. Each answers as in the default mode and leaves the same state.
 
+   Moves inside one session (round 22, `src/server/shared/moves.rs`,
+   `tests/test_issue798_shared_inside_moves.ps1`). Measured on master first
+   (shared mode, `-L` namespace): break-pane, join-pane, move-pane,
+   swap-window and move-window answered `unknown command: NAME` from the CLI
+   and as a line on a session's listener, and a binding or the prompt put `not
+   supported in shared server mode yet: NAME` on the status line;
+   `rename-session` from the CLI exited 0 and renamed nothing (its line was
+   refused, and the CLI does not read the reply), and from a hook it renamed
+   the session in memory only, so `ls`, `has-session` and `attach` kept the
+   old name. Now:
+   * break-pane, join-pane, move-pane, swap-window and move-window run with
+     the default mode's arms (copied into `dispatch.rs`) and every flag the
+     default mode reads (`-a -b -d -P -F -n -s -t`, `-h -v -l`, `-k -r`), with
+     the same replies, errors and hooks (after-break-pane, after-join-pane,
+     after-swap-window), from the CLI, a line on a listener, a hook, a key
+     binding, the prompt (prefix ! too) and a `-CC` client. A grouped
+     session's move shows in every member.
+   * One whose `-s` or `-t` names ANOTHER session of the server (an explicit
+     session part: `B:1`, `=B:`, `$2:0`) is stage 2 and keeps the error it had:
+     `unknown command: NAME` on a line (`moves::cross_session_in_line`,
+     checked where the router checks a line, aliases applied), the status line
+     message for an attached client (`moves::cross_session_name`), and the
+     CLI's own `cross-session join-pane failed` for join-pane.
+   * rename-session is the registry rename of the default mode (copied arm):
+     the `.port`, `.key`, `.sid`, `.pid` and `.act` files move, a duplicate is
+     `duplicate session: NAME` and renames nothing, after-rename-session fires
+     and a `-CC` client of the session gets `%session-renamed`. What the loop
+     keeps per session follows it (`server::follow_rename`): the single name
+     guard (so the old name can be made again at once) and the session's peer
+     entry (name, base, and the job identity its connections hand their jobs).
+     `rename-session -t B NAME` sent to A's listener renames B, as in tmux
+     (`route.rs` reads its `-t` as a session). A grouped session keeps its
+     group's name, as in tmux: after `rename-session -t A A5` the group is
+     still `A`, `#{session_group_list}` shows `A5`, and `new-session -t A`
+     joins the group by its name. The hook route in `commands.rs` (the one
+     hunk outside `src/server/shared`, inside its `in_shared_server_process()`
+     branch) sends the rename to the listener instead of renaming in memory.
+   Seen on the way, the same in the default mode, so left alone: a `-CC`
+   client's `move-window` is `unknown command` (the control handler has no
+   move-window arm in either mode).
+
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
-   break-pane, join-pane, move-pane, new-pane (floats),
-   pipe-pane, move-window, swap-window, link-window, unlink-window,
-   rename-session (the registry rename),
+   new-pane (floats), pipe-pane, link-window, unlink-window, a move naming
+   another session (above),
    choose-buffer, display-menu, display-popup, customize-mode,
    detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
    `refresh-client -f` from an attached client, if-shell as a line on a
