@@ -1169,6 +1169,7 @@ if ($r.ok) { Write-Pass "wait-for -S accepted" }
 else { Write-Fail "wait-for -S failed" }
 
 Write-Test "wait-for -U (unlock)"
+$null = Send-TcpCommand $SESSION 'wait-for -L flag_channel'
 $r = Send-TcpCommand $SESSION 'wait-for -U flag_channel'
 if ($r.ok) { Write-Pass "wait-for -U accepted" }
 else { Write-Fail "wait-for -U failed" }
