@@ -247,7 +247,11 @@ pub struct ImageDescJson {
     pub hid: Vec<u64>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+// Deserialize is written out below (`LayoutJsonVisitor`): serde's derive for
+// an internally tagged enum buffers the whole node, every row of every pane,
+// into an intermediate tree before it looks at the tag, and parses it a second
+// time from there. The client parses one of these per frame.
+#[derive(Serialize, Clone)]
 #[serde(tag = "type")]
 pub enum LayoutJson {
     #[serde(rename = "split")]
@@ -327,6 +331,170 @@ pub enum LayoutJson {
         #[serde(default, skip_serializing_if = "is_false")]
         clock: bool,
     },
+}
+
+/// The fields of [`LayoutJson::Split`], parsed straight from the wire.
+#[derive(Deserialize)]
+struct SplitWire {
+    kind: String,
+    sizes: Vec<u16>,
+    children: Vec<LayoutJson>,
+}
+
+/// The fields of [`LayoutJson::Leaf`], parsed straight from the wire, with
+/// the same defaults.  `From<LeafWire>` names every field of the variant, so
+/// a field added to the variant and not here does not compile.
+#[derive(Deserialize)]
+struct LeafWire {
+    id: usize,
+    rows: u16,
+    cols: u16,
+    cursor_row: u16,
+    cursor_col: u16,
+    #[serde(default)]
+    alternate_screen: bool,
+    #[serde(default)]
+    wants_mouse: bool,
+    #[serde(default)]
+    hide_cursor: bool,
+    #[serde(default)]
+    cursor_shape: u8,
+    #[serde(default)]
+    cursor_colour: Option<String>,
+    #[serde(default)]
+    default_colours: Option<[Option<String>; 2]>,
+    active: bool,
+    copy_mode: bool,
+    scroll_offset: usize,
+    #[serde(default)]
+    view_offset: usize,
+    sel_start_row: Option<u16>,
+    sel_start_col: Option<u16>,
+    sel_end_row: Option<u16>,
+    sel_end_col: Option<u16>,
+    #[serde(default)]
+    sel_mode: Option<String>,
+    #[serde(default)]
+    copy_cursor_row: Option<u16>,
+    #[serde(default)]
+    copy_cursor_col: Option<u16>,
+    #[serde(default)]
+    content: Vec<Vec<CellJson>>,
+    #[serde(default)]
+    rows_v2: Vec<RowRunsJson>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    copy_hl: Vec<[u16; 4]>,
+    #[serde(default)]
+    images: Vec<ImageDescJson>,
+    #[serde(default)]
+    clock: bool,
+}
+
+impl From<SplitWire> for LayoutJson {
+    fn from(w: SplitWire) -> Self {
+        LayoutJson::Split { kind: w.kind, sizes: w.sizes, children: w.children }
+    }
+}
+
+impl From<LeafWire> for LayoutJson {
+    fn from(w: LeafWire) -> Self {
+        LayoutJson::Leaf {
+            id: w.id,
+            rows: w.rows,
+            cols: w.cols,
+            cursor_row: w.cursor_row,
+            cursor_col: w.cursor_col,
+            alternate_screen: w.alternate_screen,
+            wants_mouse: w.wants_mouse,
+            hide_cursor: w.hide_cursor,
+            cursor_shape: w.cursor_shape,
+            cursor_colour: w.cursor_colour,
+            default_colours: w.default_colours,
+            active: w.active,
+            copy_mode: w.copy_mode,
+            scroll_offset: w.scroll_offset,
+            view_offset: w.view_offset,
+            sel_start_row: w.sel_start_row,
+            sel_start_col: w.sel_start_col,
+            sel_end_row: w.sel_end_row,
+            sel_end_col: w.sel_end_col,
+            sel_mode: w.sel_mode,
+            copy_cursor_row: w.copy_cursor_row,
+            copy_cursor_col: w.copy_cursor_col,
+            content: w.content,
+            rows_v2: w.rows_v2,
+            title: w.title,
+            copy_hl: w.copy_hl,
+            images: w.images,
+            clock: w.clock,
+        }
+    }
+}
+
+/// Reads the `"type"` tag first, as the server writes it (`write_node`) and
+/// as serde writes an internally tagged enum, and then the rest of the object
+/// straight into the variant's fields: one pass over the bytes.  A node whose
+/// tag is not its first key still parses, through a `serde_json::Value`.
+struct LayoutJsonVisitor;
+
+const LAYOUT_JSON_VARIANTS: &[&str] = &["split", "leaf"];
+
+fn layout_from_parts<E: serde::de::Error>(
+    tag: &str,
+    rest: serde_json::Map<String, serde_json::Value>,
+) -> Result<LayoutJson, E> {
+    let v = serde_json::Value::Object(rest);
+    match tag {
+        "leaf" => LeafWire::deserialize(v).map(Into::into).map_err(E::custom),
+        "split" => SplitWire::deserialize(v).map(Into::into).map_err(E::custom),
+        other => Err(E::unknown_variant(other, LAYOUT_JSON_VARIANTS)),
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for LayoutJsonVisitor {
+    type Value = LayoutJson;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a layout node object with a \"type\" of \"split\" or \"leaf\"")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<LayoutJson, A::Error> {
+        use serde::de::Error as _;
+        let first: Option<std::borrow::Cow<'de, str>> = map.next_key()?;
+        match first.as_deref() {
+            Some("type") => {
+                let tag: std::borrow::Cow<'de, str> = map.next_value()?;
+                let rest = serde::de::value::MapAccessDeserializer::new(map);
+                match tag.as_ref() {
+                    "leaf" => LeafWire::deserialize(rest).map(Into::into),
+                    "split" => SplitWire::deserialize(rest).map(Into::into),
+                    other => Err(A::Error::unknown_variant(other, LAYOUT_JSON_VARIANTS)),
+                }
+            }
+            Some(key) => {
+                let mut obj = serde_json::Map::new();
+                obj.insert(key.to_string(), map.next_value::<serde_json::Value>()?);
+                while let Some((k, v)) = map.next_entry::<String, serde_json::Value>()? {
+                    obj.insert(k, v);
+                }
+                let tag = match obj.remove("type") {
+                    Some(serde_json::Value::String(t)) => t,
+                    Some(_) => return Err(A::Error::custom("layout node \"type\" is not a string")),
+                    None => return Err(A::Error::missing_field("type")),
+                };
+                layout_from_parts(&tag, obj)
+            }
+            None => Err(A::Error::missing_field("type")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LayoutJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_map(LayoutJsonVisitor)
+    }
 }
 
 /// Which panes of the window being dumped show a clock (#1058). tmux keeps
@@ -2138,6 +2306,10 @@ fn parse_layout_children(s: &str, closing: char) -> Option<(Vec<LayoutNode>, usi
 #[cfg(test)]
 #[path = "../tests-rs/test_layout.rs"]
 mod test_layout;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_typing_layout_json_parse.rs"]
+mod tests_typing_layout_json_parse;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_layout_set_tmux.rs"]

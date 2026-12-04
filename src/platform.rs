@@ -7928,11 +7928,77 @@ fn write_underline_color<W: std::io::Write>(
 pub struct PsmuxBackend<W: std::io::Write = PsmuxWriter> {
     inner: ratatui::backend::CrosstermBackend<W>,
     cursor: HostCursor,
+    /// The console size read once at [`Self::begin_frame`] and answered for
+    /// every size question until [`Self::end_frame`]: ratatui's autoresize
+    /// inside `draw` and the cursor settle after it ask again within the
+    /// same frame, and each read is a console round trip.
+    frame_size: Option<ratatui::layout::Size>,
+    /// Where a size is read from before crossterm is asked: the console the
+    /// frames go to ([`console_window_size`]); a test hands in its own.
+    size_source: fn() -> Option<(u16, u16)>,
+}
+
+/// The visible window of the console this process writes to, as crossterm's
+/// `terminal::size()` reports it (right minus left plus one, bottom minus top
+/// plus one), read through the standard output handle the frames are written
+/// to.  crossterm opens `CONOUT$`, reads it and closes it on every call: three
+/// console round trips where this is one (about 0.2 ms against 0.05 ms in a
+/// Hyper-V guest, and the client asked three times per keystroke).  `None`
+/// when standard output is not a console, so the caller falls back to
+/// crossterm.
+#[cfg(windows)]
+fn console_window_size() -> Option<(u16, u16)> {
+    use windows_sys::Win32::System::Console::{
+        GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        let h = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h.is_null() || h as isize == -1 {
+            return None;
+        }
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(h, &mut info) == 0 {
+            return None;
+        }
+        let w = info.srWindow;
+        let cols = (i32::from(w.Right) - i32::from(w.Left) + 1).clamp(1, i32::from(u16::MAX)) as u16;
+        let rows = (i32::from(w.Bottom) - i32::from(w.Top) + 1).clamp(1, i32::from(u16::MAX)) as u16;
+        Some((cols, rows))
+    }
+}
+
+#[cfg(not(windows))]
+fn console_window_size() -> Option<(u16, u16)> {
+    None
 }
 
 impl<W: std::io::Write> PsmuxBackend<W> {
     pub fn new(writer: W) -> Self {
-        Self { inner: ratatui::backend::CrosstermBackend::new(writer), cursor: HostCursor::default() }
+        Self {
+            inner: ratatui::backend::CrosstermBackend::new(writer),
+            cursor: HostCursor::default(),
+            frame_size: None,
+            size_source: console_window_size,
+        }
+    }
+
+    /// A backend whose size comes from `source` (tests).
+    #[cfg(test)]
+    pub fn with_size_source(writer: W, source: fn() -> Option<(u16, u16)>) -> Self {
+        let mut b = Self::new(writer);
+        b.size_source = source;
+        b
+    }
+
+    /// The size read from the console now, never the frame's copy.
+    fn read_size(&self) -> std::io::Result<ratatui::layout::Size> {
+        if let Some((cols, rows)) = pipe_term_size() {
+            return Ok(ratatui::layout::Size::new(cols, rows));
+        }
+        if let Some((cols, rows)) = (self.size_source)() {
+            return Ok(ratatui::layout::Size::new(cols, rows));
+        }
+        ratatui::backend::Backend::size(&self.inner)
     }
 
     /// Start a frame: from here until [`Self::end_frame`] cursor requests are
@@ -7940,6 +8006,7 @@ impl<W: std::io::Write> PsmuxBackend<W> {
     /// held back, so the frame reaches the host as ONE write.
     pub fn begin_frame(&mut self) {
         self.cursor.begin_frame();
+        self.frame_size = self.read_size().ok();
     }
 
     /// Ask for the cursor to be shown at `pos` (0-based) when the frame ends.
@@ -7975,6 +8042,7 @@ impl<W: std::io::Write> PsmuxBackend<W> {
     pub fn end_frame(&mut self) -> std::io::Result<()> {
         let mut out = Vec::new();
         self.cursor.end_frame(&mut out);
+        self.frame_size = None;
         self.queue_raw(&out)?;
         std::io::Write::flush(&mut self.inner)
     }
@@ -8216,10 +8284,10 @@ impl<W: std::io::Write> ratatui::backend::Backend for PsmuxBackend<W> {
     }
 
     fn size(&self) -> std::io::Result<ratatui::layout::Size> {
-        if let Some((cols, rows)) = pipe_term_size() {
-            return Ok(ratatui::layout::Size::new(cols, rows));
+        if let Some(size) = self.frame_size {
+            return Ok(size);
         }
-        ratatui::backend::Backend::size(&self.inner)
+        self.read_size()
     }
 
     fn window_size(&mut self) -> std::io::Result<ratatui::backend::WindowSize> {
@@ -8241,6 +8309,10 @@ impl<W: std::io::Write> ratatui::backend::Backend for PsmuxBackend<W> {
         ratatui::backend::Backend::flush(&mut self.inner)
     }
 }
+
+#[cfg(test)]
+#[path = "../tests-rs/test_typing_frame_size_reads.rs"]
+mod tests_typing_frame_size_reads;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue697_cursor_flicker.rs"]
