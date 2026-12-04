@@ -85,12 +85,24 @@ try {
     Start-Sleep -Seconds 1
     Write-Host "Client PID $($proc.Id), namespace $NS" -ForegroundColor Cyan
 
+    # Roles for the per case resource blocks: the attached client and the
+    # server, found by its pid anchor (PSMUX_DATA_DIR is set above).
+    $perfRoles = [ordered]@{ client = [int]$proc.Id }
+    try {
+        $perfSrv = Get-PerfServerPid -Ns $NS -Session $SESSION
+        if ($perfSrv -gt 0) { $perfRoles["server"] = $perfSrv }
+    } catch { }
+
     foreach ($c in $cases) {
         & $benchExe $proc.Id "" 0 0 "clear" 2>&1 | Out-Null
         Start-Sleep -Milliseconds 800
         $benchArgs = @($proc.Id, $c.Text, $c.Intra, $c.Inter)
         if ($c.BurstAt -ge 0) { $benchArgs += @($c.BurstAt, $c.BurstLen) }
+        $perfScen = $null
+        try { $perfScen = Start-PerfScenario $c.Name $perfRoles } catch { $perfScen = $null }
         $out = & $benchExe @benchArgs 2>&1 | ForEach-Object { "$_" }
+        $perfCaseRes = $null
+        try { if ($perfScen) { $perfCaseRes = Complete-PerfScenario $perfScen ([double]$c.Text.Length) } } catch { }
         $s = Parse-Bench $out
         if (-not $s.ContainsKey("rendered")) { Write-Fail "$($c.Name): typing_bench printed no summary"; continue }
         $r = [PSCustomObject]@{
@@ -98,6 +110,7 @@ try {
             FirstMs = $s["first"]; InjectMs = [int]$s["inject_ms"]; P50 = [int]$s["p50"]; P90 = [int]$s["p90"]
             P99 = [int]$s["p99"]; MaxGap = [int]$s["max_gap"]; Stalls = [int]$s["stalls"]
         }
+        try { $r | Add-Member -NotePropertyName Resources -NotePropertyValue $perfCaseRes -Force } catch { }
         $results += $r
         # typing_bench counts a gap over 150 ms as a stall; the freeze gate here is 300 ms.
         $freeze = $r.MaxGap -gt 300

@@ -8,6 +8,7 @@ $ErrorActionPreference = "Continue"
 $PSMUX = (Get-Command psmux -EA Stop).Source
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $SESSION = "burst_bench"
+. "$PSScriptRoot\perf_metrics_common.ps1"
 
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $burstExe = "$env:TEMP\psmux_burst_bench2.exe"
@@ -95,6 +96,13 @@ for ($i = 0; $i -lt 40; $i++) {
 Write-Host "Ready.`n" -ForegroundColor Green
 
 $psmuxData = @()
+$perfScenP = $null
+try {
+    $perfRolesP = [ordered]@{ client = [int]$PID_TUI }
+    $perfSrvP = Get-PerfServerPid -Ns "" -Session $SESSION
+    if ($perfSrvP -gt 0) { $perfRolesP["server"] = $perfSrvP }
+    $perfScenP = Start-PerfScenario "psmux_burst_typing" $perfRolesP
+} catch { $perfScenP = $null }
 for ($n = 0; $n -lt $paragraphs.Count; $n++) {
     $para = $paragraphs[$n]
     $num = $n + 1
@@ -127,6 +135,14 @@ for ($n = 0; $n -lt $paragraphs.Count; $n++) {
     Start-Sleep -Milliseconds 500
 }
 
+$perfResP = $null
+try {
+    if ($perfScenP) {
+        $perfCharsP = [double](($psmuxData | ForEach-Object { $_.Chars } | Measure-Object -Sum).Sum)
+        $perfResP = Complete-PerfScenario $perfScenP $perfCharsP
+    }
+} catch { }
+
 # Debug log
 $pStage2 = 0; $pSupp = 0
 $inputLog = "$psmuxDir\input_debug.log"
@@ -153,6 +169,8 @@ Write-Host "Direct pwsh PID: $PID_PWSH" -ForegroundColor Cyan
 Start-Sleep -Seconds 4
 
 $directData = @()
+$perfScenD = $null
+try { $perfScenD = Start-PerfScenario "direct_pwsh_burst_typing" ([ordered]@{ client = [int]$PID_PWSH }) } catch { $perfScenD = $null }
 for ($n = 0; $n -lt $paragraphs.Count; $n++) {
     $para = $paragraphs[$n]
     $num = $n + 1
@@ -182,6 +200,14 @@ for ($n = 0; $n -lt $paragraphs.Count; $n++) {
     }
     Start-Sleep -Milliseconds 500
 }
+
+$perfResD = $null
+try {
+    if ($perfScenD) {
+        $perfCharsD = [double](($directData | ForEach-Object { $_.Chars } | Measure-Object -Sum).Sum)
+        $perfResD = Complete-PerfScenario $perfScenD $perfCharsD
+    }
+} catch { }
 
 try { Stop-Process -Id $PID_PWSH -Force -EA SilentlyContinue } catch {}
 
@@ -263,6 +289,25 @@ if ($pa -and $da) {
         Write-Host "  SMOOTH: psmux overhead is within acceptable range." -ForegroundColor Green
     }
 }
+
+# Metrics JSON: per paragraph gap stats, the aggregates, and time, CPU and
+# memory of each phase. Written before the pass/fail logic below so a failing
+# run is recorded too.
+try {
+    $perfRows = { param($d) @($d | ForEach-Object { [ordered]@{
+        paragraph = $_.N; chars = $_.Chars; inject_ms = $_.InjectMs; render_ms = $_.RenderMs
+        avg_gap_ms = $_.AvgGap; p50_ms = $_.P50; p90_ms = $_.P90; p95_ms = $_.P95; p99_ms = $_.P99
+        max_gap_ms = $_.MaxGap; stalls = $_.Stalls; bursts = $_.Bursts } }) }
+    $perfData = [ordered]@{
+        paragraphs = $paragraphs.Count
+        intra_ms   = $INTRA_MS
+        inter_ms   = $INTER_MS
+        psmux      = [ordered]@{ per_paragraph = (& $perfRows $psmuxData); aggregate = $pa; resources = $perfResP; stage2_false_positives = $pStage2; chars_suppressed = $pSupp }
+        direct_pwsh = [ordered]@{ per_paragraph = (& $perfRows $directData); aggregate = $da; resources = $perfResD }
+    }
+    $perfJson = Write-PerfMetrics -Suite "test_burst_typing_benchmark" -Binary $PSMUX -FileStem "burst-typing-benchmark" -Data $perfData
+    if ($perfJson) { Write-Host "metrics json: $perfJson" -ForegroundColor Cyan }
+} catch { }
 
 # =========================================================================
 # VALIDATION: BURST TYPING TEST RESULTS

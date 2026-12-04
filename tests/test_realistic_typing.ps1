@@ -13,6 +13,8 @@ $ErrorActionPreference = "Continue"
 $PSMUX = (Get-Command psmux -EA Stop).Source
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $SESSION = "typing_bench"
+. "$PSScriptRoot\perf_metrics_common.ps1"
+$perfCases = [ordered]@{}
 
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $benchExe = "$env:TEMP\psmux_typing_bench.exe"
@@ -170,8 +172,17 @@ foreach ($speed in $speeds) {
     }
     Write-Host "  PSMUX ready" -ForegroundColor Green
 
+    $perfScenP = $null
+    try {
+        $perfRolesP = [ordered]@{ client = [int]$PID_TUI }
+        $perfSrvP = Get-PerfServerPid -Ns "" -Session $SESSION
+        if ($perfSrvP -gt 0) { $perfRolesP["server"] = $perfSrvP }
+        $perfScenP = Start-PerfScenario "psmux_${intra}ms" $perfRolesP
+    } catch { $perfScenP = $null }
     $psmuxData = Run-Typing-Phase -Label "PSMUX" -Color "Yellow" `
         -TargetPid $PID_TUI -IntraMs $intra -InterMs $inter -Paragraphs $paragraphs
+    $perfResP = $null
+    try { if ($perfScenP) { $perfResP = Complete-PerfScenario $perfScenP ([double](($psmuxData | ForEach-Object { $_.Chars } | Measure-Object -Sum).Sum)) } } catch { }
 
     # Grab stage2 counts
     $pStage2 = 0; $pSupp = 0
@@ -193,8 +204,13 @@ foreach ($speed in $speeds) {
     Write-Host "  Direct PID: $PID_PWSH" -ForegroundColor Cyan
     Start-Sleep -Seconds 3
 
+    $perfScenD = $null
+    try { $perfScenD = Start-PerfScenario "direct_${intra}ms" ([ordered]@{ client = [int]$PID_PWSH }) } catch { $perfScenD = $null }
     $directData = Run-Typing-Phase -Label "DIRECT" -Color "Yellow" `
         -TargetPid $PID_PWSH -IntraMs $intra -InterMs $inter -Paragraphs $paragraphs
+
+    $perfResD = $null
+    try { if ($perfScenD) { $perfResD = Complete-PerfScenario $perfScenD ([double](($directData | ForEach-Object { $_.Chars } | Measure-Object -Sum).Sum)) } } catch { }
 
     try { Stop-Process -Id $PID_PWSH -Force -EA SilentlyContinue } catch {}
 
@@ -216,7 +232,27 @@ foreach ($speed in $speeds) {
     }
 
     $allResults["${intra}ms"] = @{ PSMUX=$pa; Direct=$da; Stage2=$pStage2; Suppressed=$pSupp; IntraMs=$intra }
+
+    try {
+        $perfRows = { param($d) @($d | ForEach-Object { [ordered]@{
+            paragraph = $_.N; chars = $_.Chars; inject_ms = $_.InjectMs; render_ms = $_.RenderMs; rendered = $_.Rendered
+            avg_gap_ms = $_.AvgGap; p50_ms = $_.P50; p90_ms = $_.P90; p95_ms = $_.P95; p99_ms = $_.P99
+            max_gap_ms = $_.MaxGap; stalls = $_.Stalls; bursts = $_.Bursts } }) }
+        $perfCases["${intra}ms"] = [ordered]@{
+            label = $label; intra_ms = $intra; inter_ms = $inter
+            psmux = [ordered]@{ per_paragraph = (& $perfRows $psmuxData); aggregate = $pa; resources = $perfResP; stage2 = $pStage2; chars_suppressed = $pSupp }
+            direct_pwsh = [ordered]@{ per_paragraph = (& $perfRows $directData); aggregate = $da; resources = $perfResD }
+        }
+    } catch { }
 }
+
+# Metrics JSON, written before the grand summary and its pass/fail checks so a
+# failing run is recorded too.
+try {
+    $perfData = [ordered]@{ session = $SESSION; paragraphs = $paragraphs.Count; cases = $perfCases }
+    $perfJson = Write-PerfMetrics -Suite "test_realistic_typing" -Binary $PSMUX -FileStem "realistic-typing" -Data $perfData
+    if ($perfJson) { Write-Host "metrics json: $perfJson" -ForegroundColor Cyan }
+} catch { }
 
 # =========================================================================
 # GRAND SUMMARY
