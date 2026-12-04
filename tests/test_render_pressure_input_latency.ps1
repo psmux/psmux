@@ -25,6 +25,7 @@ $ErrorActionPreference = "Continue"
 $PSMUX = (Get-Command psmux -EA Stop).Source
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $SESSION = "renderpressure"
+. "$PSScriptRoot\perf_metrics_common.ps1"
 $script:TestsPassed = 0
 $script:TestsFailed = 0
 
@@ -137,11 +138,23 @@ $paneA = $panes[0].ToString().Trim()
 $paneB = $panes[-1].ToString().Trim()
 Write-Info "panes A=$paneA (animation) B=$paneB (shell), client pid $($proc.Id)"
 
+# Roles for the resource blocks: the attached client and the server found by
+# its pid anchor in the default namespace.
+$perfRoles = [ordered]@{ client = [int]$proc.Id }
+try {
+    $perfSrv = Get-PerfServerPid -Ns "" -Session $SESSION
+    if ($perfSrv -gt 0) { $perfRoles["server"] = $perfSrv }
+} catch { }
+
 # ---------------------------------------------------------------------------
 # Phase 1: idle baseline
 # ---------------------------------------------------------------------------
 Write-Host "`n[Phase 1] idle baseline" -ForegroundColor Yellow
+$perfScenIdle = $null
+try { $perfScenIdle = Start-PerfScenario "idle_echo" $perfRoles } catch { $perfScenIdle = $null }
 $idle = Measure-EchoLatency -PaneTarget $paneB -Samples 8 -Tag "I"
+$perfResIdle = $null
+try { if ($perfScenIdle) { $perfResIdle = Complete-PerfScenario $perfScenIdle ([double]$idle.Lat.Count) } } catch { }
 $idleP50 = Pct $idle.Lat 50
 Write-Info ("idle echo latency: p50={0:N1}ms p90={1:N1}ms timeouts={2}" -f $idleP50, (Pct $idle.Lat 90), $idle.Timeouts)
 if ($idle.Timeouts -eq 0 -and $idleP50 -gt 0) { Write-Pass "idle baseline established" }
@@ -162,12 +175,16 @@ $c2 = & $PSMUX capture-pane -t $paneA -p 2>&1 | Out-String
 if (($c1 -ne $c2) -and ($c1.Trim().Length -gt 300)) { Write-Pass "animation flood is live and advancing" }
 else { Write-Fail "animation did not start - load phase is not real, aborting"; Cleanup; try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}; exit 1 }
 
+$perfScenLoad = $null
+try { $perfScenLoad = Start-PerfScenario "load_echo_and_rtt" $perfRoles } catch { $perfScenLoad = $null }
 $load = Measure-EchoLatency -PaneTarget $paneB -Samples 8 -Tag "L"
 $loadP50 = Pct $load.Lat 50
 $loadP90 = Pct $load.Lat 90
 Write-Info ("load echo latency: p50={0:N1}ms p90={1:N1}ms timeouts={2}" -f $loadP50, $loadP90, $load.Timeouts)
 
 $rtt = Measure-Rtt -Samples 40
+$perfResLoad = $null
+try { if ($perfScenLoad) { $perfResLoad = Complete-PerfScenario $perfScenLoad ([double]($load.Lat.Count + $rtt.Count)) } } catch { }
 $rttP50 = Pct $rtt 50
 $rttP90 = Pct $rtt 90
 Write-Info ("server RTT under load: p50={0:N1}ms p90={1:N1}ms max={2:N1}ms (n={3})" -f $rttP50, $rttP90, (Pct $rtt 100), $rtt.Count)
@@ -206,6 +223,25 @@ Start-Sleep -Milliseconds 500
 Cleanup
 try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}
 Remove-Item $animPath -Force -EA SilentlyContinue
+
+# Metrics JSON: echo latency idle and under repaint load, server RTT under
+# load, and the time, CPU and memory of each phase.
+try {
+    $perfData = [ordered]@{
+        session = $SESSION
+        idle_echo_ms = (Get-PerfStats $idle.Lat)
+        idle_echo_timeouts = $idle.Timeouts
+        load_echo_ms = (Get-PerfStats $load.Lat)
+        load_echo_timeouts = $load.Timeouts
+        server_rtt_ms_under_load = (Get-PerfStats $rtt)
+        echo_ratio_load_over_idle = [math]::Round([double]$ratio, 2)
+        resources = [ordered]@{ idle = $perfResIdle; load = $perfResLoad }
+        tests_passed = $script:TestsPassed
+        tests_failed = $script:TestsFailed
+    }
+    $perfJson = Write-PerfMetrics -Suite "test_render_pressure_input_latency" -Binary $PSMUX -FileStem "render-pressure-input-latency" -Data $perfData
+    if ($perfJson) { Write-Host "metrics json: $perfJson" -ForegroundColor Cyan }
+} catch { }
 
 Write-Host "`n=== Results ===" -ForegroundColor Cyan
 Write-Host "  Passed: $($script:TestsPassed)" -ForegroundColor Green

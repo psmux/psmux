@@ -12,6 +12,10 @@ param(
 $ErrorActionPreference = "Stop"
 $psmuxExe = "$PSScriptRoot\..\target\release\psmux.exe"
 if (-not (Test-Path $psmuxExe)) { $psmuxExe = "$PSScriptRoot\..\target\debug\psmux.exe" }
+# A farm VM copies only the binary in: PSMUX_TEST_BIN when the tree has no build.
+if (-not (Test-Path $psmuxExe) -and $env:PSMUX_TEST_BIN) { $psmuxExe = $env:PSMUX_TEST_BIN }
+
+. "$PSScriptRoot\perf_metrics_common.ps1"
 
 # Auto-detect WSL availability and skip WSL tests if not present
 if (-not $SkipWSL -and -not $PwshOnly) {
@@ -138,6 +142,15 @@ function Run-LatencyTest {
     # Use high-resolution timer
     $freq = [System.Diagnostics.Stopwatch]::Frequency
     
+    # Resource cost of the typing loop: the server found by its pid anchor in
+    # the default namespace (this suite attaches no client, it drives the TCP
+    # port directly).
+    $perfScen = $null
+    try {
+        $perfSrv = Get-PerfServerPid -Ns "" -Session $sessionName
+        if ($perfSrv -gt 0) { $perfScen = Start-PerfScenario $Label ([ordered]@{ server = $perfSrv }) }
+    } catch { $perfScen = $null }
+    
     for ($i = 0; $i -lt $Chars; $i++) {
         $ch = $charStr[$i % $charStr.Length]
         
@@ -221,6 +234,9 @@ function Run-LatencyTest {
         }
     }
     
+    $perfResources = $null
+    try { if ($perfScen) { $perfResources = Complete-PerfScenario $perfScen ([double]$latencies.Count) } } catch { }
+    
     # Analysis
     $stats = $latencies | Measure-Object -Average -Minimum -Maximum
     $sorted = [double[]]($latencies | Sort-Object)
@@ -270,6 +286,8 @@ function Run-LatencyTest {
         Q1 = $q1a
         Q4 = $q4a
         Degradation = $deg
+        Latencies = @($latencies)
+        PerfResources = $perfResources
     }
 }
 
@@ -302,6 +320,29 @@ foreach ($r in $results) {
         $r.Label, $r.Avg, $r.P50, $r.P90, $r.Max, $r.Degradation)
 }
 Write-Host ""
+
+# Metrics JSON: latency stats and server time, CPU and memory per case.
+try {
+    $perfCases = [ordered]@{}
+    foreach ($pr in $results) {
+        $perfCases[$pr.Label] = [ordered]@{
+            latency_ms = (Get-PerfStats $pr.Latencies)
+            avg_ms = [math]::Round([double]$pr.Avg, 2)
+            q1_avg_ms = [math]::Round([double]$pr.Q1, 2)
+            q4_avg_ms = [math]::Round([double]$pr.Q4, 2)
+            degradation_pct = [math]::Round([double]$pr.Degradation, 1)
+            resources = $pr.PerfResources
+        }
+    }
+    $perfData = [ordered]@{
+        char_count = $CharCount
+        char_gap_ms = $InterKeyDelayMs
+        stall_failures = $script:StallFailures
+        cases = $perfCases
+    }
+    $perfJson = Write-PerfMetrics -Suite "test_e2e_latency" -Binary $psmuxExe -FileStem "e2e-latency" -Data $perfData
+    if ($perfJson) { Write-Host "metrics json: $perfJson" -ForegroundColor Cyan }
+} catch { }
 
 # A dump-state stall fails the suite (see the catch in Run-LatencyTest);
 # everything else here is a measurement, not an assertion.

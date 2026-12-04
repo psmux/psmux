@@ -24,6 +24,7 @@
 //   conpty_echolat.exe --cmd "pwsh -NoLogo -NoProfile" --n 40 --gap 120
 //                      --settle 4000 --out FILE [--label NAME] [--dump 3]
 //                      [--erase 7f|08|none] [--cols 120] [--rows 30]
+//                      [--conpty-dir DIR]   (OpenConsole conpty.dll instead of the inbox host)
 //
 // Output (to --out, and stdout):
 //   TRIAL <i> char=<c> first_chunk_ms=<f> char_chunk_ms=<t> chunks_before=<k> sizes=<a,b,c>
@@ -49,6 +50,14 @@ static class ConPtyEchoLat
     static extern bool CreatePipe(out IntPtr hRead, out IntPtr hWrite, IntPtr sa, int size);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern int CreatePseudoConsole(COORD size, IntPtr hInput, IntPtr hOutput, uint flags, out IntPtr phPC);
+    // --conpty-dir DIR: the same call through an OpenConsole conpty.dll (the
+    // one PSMUX_CONPTY_DIR loads), so the floor of either console host can be
+    // measured with no psmux in the path. LoadLibrary of the full path first
+    // makes the bare name below bind to that module.
+    [DllImport("conpty.dll", EntryPoint = "CreatePseudoConsole", SetLastError = true)]
+    static extern int CreatePseudoConsoleOc(COORD size, IntPtr hInput, IntPtr hOutput, uint flags, out IntPtr phPC);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr LoadLibraryW(string path);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool ReadFile(IntPtr h, byte[] buf, uint toRead, out uint read, IntPtr ov);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -200,7 +209,17 @@ static class ConPtyEchoLat
         CreatePipe(out outRead, out outWrite, IntPtr.Zero, 0);
 
         IntPtr hPC;
-        int hr = CreatePseudoConsole(new COORD { X = cols, Y = rows }, inRead, outWrite, ptyFlags, out hPC);
+        int hr;
+        if (a.ContainsKey("conpty-dir"))
+        {
+            string dll = Path.Combine(a["conpty-dir"], "conpty.dll");
+            if (LoadLibraryW(dll) == IntPtr.Zero) { File.WriteAllText(outFile, "ERROR LoadLibrary " + dll + "\n"); return 1; }
+            hr = CreatePseudoConsoleOc(new COORD { X = cols, Y = rows }, inRead, outWrite, ptyFlags, out hPC);
+        }
+        else
+        {
+            hr = CreatePseudoConsole(new COORD { X = cols, Y = rows }, inRead, outWrite, ptyFlags, out hPC);
+        }
         if (hr != 0) { File.WriteAllText(outFile, "ERROR CreatePseudoConsole 0x" + hr.ToString("X") + "\n"); return 1; }
 
         IntPtr attrSize = IntPtr.Zero;

@@ -19,6 +19,8 @@ $SESSION = "fasttype_test"
 $script:TestsPassed = 0
 $script:TestsFailed = 0
 $script:Results = @()
+. "$PSScriptRoot\perf_metrics_common.ps1"
+$perfRes = [ordered]@{}
 
 function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }
@@ -82,6 +84,12 @@ for ($i = 0; $i -lt 40; $i++) {
 }
 Write-Host "Session ready.`n" -ForegroundColor Green
 
+$perfRoles = [ordered]@{ client = [int]$PID_TUI }
+try {
+    $perfSrv = Get-PerfServerPid -Ns "" -Session $SESSION
+    if ($perfSrv -gt 0) { $perfRoles["server"] = $perfSrv }
+} catch { }
+
 # =========================================================================
 # Define test scenarios
 # =========================================================================
@@ -129,6 +137,8 @@ foreach ($iv in $intervals) {
     Start-Sleep -Milliseconds 500
 
     # Now inject the long text at the specified interval
+    $perfScen = $null
+    try { $perfScen = Start-PerfScenario "typing_${ms}ms" $perfRoles } catch { $perfScen = $null }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     & $timedExe $PID_TUI $text $ms
     $injectTime = $sw.ElapsedMilliseconds
@@ -142,6 +152,7 @@ foreach ($iv in $intervals) {
     # Press Enter to execute
     & $injectorExe $PID_TUI "{ENTER}"
     Start-Sleep -Seconds 2
+    try { if ($perfScen) { $perfRes["${ms}ms"] = (Complete-PerfScenario $perfScen ([double]$text.Length)) } } catch { }
 
     $paneOut = Show-Pane "After typing at ${ms}ms interval"
 
@@ -261,6 +272,29 @@ if (Test-Path $inputLog) {
 } else {
     Write-Host "  Input debug log not found" -ForegroundColor Red
 }
+
+# Metrics JSON: per interval injection time, dropped chars, and the CPU and
+# memory of the client and server across the injection and its delivery wait.
+try {
+    $perfCases = [ordered]@{}
+    foreach ($r in $script:Results) {
+        $perfCases[$r.Interval] = [ordered]@{
+            label = $r.Label; expected_chars = $r.Expected; got_chars = $r.Got
+            dropped = $r.Dropped; inject_ms = $r.InjectMs
+            resources = $perfRes[$r.Interval]
+        }
+    }
+    $perfData = [ordered]@{
+        session = $SESSION
+        cases   = $perfCases
+        stage2_entries = $(if ($stage2) { $stage2.Count } else { 0 })
+        chars_suppressed = $(if ($suppressed) { $suppressed.Count } else { 0 })
+        tests_passed = $script:TestsPassed
+        tests_failed = $script:TestsFailed
+    }
+    $perfJson = Write-PerfMetrics -Suite "test_sustained_fast_typing" -Binary $PSMUX -FileStem "sustained-fast-typing" -Data $perfData
+    if ($perfJson) { Write-Host "metrics json: $perfJson" -ForegroundColor Cyan }
+} catch { }
 
 # =========================================================================
 # CLEANUP

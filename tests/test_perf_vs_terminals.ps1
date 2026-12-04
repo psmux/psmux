@@ -75,10 +75,19 @@
 # pseudoconsole serializer emits the first as a 6 byte ESC[?25l chunk after about
 # 0.6 ms, and then withholds the chunk carrying the character for a further
 # 14.7 ms. The character sits in the pane conhost's screen buffer the whole time.
-# Every ConPTY consumer on Windows pays this, Windows Terminal included; the host
-# cells here simply do not measure the part of the path where it happens. At the
-# SAME probe point as the host cells, psmux measures 0.55 ms against the 1.03 ms
-# measured here for Windows Terminal.
+# Every consumer of the INBOX conhost pays this; the host cells here simply do
+# not measure the part of the path where it happens. At the SAME probe point as
+# the host cells, psmux measures 0.55 ms against the 1.03 ms measured here for
+# Windows Terminal.
+#
+# Correction, 2026-12-05 (r22, tests/conpty_echolat.cs --conpty-dir, psmux-s5,
+# 3 x 40 keys): Windows Terminal does NOT pay it. Since 1.22 it runs its own
+# OpenConsole, whose pseudoconsole passes the shell's writes through as they
+# come: pwsh echo at the pipe 0.96 to 1.17 ms median with OpenConsole 1.25,
+# against 15.88 to 15.96 ms with the inbox conhost. WezTerm's bundled conpty
+# (20240203) still holds the frame, 15.65 ms. psmux uses the inbox conhost
+# unless PSMUX_CONPTY_DIR points at an OpenConsole, and with it the psmux cell
+# drops from about 17.5 ms to about 3.1 ms (r22-typing report).
 #
 # So the psmux rows are judged against the floor, not against the host rows and
 # not against a number invented in a brief: tests/conpty_echolat.cs hosts a

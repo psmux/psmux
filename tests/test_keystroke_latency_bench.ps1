@@ -33,12 +33,15 @@ if ($NoTimerRes) { $env:PSMUX_NO_TIMER_RES = "1" } else { Remove-Item Env:\PSMUX
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Psmux) { $Psmux = Join-Path $root "target\release\psmux.exe" }
+# A farm VM copies only the binary in: PSMUX_TEST_BIN when the tree has no build.
+if (-not (Test-Path $Psmux) -and $env:PSMUX_TEST_BIN) { $Psmux = $env:PSMUX_TEST_BIN }
 $KeyLat = Join-Path $root "target\release\keylat.exe"
 $EchoChild = Join-Path $root "target\release\echo_load_child.exe"
 if (-not $OutDir) { $OutDir = Join-Path $env:TEMP "psmux_keylat" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $KeyLat) | Out-Null
 foreach ($pair in @(@("keylat", $KeyLat), @("echo_load_child", $EchoChild))) {
     $src = Join-Path $PSScriptRoot "$($pair[0]).cs"
     if ((-not (Test-Path $pair[1])) -or ((Get-Item $src).LastWriteTime -gt (Get-Item $pair[1]).LastWriteTime)) {
@@ -49,8 +52,12 @@ foreach ($f in @($Psmux, $KeyLat, $EchoChild)) {
     if (-not (Test-Path $f)) { Write-Host "MISSING $f" -ForegroundColor Red; exit 1 }
 }
 
+. "$PSScriptRoot\perf_metrics_common.ps1"
+
 $NS = "keylat$PID"
 $script:Results = @()
+$script:PerfScenarios = [ordered]@{}
+$script:PerfCurSession = ""
 $script:Procs = @()
 
 function Stop-Bench {
@@ -110,6 +117,7 @@ function Start-PsmuxClient([string]$session, [string]$command) {
     if ($command) { $argv += $command }
     $p = Start-Process -FilePath $Psmux -ArgumentList $argv -PassThru
     $script:Procs += $p
+    $script:PerfCurSession = $session
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 300
@@ -123,6 +131,7 @@ function Start-PsmuxClient([string]$session, [string]$command) {
 function Start-Bare([string]$exe, [string[]]$argv) {
     $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru
     $script:Procs += $p
+    $script:PerfCurSession = ""
     Start-Sleep -Seconds 4
     return $p
 }
@@ -132,6 +141,15 @@ function Invoke-KeyLat([int]$targetPid, [string]$label, [string[]]$extra) {
     $out = Join-Path $OutDir "$Tag`_$label.txt"
     Remove-Item $out -EA SilentlyContinue
     $argv = @("--pid", $targetPid, "--label", $label, "--out", $out) + $extra
+    $perfScen = $null
+    try {
+        $perfRoles = [ordered]@{ client = [int]$targetPid }
+        if ($script:PerfCurSession) {
+            $perfSrv = Get-PerfServerPid -Ns $NS -Session $script:PerfCurSession
+            if ($perfSrv -gt 0) { $perfRoles["server"] = $perfSrv }
+        }
+        $perfScen = Start-PerfScenario $label $perfRoles
+    } catch { $perfScen = $null }
     & $KeyLat @argv | Out-Null
     if (-not (Test-Path $out)) {
         Write-Host "  $label : NO OUTPUT" -ForegroundColor Red
@@ -154,6 +172,16 @@ function Invoke-KeyLat([int]$targetPid, [string]$label, [string[]]$extra) {
         Max      = [double]$m.Groups[8].Value
     }
     $script:Results += $r
+    try {
+        $perfEntry = [ordered]@{
+            n = $r.N; min = $r.Min; p50 = $r.Median; mean = $r.Mean; p90 = $r.P90; p99 = $r.P99; max = $r.Max
+        }
+        if ($perfScen) { $perfEntry["resources"] = (Complete-PerfScenario $perfScen ([double]$r.N)) }
+        $perfKey = $label
+        $perfIdx = 2
+        while ($script:PerfScenarios.Contains($perfKey)) { $perfKey = "${label}_$perfIdx"; $perfIdx++ }
+        $script:PerfScenarios[$perfKey] = $perfEntry
+    } catch { }
     Write-Host ("  {0,-34} n={1,-4} min={2,7:F2} med={3,7:F2} p90={4,7:F2} p99={5,7:F2} max={6,7:F2}" -f `
         $r.Scenario, $r.N, $r.Min, $r.Median, $r.P90, $r.P99, $r.Max) -ForegroundColor Green
     $miss = [regex]::Match($txt, 'MISSING \S+ (\d+) of (\d+)')
@@ -309,3 +337,14 @@ if ($ps -and $bs) {
     Write-Host ("PSMUX OVERHEAD OVER BARE CONSOLE: median {0:F2} ms, min {1:F2} ms, p99 {2:F2} ms" -f `
         ($ps.Median - $bs.Median), ($ps.Min - $bs.Min), ($ps.P99 - $bs.P99)) -ForegroundColor Yellow
 }
+
+try {
+    $perfData = [ordered]@{
+        tag       = $Tag
+        scenarios = $Scenarios
+        n_per_cell = $N
+        cases     = $script:PerfScenarios
+    }
+    $perfJson = Write-PerfMetrics -Suite "test_keystroke_latency_bench" -Binary $Psmux -FileStem "keystroke-latency-bench" -Data $perfData
+    if ($perfJson) { Write-Host "metrics json: $perfJson" -ForegroundColor Cyan }
+} catch { }
