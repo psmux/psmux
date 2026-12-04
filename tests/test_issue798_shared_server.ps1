@@ -155,8 +155,13 @@ try {
         # shared::note_config_line on each line it applies, which returns at
         # its first check (IN_SHARED_SERVER) in a per session server (unit
         # test outside_the_shared_server_a_parse_notes_nothing).
+        # d4f36563 (round 22): rename-session. Only the body of the
+        # in_shared_server_process() branch of the commands.rs rename arm
+        # changes (the line goes to the listener, as the default branch
+        # sends it); a per session server never enters that branch.
         $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs',
-            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs')
+            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs',
+            'd4f36563 src/commands.rs')
         $outside = @()
         foreach ($c in $commits) {
             $outside += @(git -C $repo diff-tree --no-commit-id --name-only -r $c -- src ':!src/server/shared' | ForEach-Object { "$($c.Substring(0, 8)) $_" } | Where-Object { $allowed -notcontains $_ })
