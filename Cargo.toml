@@ -119,7 +119,7 @@ path = "src/main.rs"
 ratatui = "0.30.2"
 crossterm = "0.29.0"
 portable-pty = { version = "0.9.8", path = "crates/portable-pty-psmux", package = "portable-pty-psmux" }
-which = "8.0.6"
+which = "8.0.7"
 jiff = "1.0.3"
 vt100 = { version = "0.16.13", path = "crates/vt100-psmux", package = "vt100-psmux" }
 # Held at 0.2.2: 0.2.3 gives U+FF9E/U+FF9F width 1, and ratatui-core 0.1.2
@@ -133,6 +133,9 @@ vt100 = { version = "0.16.13", path = "crates/vt100-psmux", package = "vt100-psm
 # release, and with unicode-width 0.2.3 case12 still fails with 7 against 4.
 # Rechecked 2026-12-03: ratatui-core 0.1.2 is still the newest release and
 # case12 still measures 7 against 4 with unicode-width 0.2.3.
+# Rechecked 2026-12-05: ratatui-core 0.1.2 is still the newest release and
+# case12 still measures 7 against 4. ratatui main has the fix (fd4546e4 bumps
+# unicode-width to 0.2.3, 587fc351 covers the marks) but it is not released yet.
 unicode-width = "=0.2.2"
 serde ={ version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
