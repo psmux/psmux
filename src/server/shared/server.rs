@@ -415,6 +415,9 @@ pub(crate) struct SessionLoop {
     /// The session's command aliases: the same table as `app.command_aliases`,
     /// which its connection threads read (run_server's `shared_aliases`).
     pub aliases: Aliases,
+    /// Set by the rename-session arm (#798 round 22): `run_request` moves
+    /// the session's name guard and peer entry onto its new name.
+    pub renamed: bool,
     last_alert_check: Instant,
     last_reap: Instant,
     last_registry_check: Instant,
@@ -436,6 +439,7 @@ impl SessionLoop {
             frame: super::frame::FrameCache::new(),
             clients: HashSet::new(),
             last_push: now,
+            renamed: false,
             last_alert_check: now,
             last_reap: now,
             last_registry_check: now,
@@ -990,6 +994,9 @@ where
     ids.take_back(s.app.next_win_id, s.app.next_pane_id);
     // Even after a panic: the buffers belong to the server, not the session.
     bufs.take_back(&mut s.app);
+    if std::mem::take(&mut s.lp.renamed) {
+        follow_rename(s, ns);
+    }
     match result {
         Ok(Ok(flow)) => flow,
         Ok(Err(e)) => {
@@ -1098,6 +1105,56 @@ fn switch_across(
             None
         }
     }
+}
+
+/// shared (#798 round 22): after a rename-session moved the session's
+/// registry files, move what the loop holds for it onto the new name too, as
+/// run_server's arm does for its own: the single name guard (#505), and the
+/// session's peer entry, by which the other sessions' lines, the connection
+/// threads (`CONNECTION_SESSION`) and its jobs (`job_identity`) know it.
+fn follow_rename(s: &mut Session, ns: &Option<String>) {
+    let base = s.app.port_file_base();
+    s._guard = None;
+    s._guard = crate::platform::acquire_session_mutex(&base);
+    let Some(globals) = LOOP_GLOBALS.with(|g| g.borrow().clone()) else { return };
+    let Ok(mut peers) = globals.peers.write() else { return };
+    if let Some(p) = peers.iter_mut().find(|p| p.sid == s.app.session_id) {
+        p.name = s.app.session_name.clone();
+        p.base = base.clone();
+        p.identity = Arc::new(job_identity(s.app.control_port.unwrap_or(0), ns, &base));
+    }
+}
+
+/// The identity a new connection of session `sid` runs its jobs with: its
+/// peer entry's, which follows a rename (#798 round 22); `fallback` (the one
+/// it was made with) before the entry exists.
+fn current_identity(globals: &Globals, sid: usize, fallback: &Arc<Vec<(String, String)>>) -> Arc<Vec<(String, String)>> {
+    globals
+        .peers
+        .read()
+        .ok()
+        .and_then(|peers| peers.iter().find(|p| p.sid == sid).map(|p| p.identity.clone()))
+        .unwrap_or_else(|| fallback.clone())
+}
+
+/// Why a command line arriving for session `sid` is not run, if it is not:
+/// a command the shared server does not run (`router`), or an in session
+/// move naming another session of the server (`moves`, stage 2).
+fn refused_line(globals: &Globals, sid: usize, line: &str, aliases: &Aliases) -> Option<String> {
+    router::first_unsupported_aliased(line, |name| alias_of(aliases, name)).or_else(|| {
+        super::moves::cross_session_in_line(
+            line,
+            |name| alias_of(aliases, name),
+            |spec| {
+                let Ok(peers) = globals.peers.read() else { return false };
+                let refs: Vec<route::SessionRef<'_>> = peers
+                    .iter()
+                    .map(|p| route::SessionRef { sid: p.sid, name: &p.name, base: &p.base })
+                    .collect();
+                route::find_session(spec, &refs).is_some_and(|other| other != sid)
+            },
+        )
+    })
 }
 
 /// Point the process wide state a request may read or a pane child may
@@ -1524,7 +1581,7 @@ fn set_up_session(
                 let key = key.clone();
                 let aliases = aliases.clone();
                 let globals = globals.clone();
-                let identity = identity.clone();
+                let identity = current_identity(&globals, sid, &identity);
                 thread::spawn(move || {
                     serve_session_connection(stream, tx, &key, aliases, sid, &globals, &identity)
                 });
@@ -1883,7 +1940,7 @@ fn serve_session_connection(
                 Some(p) => (p.tx, p.aliases, p.sid, p.identity),
                 None => (tx, aliases, sid, identity.clone()),
             };
-            match router::first_unsupported_aliased(&line, |name| alias_of(&aliases, name)) {
+            match refused_line(globals, sid, &line, &aliases) {
                 Some(name) => refuse(stream, &Outcome::Unsupported(name), lines),
                 None => {
                     note_group_kill_line(globals, sid, &line);
@@ -2079,7 +2136,7 @@ fn serve_gated(
                 || text.is_empty()
                 || (index == 1 && text.starts_with("TARGET "));
             if !pass {
-                if let Some(name) = router::first_unsupported_aliased(&text, |n| alias_of(&aliases, n)) {
+                if let Some(name) = refused_line(globals, sid, &text, &aliases) {
                     if let Ok(mut slot) = refusal.lock() {
                         *slot = Some(reply::reply_text(&Outcome::Unsupported(name)));
                     }

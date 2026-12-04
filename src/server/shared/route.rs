@@ -52,8 +52,8 @@ pub fn find_session(spec: &str, sessions: &[SessionRef<'_>]) -> Option<usize> {
 /// line is never moved for it: switch-client's is the DESTINATION (handled in
 /// the loop, see `switch_client_destination`), detach-client's and the other
 /// client commands' a client, new-session's a group, set-buffer's a client,
-/// and the move/link/join/swap commands may name two sessions at once (still
-/// refused in shared mode).
+/// and the move/link/join/swap commands may name two sessions at once (a
+/// move naming another session is refused, `moves`; link-window still is).
 const NOT_ROUTED: &[&str] = &[
     "switch-client", "switchc", "detach-client", "detach",
     "new-session", "new", "attach-session", "attach", "a", "at",
@@ -73,6 +73,9 @@ const SESSION_TARGET: &[&str] = &[
     "kill-session", "kill-ses", "has-session", "has",
     "list-windows", "lsw",
     "set-environment", "setenv", "show-environment", "showenv",
+    // round 22: rename-session -t B, sent to A's listener, renames B, as in
+    // tmux (cmd-rename-session.c reads -t as CMD_FIND_SESSION)
+    "rename-session", "rename",
 ];
 
 /// The `-t` value of one command's words: `-t VALUE` or `-tVALUE`.

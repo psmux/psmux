@@ -155,8 +155,13 @@ try {
         # shared::note_config_line on each line it applies, which returns at
         # its first check (IN_SHARED_SERVER) in a per session server (unit
         # test outside_the_shared_server_a_parse_notes_nothing).
+        # d4f36563 (round 22): rename-session. Only the body of the
+        # in_shared_server_process() branch of the commands.rs rename arm
+        # changes (the line goes to the listener, as the default branch
+        # sends it); a per session server never enters that branch.
         $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs',
-            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs')
+            'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs',
+            'd4f36563 src/commands.rs')
         $outside = @()
         foreach ($c in $commits) {
             $outside += @(git -C $repo diff-tree --no-commit-id --name-only -r $c -- src ':!src/server/shared' | ForEach-Object { "$($c.Substring(0, 8)) $_" } | Where-Object { $allowed -notcontains $_ })
@@ -265,9 +270,10 @@ try {
     Write-Host "      per-session: $(($perLine -replace "`n", '\n'))   shared: $(($shLine -replace "`n", '\n'))"
     Check ($perLine -ceq "OK`nERROR: unknown command: bogus`n") "per session reply to an unknown command in a list" ($perLine -replace "`n", '\n')
     Check ($shLine -ceq $perLine) "shared reply is byte for byte the same" ($shLine -replace "`n", '\n')
-    # rotate-window runs in shared mode since 3b2d300e; break-pane still does not.
-    $sh2 = Tcp-Raw $ctx 'A' @('break-pane')
-    Check ($sh2 -ceq "OK`nERROR: unknown command: break-pane`n") "a command step 2 does not run gets the same shape" ($sh2 -replace "`n", '\n')
+    # rotate-window runs in shared mode since 3b2d300e, break-pane since #798
+    # round 22; link-window still does not, nor a join-pane from session B.
+    $sh2 = Tcp-Raw $ctx 'A' @('link-window')
+    Check ($sh2 -ceq "OK`nERROR: unknown command: link-window`n") "a command step 2 does not run gets the same shape" ($sh2 -replace "`n", '\n')
     $sh3 = Tcp-Raw $ctx 'A' @('TARGET A:0', 'join-pane -s B:0')
     Check ($sh3 -ceq "OK`nERROR: unknown command: join-pane`n") "also behind a TARGET line" ($sh3 -replace "`n", '\n')
     $rp = Run $pctx '<unset>' @('bogus'); $rs = S $ctx @('bogus')

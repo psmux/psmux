@@ -13,8 +13,8 @@ fn source_file_is_a_command_the_shared_server_runs() {
     }
     // a refused command later in the line still refuses the line
     assert_eq!(
-        router::first_unsupported("source-file x.conf ; break-pane"),
-        Some("break-pane".to_string())
+        router::first_unsupported("source-file x.conf ; link-window"),
+        Some("link-window".to_string())
     );
 }
 
@@ -39,8 +39,8 @@ fn a_source_jobs_header_lines_are_read_as_its_opening() {
     assert_eq!(router::parse_opening(b"AUTH k\nSOURCE-JOB\n"), Opening::Undecided);
     assert_eq!(router::parse_opening(b"AUTH k\nSOURCE-JOB\nCURRENT-FILE f\n"), Opening::Undecided);
     // a refused command behind the header is still seen and refused
-    match router::parse_opening(b"AUTH k\nSOURCE-JOB\nCURRENT-FILE f\nbreak-pane\n") {
-        Opening::Command { line, .. } => assert_eq!(router::first_unsupported(&line), Some("break-pane".into())),
+    match router::parse_opening(b"AUTH k\nSOURCE-JOB\nCURRENT-FILE f\nlink-window\n") {
+        Opening::Command { line, .. } => assert_eq!(router::first_unsupported(&line), Some("link-window".into())),
         other => panic!("{other:?}"),
     }
     // the header never makes a PERSISTENT or CONTROL opening
@@ -133,11 +133,11 @@ fn the_commands_still_refused_are_the_documented_ones() {
     assert_eq!(
         refused,
         vec![
-            "attach-session", "break-pane", "choose-buffer", "clear-prompt-history", "customize-mode",
-            "detach-client", "display-menu", "display-popup", "if-shell", "join-pane", "link-window",
-            "lock-client", "lock-server", "lock-session", "move-pane", "move-window", "new-session",
-            "pipe-pane", "rename-session", "run-shell", "show-prompt-history", "start-server",
-            "suspend-client", "swap-window", "unlink-window", "wait-for",
+            "attach-session", "choose-buffer", "clear-prompt-history", "customize-mode",
+            "detach-client", "display-menu", "display-popup", "if-shell", "link-window",
+            "lock-client", "lock-server", "lock-session", "new-session",
+            "pipe-pane", "run-shell", "show-prompt-history", "start-server",
+            "suspend-client", "unlink-window", "wait-for",
         ]
     );
     // an alias is refused or served with its command

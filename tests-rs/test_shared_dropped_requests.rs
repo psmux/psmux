@@ -106,13 +106,33 @@ fn a_request_still_not_run_says_so_on_its_session_only() {
     let mut ids = ServerIds::new();
     let mut a = session("A");
     let mut b = session("B");
-    send(&mut a, &mut ids, &ns, CtrlReq::RenameSession("C".into()));
-    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: rename-session"),
+    send(&mut a, &mut ids, &ns, CtrlReq::ClearPromptHistory);
+    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: clear-prompt-history"),
         "BUG: a refused request vanished without a word");
-    assert_eq!(a.app.session_name, "A", "nothing was run");
     assert_eq!(status(&b.app), None, "B is not told");
     send(&mut a, &mut ids, &ns, CtrlReq::LockClient);
     assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: lock-client"));
+}
+
+// #798 round 22: rename-session is served (it was the refused example here).
+#[test]
+fn rename_session_is_served_and_the_loop_follows_it() {
+    let _lock = crate::util::lock_test_env();
+    let _back = EnvBack(std::env::var("PSMUX_TARGET_SESSION").ok());
+    let ns = Some("tdrops".to_string());
+    let mut ids = ServerIds::new();
+    let mut a = session("A");
+    send(&mut a, &mut ids, &ns, CtrlReq::RenameSession("C".into()));
+    assert_eq!(a.app.session_name, "C", "BUG: rename-session still refused");
+    assert_eq!(status(&a.app), None, "no refusal on the status line");
+    assert!(!a.lp.renamed, "run_request took the rename over (guard and peer entry)");
+    // A move naming no other session is served too: -r with nothing to renumber.
+    let (tx, rx) = mpsc::channel();
+    send(&mut a, &mut ids, &ns, CtrlReq::MoveWindow {
+        src: None, dst: None, detach: false, kill: false, renumber: true, after: false, before: false, resp: tx,
+    });
+    assert!(rx.try_recv().is_ok(), "BUG: move-window got no answer");
+    assert_eq!(status(&a.app), None);
 }
 
 #[test]
@@ -153,8 +173,8 @@ fn the_ported_commands_run_as_one_shot_commands_too() {
         "load-buffer", "loadb", "show-messages", "showmsgs"] {
         assert!(router::is_supported(ok), "{ok}");
     }
-    for no in ["rename-session", "break-pane", "join-pane", "display-menu", "display-popup",
-        "move-window", "swap-window", "choose-buffer", "lock-client"] {
+    for no in ["link-window", "unlink-window", "display-menu", "display-popup",
+        "choose-buffer", "lock-client"] {
         assert!(!router::is_supported(no), "{no}");
     }
 }
@@ -168,7 +188,7 @@ fn the_window_and_client_batch_runs_as_one_shot_commands() {
     }
     // still refused: they need the server wide view or a design decision
     for no in ["detach-client", "lock-client", "suspend-client", "run-shell",
-        "wait-for", "pipe-pane", "rename-session"] {
+        "wait-for", "pipe-pane", "link-window"] {
         assert!(!router::is_supported(no), "{no}");
     }
 }

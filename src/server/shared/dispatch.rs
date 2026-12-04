@@ -68,6 +68,16 @@ pub(crate) fn dispatch(
             state_dirty = true;
             continue;
         };
+        // shared (#798 round 22): break-pane, join-pane, move-pane,
+        // move-window and swap-window are served within one session. One
+        // whose -s or -t names another session of this server is stage 2 and
+        // stays refused exactly as before: the status line names it and its
+        // reply channel closes, as the catch all arm below does.
+        if let Some(name) = super::moves::cross_session_name(app, &req) {
+            app.status_message = Some((super::refused::message(name), Instant::now(), None));
+            state_dirty = true;
+            continue;
+        }
         let mutates_state = !matches!(&req,
             CtrlReq::DumpState(..)
             | CtrlReq::SendText(_)
@@ -3590,6 +3600,239 @@ pub(crate) fn dispatch(
                         let _ = waiter.send(outcome);
                     }
                 }
+                // copied from run_server (server/mod.rs at 6048ad78, the BreakPaneReq and
+                // JoinPane arms). #798 round 22: break-pane, join-pane and move-pane
+                // within the session; one naming another session never gets here
+                // (`moves::cross_session_name`).
+                CtrlReq::BreakPaneReq { req, print, resp } => {
+                    unzoom_if_zoomed(&mut app);
+                    match crate::window_ops::break_pane(&mut app, &req) {
+                        Ok(broken) => {
+                            crate::resize_window::refresh_dynamic_window_sizes(&mut app);
+                            resize_all_panes(&mut app);
+                            // break-pane puts the pane in a NEW window, which
+                            // tmux links into the session: cmd-break-pane.c:182
+                            // `session_attach`, and session.c:333 fires
+                            // window-linked from there (issue #691).
+                            notify_events.push("window-linked");
+                            hook_event = Some("after-break-pane");
+                            meta_dirty = true;
+                            // -P prints where the pane ended up, expanded
+                            // against the window it landed in, not the active
+                            // one (with -d they are different windows).
+                            let text = match print {
+                                Some(fmt) => crate::format::expand_format_for_window(&fmt, &app, broken.win_pos),
+                                None => String::new(),
+                            };
+                            let _ = broken.pane_id;
+                            let _ = resp.send(Ok(text));
+                        }
+                        Err(e) => {
+                            app.status_message = Some((format!("break-pane: {}", e), std::time::Instant::now(), None));
+                            meta_dirty = true;
+                            let _ = resp.send(Err(e));
+                        }
+                    }
+                }
+                CtrlReq::JoinPane { src_raw, src, dst, horizontal, detach, before, resp, same_window, size } => {
+                    unzoom_if_zoomed(&mut app);
+                    // One implementation with the embedded fallback (#725);
+                    // join_pane_request resolves %id ends and answers the
+                    // refusals the CLI prints at exit 1.
+                    let r = crate::commands::join_pane_request(&mut app, src_raw.as_deref(), &src, &dst, horizontal, detach, before, same_window, size);
+                    match r {
+                        Ok(()) => {
+                            resize_all_panes(&mut app);
+                            hook_event = Some("after-join-pane");
+                        }
+                        Err(ref e) => {
+                            app.status_message = Some((format!("join-pane: {}", e), std::time::Instant::now(), None));
+                        }
+                    }
+                    let _ = resp.send(r);
+                    meta_dirty = true;
+                }
+                // copied from run_server (server/mod.rs at 6048ad78, the MoveWindow and
+                // SwapWindow arms), #798 round 22, within the session as above.
+                CtrlReq::MoveWindow { src, dst, detach, kill, renumber, after, before, resp } => {
+                    // tmux cmd-move-window.c. Both outcomes mark the state
+                    // dirty: an attached client renders its window list from
+                    // the frame the server pushes, and with neither flag set
+                    // the status bar kept the pre-move list until some
+                    // UNRELATED command happened to dirty the state (#601).
+                    let outcome = move_window_request(
+                        &mut app, src.as_deref(), dst.as_deref(),
+                        detach, kill, renumber, after, before);
+                    match outcome {
+                        Ok(()) => {
+                            resize_all_panes(&mut app);
+                            state_dirty = true;
+                            meta_dirty = true;
+                            let _ = resp.send(Ok(()));
+                        }
+                        Err(msg) => {
+                            // Persistent (TUI) clients have no reply stream for
+                            // this path; surface the error in the status bar
+                            // like kill-window does. That message is only ever
+                            // drawn if the frame is pushed, so it needs the
+                            // dirty flag as much as the success path does.
+                            app.status_message = Some((format!("move-window: {}", msg), Instant::now(), None));
+                            state_dirty = true;
+                            let _ = resp.send(Err(msg));
+                        }
+                    }
+                }
+                CtrlReq::SwapWindow { src, dst, detach, resp } => {
+                    // The two windows trade Vec positions while `window_indices`
+                    // stays put, so they exchange display numbers (tmux swap-window
+                    // swaps the two winlinks' window pointers, leaving the indices
+                    // and therefore the current window NUMBER alone).
+                    // #559: a spec that resolves to no window is an error the
+                    // caller must see (tmux: "can't find window: N", exit 1).
+                    let resolved = (|| -> Result<(usize, usize), String> {
+                        // A window of another session lives in another server.
+                        // The resolver drops the session part, so `xa:0` named
+                        // THIS session's window 0: the swap either exited 0 doing
+                        // nothing or swapped two windows of the wrong session.
+                        // Refuse it the way move-window does (#602 follow up).
+                        for spec in [src.as_deref(), Some(dst.as_str())].into_iter().flatten() {
+                            if let Some(s) = crate::commands::foreign_session_in_spec(&app, spec) {
+                                return Err(crate::commands::cross_session_refusal("swap-window", &s));
+                            }
+                        }
+                        let spos = match src.as_deref() {
+                            Some(s) => app.resolve_window_spec(s, false)?.pos()
+                                .ok_or_else(|| format!("can't find window: {}", s))?,
+                            None => app.active_idx,
+                        };
+                        let tpos = app.resolve_window_spec(&dst, false)?.pos()
+                            .ok_or_else(|| format!("can't find window: {}", dst))?;
+                        Ok((spos, tpos))
+                    })();
+                    match resolved {
+                        Err(msg) => {
+                            let shown = if msg.starts_with("swap-window:") { msg.clone() } else { format!("swap-window: {}", msg) };
+                            app.status_message = Some((shown, Instant::now(), None));
+                            state_dirty = true;
+                            let _ = resp.send(Err(msg));
+                        }
+                        Ok((spos, tpos)) => {
+                            if spos != tpos {
+                                app.windows.swap(spos, tpos);
+                                // tmux only re-selects WITH -d, and it selects the
+                                // DESTINATION index (cmd-swap-window.c), which now
+                                // holds the window that used to be the source.
+                                if detach && tpos < app.windows.len() {
+                                    let prev = app.active_idx;
+                                    if prev != tpos {
+                                        app.last_window_idx = prev;
+                                        app.active_idx = tpos;
+                                    }
+                                }
+                                resize_all_panes(&mut app);
+                            }
+                            // The window LIST changed even though no pane
+                            // content did, so the dump-state fast path would
+                            // answer "NC" and the attached client would keep
+                            // rendering the old order (#601).
+                            state_dirty = true;
+                            meta_dirty = true;
+                            // psmux extension, symmetric with after-swap-pane,
+                            // which has fired since long before #691 while
+                            // after-swap-window fired nothing. Upstream tmux
+                            // gives neither command a hook (cmd-swap-window.c
+                            // `.flags = 0`, and no swap-window entry in
+                            // options-table.c's after hook list), so docs must
+                            // call both psmux's own.
+                            hook_event = Some("after-swap-window");
+                            let _ = resp.send(Ok(()));
+                        }
+                    }
+                }
+                // copied from run_server (server/mod.rs at 6048ad78, the three
+                // RenameSession arms). #798 round 22: the registry rename, so
+                // the session's files, its port, `ls` and every name lookup
+                // follow it. What run_server keeps in its own locals (the
+                // single name guard) and what the shared server keeps for each
+                // session (its peer entry: name, base, job identity) are held
+                // by the loop, which moves them after this request
+                // (`lp.renamed`, `server::run_request`). A grouped session keeps
+                // its group's name, as in tmux (session_group is not renamed).
+                CtrlReq::RenameSession(name) if crate::session::reserved_session_name_error(
+                    app.socket_name.as_deref(), &name,
+                ).is_some() => {
+                    // Discussion #844: the new name would read back as a
+                    // session of another namespace. Nothing is renamed.
+                    let msg = crate::session::reserved_session_name_error(app.socket_name.as_deref(), &name).unwrap_or_default();
+                    app.status_message = Some((msg, std::time::Instant::now(), None));
+                    state_dirty = true;
+                }
+                // The base the session gets is always the prefixed name: a new
+                // name `ns__x` under -L ns lands at `ns__ns__x` (discussion
+                // #844), so that is what must be free.
+                CtrlReq::RenameSession(name) if crate::session::rename_blocker(
+                    &app.port_file_base(),
+                    &crate::session::session_name_base(app.socket_name.as_deref(), &name),
+                ).is_some() => {
+                    // tmux: `duplicate session: NAME`, and nothing is renamed.
+                    // Writing our files over a live session's orphaned it
+                    // (issue #774 covers the case-only spelling of this).
+                    app.status_message = Some((format!("duplicate session: {}", name), std::time::Instant::now(), None));
+                    state_dirty = true;
+                }
+                CtrlReq::RenameSession(name) => {
+                    if let Some(cmds) = app.hooks.get("before-rename-session") { let cmds = cmds.clone(); crate::commands::run_hook_commands(&mut app, &cmds); }
+                    let old_path = crate::paths::port_file(&app.port_file_base());
+                    let old_keypath = crate::paths::key_file(&app.port_file_base());
+                    // Compute new port file base with socket_name prefix
+                    let new_base = if let Some(ref sn) = app.socket_name {
+                        format!("{}__{}" , sn, name)
+                    } else {
+                        name.clone()
+                    };
+                    let new_path = crate::paths::port_file(&new_base);
+                    let new_keypath = crate::paths::key_file(&new_base);
+                    if let Some(port) = app.control_port {
+                        let _ = std::fs::remove_file(&old_path);
+                        // Write this server's OWN in-memory key, NOT a copy of the
+                        // old .key file. Under warm-server replenish churn the
+                        // __warm__.key file may have been overwritten by a LATER warm
+                        // server, so copying it would give the renamed/claimed session
+                        // a key that does not match this server (seen as "Invalid
+                        // session key" on a later command). app.session_key is correct.
+                        let _ = std::fs::remove_file(&old_keypath);
+                        let _ = std::fs::write(&new_keypath, &app.session_key);
+                        // The activity stamp follows the session across the rename
+                        // (issue #603); it must move BEFORE remove_session_id_file
+                        // drops the old base's stamp with its .sid/.pid.
+                        crate::session::carry_session_activity_file(&app.port_file_base(), &new_base);
+                        // Rename .sid file to match new session name
+                        crate::session::remove_session_id_file(&app.port_file_base());
+                        crate::session::write_session_id_file(&new_base, app.session_id);
+                        // Re-anchor the PID sentinel to the new base (issue #448):
+                        // remove_session_id_file above dropped the old .pid.
+                        crate::session::write_session_pid_file(&new_base, std::process::id());
+                        // The new .port file goes LAST: it is the readiness beacon an
+                        // attaching client polls for, so the .key/.sid/.pid it will
+                        // read next must already exist when it appears (issue #496).
+                        // Entries left under another spelling take this one (#774).
+                        crate::session::heal_registry_spelling(&new_base);
+                        let _ = std::fs::write(&new_path, port.to_string());
+                    }
+                    app.session_name = name;
+                    // shared: the loop moves the single name guard (#505) and
+                    // the peer entry onto the new name after this request.
+                    lp.renamed = true;
+                    // Update env so run-shell/hooks from this server target the new name
+                    env::set_var("PSMUX_TARGET_SESSION", app.port_file_base());
+                    // The name travels in every frame (`session_name`), and
+                    // nothing else a rename touches moves combined_data_version,
+                    // so without this an idle client was answered "NC" forever
+                    // and its status line kept the old name (#759). Same as
+                    // RenameWindow, which tmux redraws with server_status_*.
+                    meta_dirty = true;
+                    hook_event = Some("after-rename-session");
+                }
                 // shared: everything else step 2 does not handle. A one shot
                 // command for it was refused by the router already, so what
                 // arrives here is an attached client's request (a binding,
@@ -3612,6 +3855,13 @@ pub(crate) fn dispatch(
         if let Some(event) = hook_event {
             let cmds: Vec<String> = app.hooks.get(event).cloned().unwrap_or_default();
             crate::commands::run_hook_commands(&mut app, &cmds);
+        }
+        // copied from run_server (server/mod.rs at 6048ad78, the control mode
+        // notification of after-rename-session), #798 round 22: a -CC client
+        // of the renamed session is told its new name.
+        if hook_event == Some("after-rename-session") && !app.control_clients.is_empty() {
+            let name = app.session_name.clone();
+            control::emit_notification(&app, crate::types::ControlNotification::SessionRenamed { name });
         }
         temp_target::restore_temp_focus(&mut app, &mut temp_focus_restore);
         control::sync_window_changes(&mut app);
