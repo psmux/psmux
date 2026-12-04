@@ -133,11 +133,11 @@ fn the_commands_still_refused_are_the_documented_ones() {
     assert_eq!(
         refused,
         vec![
-            "attach-session", "choose-buffer", "clear-prompt-history", "customize-mode",
-            "detach-client", "display-menu", "display-popup", "if-shell", "link-window",
+            "attach-session", "clear-prompt-history",
+            "detach-client", "link-window",
             "lock-client", "lock-server", "lock-session", "new-session",
-            "pipe-pane", "run-shell", "show-prompt-history", "start-server",
-            "suspend-client", "unlink-window", "wait-for",
+            "show-prompt-history", "start-server",
+            "suspend-client", "unlink-window",
         ]
     );
     // an alias is refused or served with its command

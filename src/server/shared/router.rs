@@ -74,6 +74,20 @@ pub const SUPPORTED: &[&str] = &[
     // a sourced file runs in the session it was sent to, and its server wide
     // writes in every session (`shared::source`)
     "source-file", "source",
+    // round 22 (#798): served as in the default mode. run-shell's job runs as
+    // the session whose listener the line came in on (`serve_session_connection`
+    // sets the job identity); wait-for channels are the server's
+    // (`shared::wait_for`); if-shell's branches are checked like any line
+    // (`first_unsupported_aliased`), because the protocol handler runs the
+    // chosen one in place, past this check.
+    "run-shell", "run",
+    "if-shell", "if",
+    "wait-for", "wait",
+    "pipe-pane", "pipep",
+    "display-menu", "menu",
+    "display-popup", "popup",
+    "choose-buffer", "chooseb",
+    "customize-mode",
     // listings
     "list-windows", "lsw",
     "list-panes", "lsp",
@@ -131,6 +145,10 @@ pub fn first_unsupported(line: &str) -> Option<String> {
 /// in under a supported name, nor can `'lw=list-windows ; resize-pane -Z'`
 /// after a supported one. `alias` maps a command name to its alias value.
 pub fn first_unsupported_aliased(line: &str, alias: impl Fn(&str) -> Option<String>) -> Option<String> {
+    first_unsupported_in(line, &alias)
+}
+
+fn first_unsupported_in(line: &str, alias: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     for part in crate::config::split_chained_commands_pub(line.trim()) {
         let words = crate::commands::parse_command_line(&part);
         let Some(name) = words.into_iter().next() else { continue };
@@ -144,8 +162,82 @@ pub fn first_unsupported_aliased(line: &str, alias: impl Fn(&str) -> Option<Stri
         if let Some(name) = names.into_iter().find(|name| !is_supported(name)) {
             return Some(name);
         }
+        // round 22: an if-shell's branches, aliases applied the same way.
+        for branch in if_shell_branches_of(&part, alias) {
+            if let Some(name) = first_unsupported_in(&branch, alias) {
+                return Some(name);
+            }
+        }
     }
     None
+}
+
+/// The branch command lines of the if-shell commands in one command (its
+/// alias value's commands when it is an alias), the true one and the false
+/// one, as the protocol handler reads them (connection.rs `if_shell_parts`:
+/// flags before the first operand, `{ ... }` blocks as one operand). The
+/// condition is a shell command (or a format with -F), not a command line.
+fn if_shell_branches_of(command: &str, alias: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let words = crate::commands::parse_command_line(command);
+    let Some(name) = words.first() else { return Vec::new() };
+    let commands: Vec<Vec<String>> = match alias(name) {
+        Some(value) => crate::config::split_chained_commands_pub(&value)
+            .iter()
+            .map(|c| crate::commands::parse_command_line(c))
+            .collect(),
+        None => vec![words],
+    };
+    let mut out = Vec::new();
+    for words in commands {
+        if matches!(words.first().map(String::as_str), Some("if-shell" | "if")) {
+            out.extend(if_shell_branches(&words[1..]));
+        }
+    }
+    out
+}
+
+/// The true and false branches of if-shell's words (after the name).
+pub fn if_shell_branches(args: &[String]) -> Vec<String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut block: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        i += 1;
+        if depth == 0 {
+            if a == "{" {
+                depth = 1;
+                block.clear();
+            } else if positional.is_empty() && a.len() > 1 && a.starts_with('-') && a != "--" {
+                // getopt: -t takes a value (the rest of the word or the next one)
+                if a.ends_with('t') && !a[1..a.len() - 1].contains('t') {
+                    i += 1;
+                }
+            } else if positional.is_empty() && a == "--" {
+                continue;
+            } else {
+                positional.push(a.to_string());
+            }
+            continue;
+        }
+        match a {
+            "{" => {
+                depth += 1;
+                block.push(a.to_string());
+            }
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    positional.push(block.join(" "));
+                } else {
+                    block.push(a.to_string());
+                }
+            }
+            _ => block.push(crate::util::quote_arg_if_needed(a)),
+        }
+    }
+    positional.into_iter().skip(1).take(2).collect()
 }
 
 /// The flag letters of a command's leading options, values skipped.

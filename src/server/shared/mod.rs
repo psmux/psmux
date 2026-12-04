@@ -46,6 +46,7 @@ mod moves;
 mod refused;
 mod server;
 mod source;
+mod wait_for;
 
 /// The name of the environment switch.
 pub const ENV_VAR: &str = "PSMUX_SERVER_MODE";
@@ -491,6 +492,24 @@ pub fn set_on_running_per_session_server(value: &str) -> Result<(), String> {
         Err(()) => Err(format!("unknown value: {}", value.trim())),
     }
 }
+
+/// The `set` line that carries a customize-mode edit (`value`) or reset to
+/// default (`None`) of option `name` to the other sessions of the shared
+/// server (round 22): `set -s` for a server option, `set -g` for the rest,
+/// as tmux's customize-mode writes the global options.
+pub(crate) fn customize_write(_app: &crate::types::AppState, name: &str, value: Option<&str>) -> String {
+    let server = crate::server::option_catalog::option_definition(name)
+        .is_some_and(|d| d.scope.as_str() == "server");
+    let flag = if server { "-s" } else { "-g" };
+    match value {
+        Some(v) => format!("set {} {} {}", flag, crate::util::quote_arg_if_needed(name), crate::util::quote_arg_if_needed(v)),
+        None => format!("set {}u {}", flag, crate::util::quote_arg_if_needed(name)),
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_menus_shell.rs"]
+mod tests_issue798_shared_menus_shell;
 
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_server_mode_switch.rs"]

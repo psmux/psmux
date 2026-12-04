@@ -118,7 +118,7 @@ fn supported_and_unsupported_commands() {
         "has-session", "kill-session", "kill-server", "dump-state", "client-attach", "set", "bind"] {
         assert!(router::is_supported(ok), "{ok}");
     }
-    for no in ["link-window", "unlink-window", "new-session", "run-shell", "if-shell"] {
+    for no in ["link-window", "unlink-window", "new-session"] {
         assert!(!router::is_supported(no), "{no}");
     }
     assert_eq!(router::first_unsupported("list-windows -F '#{window_id}'"), None);

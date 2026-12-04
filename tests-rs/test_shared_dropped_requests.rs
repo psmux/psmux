@@ -173,8 +173,7 @@ fn the_ported_commands_run_as_one_shot_commands_too() {
         "load-buffer", "loadb", "show-messages", "showmsgs"] {
         assert!(router::is_supported(ok), "{ok}");
     }
-    for no in ["link-window", "unlink-window", "display-menu", "display-popup",
-        "choose-buffer", "lock-client"] {
+    for no in ["link-window", "unlink-window", "lock-client"] {
         assert!(!router::is_supported(no), "{no}");
     }
 }
@@ -187,8 +186,7 @@ fn the_window_and_client_batch_runs_as_one_shot_commands() {
         assert!(router::is_supported(ok), "BUG: {ok} is still refused");
     }
     // still refused: they need the server wide view or a design decision
-    for no in ["detach-client", "lock-client", "suspend-client", "run-shell",
-        "wait-for", "pipe-pane", "link-window"] {
+    for no in ["detach-client", "lock-client", "suspend-client", "link-window"] {
         assert!(!router::is_supported(no), "{no}");
     }
 }

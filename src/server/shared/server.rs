@@ -1220,6 +1220,26 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
             lp.state_dirty = true;
         }
     }
+    // copied from run_server (server/mod.rs at 6048ad78, the top of its loop):
+    // pipe-pane's input pumps and finished sinks (round 22).
+    service_pipe_panes(app);
+    // copied from run_server (server/mod.rs line 9736 at 6048ad78): a popup
+    // whose command exited closes as -E/-EE/-K say, and the command lines
+    // waiting on it (display-popup from a CLI) return (round 22).
+    if !app.popup_waiters.is_empty() {
+        crate::popup::note_popup_exit(app);
+    }
+    if let Mode::PopupMode { ref mut popup_pane, close, .. } = app.mode {
+        let should_close = match popup_pane {
+            Some(ref mut pane) => matches!(pane.child.try_wait(), Ok(Some(status)) if close.closes_on_exit(status.exit_code())),
+            None => false,
+        };
+        if should_close {
+            app.mode = Mode::Passthrough;
+            lp.state_dirty = true;
+        }
+    }
+    crate::popup::settle_popup_waiters(app);
     // Reap exited floating panes (copied).
     for win in app.windows.iter_mut() {
         if win.floating.is_empty() { continue; }
