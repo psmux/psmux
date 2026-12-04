@@ -6744,15 +6744,34 @@ match cmd {
         if !persistent && pending_chain.is_empty() { break; }
     }
     "wait-for" => {
-        let lock = args.iter().any(|a| *a == "-L");
-        let signal = args.iter().any(|a| *a == "-S");
-        let unlock = args.iter().any(|a| *a == "-U");
-        let channel = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"").to_string();
+        // Flags as getopt reads them, so `wait-for -S -- -name` names `-name`.
+        let (flags, at) = crate::cli::options_and_operand_start("wait-for", &args);
+        let lock = flags.contains('L');
+        let signal = flags.contains('S');
+        let unlock = flags.contains('U');
+        let channel = args.get(at).map(|a| a.to_string()).unwrap_or_default();
         let op = if lock { WaitForOp::Lock }
             else if signal { WaitForOp::Signal }
             else if unlock { WaitForOp::Unlock }
             else { WaitForOp::Wait };
-        let _ = tx.send(CtrlReq::WaitFor(channel, op));
+        // A one-shot `wait-for ch` or a queued `-L` holds its reply (and the
+        // rest of its list) until the channel releases it; the CLI reads to
+        // EOF. An attached client's prompt or binding never blocks: a wait
+        // that would queue is dropped there.
+        let block = !persistent && matches!(op, WaitForOp::Wait | WaitForOp::Lock);
+        if block {
+            // A server exit must not wait for a parked connection.
+            release_one_shot();
+        }
+        let waiter = crate::server::wait_for::Waiter::new();
+        if tx.send(CtrlReq::WaitFor(channel, op, waiter.clone())).is_ok() {
+            let sock = r.get_ref();
+            let outcome = waiter.wait(block, crate::server::wait_for::CLIENT_CHECK_TICK,
+                &mut || crate::server::wait_for::peer_gone(sock));
+            if let crate::server::wait_for::WaitState::Failed(msg) = outcome {
+                let _ = writeln!(write_stream, "ERROR: {}", msg);
+            }
+        }
     }
     "display-menu" | "menu" => {
         let mut x_pos: Option<i16> = None;
@@ -9198,14 +9217,25 @@ fn dispatch_control_command(
             true
         }
         "wait-for" | "wait" => {
-            let op = if args.iter().any(|a| *a == "-L") { WaitForOp::Lock }
-                     else if args.iter().any(|a| *a == "-U") { WaitForOp::Unlock }
-                     else if args.iter().any(|a| *a == "-S") { WaitForOp::Signal }
+            let (flags, at) = crate::cli::options_and_operand_start("wait-for", args);
+            let op = if flags.contains('L') { WaitForOp::Lock }
+                     else if flags.contains('U') { WaitForOp::Unlock }
+                     else if flags.contains('S') { WaitForOp::Signal }
                      else { WaitForOp::Wait };
-            if let Some(channel) = args.iter().find(|a| !a.starts_with('-')) {
-                let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op));
+            // A control client's queue does not stop here: the request is
+            // applied, and a wait that would queue is dropped.
+            let mut reply = String::new();
+            if let Some(channel) = args.get(at) {
+                let waiter = crate::server::wait_for::Waiter::new();
+                if tx.send(CtrlReq::WaitFor(channel.to_string(), op, waiter.clone())).is_ok() {
+                    if let crate::server::wait_for::WaitState::Failed(msg) =
+                        waiter.wait(false, Duration::from_secs(5), &mut || false)
+                    {
+                        reply = format!("\u{0001}ERR\u{0001}{}", msg);
+                    }
+                }
             }
-            let _ = resp_tx.send(String::new());
+            let _ = resp_tx.send(reply);
             true
         }
         "refresh-client" | "refresh" => {

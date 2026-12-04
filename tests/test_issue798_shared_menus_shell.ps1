@@ -160,12 +160,18 @@ try {
     $o = One wait-for -S -t '=B' r22ch; $rc = $LASTEXITCODE
     $od = DOne wait-for -S -t '=A' r22ch; $drc = $LASTEXITCODE
     Check ($rc -eq 0 -and $o -eq '' -and $rc -eq $drc -and $o -eq $od) "CLI wait-for -S as in the default mode" "shared rc=$rc '$o' default rc=$drc '$od'"
-    # Measured, not tmux: the default mode's `wait-for ch` returns at once
-    # (no waiter is registered), so the shared mode's does too.
-    $sw = [Diagnostics.Stopwatch]::StartNew(); $o = One wait-for -t '=A' r22none; $sms = $sw.ElapsedMilliseconds
-    $sw = [Diagnostics.Stopwatch]::StartNew(); $od = DOne wait-for -t '=A' r22none; $dms = $sw.ElapsedMilliseconds
-    Write-Host "    wait-for on an unsignalled channel returned after: shared $sms ms, default $dms ms"
-    Check (($sms -lt 2500) -eq ($dms -lt 2500)) "wait-for blocks (or not) as in the default mode" "shared $sms ms default $dms ms"
+    # `wait-for ch` blocks until `-S ch` in both modes (PR #968), and the
+    # shared server's channel is the server's: a -S through B wakes A's waiter.
+    $env:PSMUX_SERVER_MODE = "shared"
+    $ws = Start-Process $Exe -ArgumentList '-L', $ns, 'wait-for', '-t', '=A', 'r22none' -PassThru -WindowStyle Hidden
+    Remove-Item Env:\PSMUX_SERVER_MODE -EA SilentlyContinue
+    $wd = Start-Process $Exe -ArgumentList '-L', $nsd, 'wait-for', '-t', '=A', 'r22none' -PassThru -WindowStyle Hidden
+    $pendS = -not $ws.WaitForExit(1500); $pendD = -not $wd.WaitForExit(100)
+    $null = One wait-for -S -t '=B' r22none
+    $null = DOne wait-for -S -t '=A' r22none
+    $doneS = $ws.WaitForExit(5000); $doneD = $wd.WaitForExit(5000)
+    Check ($pendS -and $pendD -and $doneS -and $doneD -and $ws.ExitCode -eq 0 -and $wd.ExitCode -eq 0) "wait-for blocks until -S as in the default mode; a -S through B wakes A's waiter" "pending shared=$pendS default=$pendD released shared=$doneS default=$doneD"
+    foreach ($w in $ws, $wd) { if (-not $w.HasExited) { $w.Kill() } }
 
     Write-Host "`n-- pipe-pane --" -ForegroundColor Yellow
     $logA = Join-Path $files 'pipeA.log'; $logB = Join-Path $files 'pipeB.log'

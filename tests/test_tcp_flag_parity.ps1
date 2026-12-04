@@ -555,6 +555,7 @@ Send-TcpAndVerify "chain 3 commands" 'set-option -g @c1 x \; set-option -g @c2 y
 Write-Host "`n=== 29. WAIT-FOR FLAGS ===" -ForegroundColor Cyan
 
 Send-TcpAndVerify "wait-for -S signal" 'wait-for -S tcp_chan'
+Send-TcpAndVerify "wait-for -L lock" 'wait-for -L tcp_chan'
 Send-TcpAndVerify "wait-for -U unlock" 'wait-for -U tcp_chan'
 
 # ════════════════════════════════════════════════════════════════════════════════
