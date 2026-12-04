@@ -268,11 +268,18 @@ Check ([bool](Get-Process -Id $SRV -EA SilentlyContinue)) "server survived the s
 
 Write-Head "Test 5: kill-server still tears the detached server down cleanly"
 $desc = Get-Descendants $SRV
+# Keep each one's name and start time: a PID freed by a pane that exited can be
+# handed to an unrelated process within the wait, which is not a survivor.
+$descInfo = @{}
+foreach ($d in $desc) { $pp = Get-Process -Id $d -EA SilentlyContinue; if ($pp) { $descInfo[$d] = @{ Name = $pp.ProcessName; Start = $(try { $pp.StartTime } catch { $null }) } } }
 Cleanup-Ns $NS
 for ($i = 0; $i -lt 50 -and (Get-Process -Id $SRV -EA SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
 Check (-not (Get-Process -Id $SRV -EA SilentlyContinue)) "server exited on kill-server" "server $SRV still running after kill-server"
 Start-Sleep -Milliseconds 1500
-$left = @($desc | Where-Object { Get-Process -Id $_ -EA SilentlyContinue })
+$left = @($descInfo.Keys | Where-Object {
+    $pp = Get-Process -Id $_ -EA SilentlyContinue
+    $pp -and $pp.ProcessName -eq $descInfo[$_].Name -and $(try { $pp.StartTime } catch { $null }) -eq $descInfo[$_].Start
+} | ForEach-Object { "$_ ($($descInfo[$_].Name))" })
 Check ($left.Count -eq 0) "no pane process outlived the server" "pane processes still alive: $($left -join ',')"
 $script:Opened += $left
 
