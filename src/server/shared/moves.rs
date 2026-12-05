@@ -3,12 +3,12 @@
 //! break-pane, join-pane, move-pane, move-window and swap-window run in the
 //! shared server with the default mode's arms (copied into `dispatch`), as
 //! long as everything they name is in the session they run in. A move whose
-//! `-s` or `-t` names ANOTHER session of the server is stage 2 of the plan
-//! (an in process move between two `AppState`s) and stays refused exactly as
-//! before this round: a line on a listener gets the `unknown command` reply
-//! (`cross_session_in_line`, checked where the router checks a line), and an
-//! attached client's request puts `not supported in shared server mode yet:
-//! NAME` on its status line (`cross_session_name`, checked in `dispatch`).
+//! `-s` or `-t` names ANOTHER session of the server is stage 2 of the plan,
+//! served since round 23 by the loop before the request reaches `dispatch`
+//! (`server::across`, an in process move between two `AppState`s).
+//! `cross_session_name` stays in `dispatch` as a guard: a request that still
+//! names another session there (none is expected) is refused on the status
+//! line instead of acting on this session's window of the same number.
 //!
 //! A session is named by an explicit session part (`B:1`, `=B:`, `$2:0`), as
 //! `commands::foreign_session_in_spec` reads it for the default mode; a bare
@@ -42,6 +42,11 @@ pub fn move_command(name: &str) -> Option<&'static str> {
 /// (`-ds B:1`), `-sVALUE` and `-s=VALUE` spellings, the flags ending at `--`
 /// or the first operand.
 pub fn source_and_target(words: &[String]) -> Vec<String> {
+    flag_values(words).into_iter().map(|(_, v)| v).collect()
+}
+
+/// `source_and_target` with each value's flag (`s` or `t`).
+pub fn flag_values(words: &[String]) -> Vec<(char, String)> {
     let words = crate::cli::normalize_flag_equals(words.to_vec());
     let Some((name, rest)) = words.split_first() else { return Vec::new() };
     let args = crate::cli::expand_flag_clusters(name, rest);
@@ -57,7 +62,7 @@ pub fn source_and_target(words: &[String]) -> Vec<String> {
         let flag = w[1..].chars().next().unwrap_or('-');
         if w.len() == 2 && crate::cli::flag_takes_value(name, flag) {
             if let (true, Some(v)) = (flag == 's' || flag == 't', args.get(i + 1)) {
-                out.push(v.clone());
+                out.push((flag, v.clone()));
             }
             i += 2;
             continue;
@@ -76,38 +81,6 @@ pub fn session_part(spec: &str) -> Option<String> {
         return (!bare.is_empty()).then(|| s.to_string());
     }
     crate::cli::strip_exact_match_prefix(t).starts_with('$').then(|| t.to_string())
-}
-
-/// The first command of a line (aliases applied, as the router applies them)
-/// that is an in session move naming another session: `names_other(spec)`
-/// says whether a session part names a session of this server other than the
-/// one the line runs in. Its canonical name, for the refusal.
-pub fn cross_session_in_line(
-    line: &str,
-    alias: impl Fn(&str) -> Option<String>,
-    names_other: impl Fn(&str) -> bool,
-) -> Option<String> {
-    let mut commands: Vec<String> = Vec::new();
-    for part in crate::config::split_chained_commands_pub(line.trim()) {
-        let words = crate::commands::parse_command_line(&part);
-        let Some(name) = words.first() else { continue };
-        match alias(name) {
-            Some(value) => commands.extend(crate::config::split_chained_commands_pub(&value)),
-            None => commands.push(part),
-        }
-    }
-    for command in commands {
-        let words = crate::commands::parse_command_line(&command);
-        let Some(canonical) = words.first().and_then(|n| move_command(n)) else { continue };
-        let crosses = source_and_target(&words)
-            .iter()
-            .filter_map(|spec| session_part(spec))
-            .any(|s| names_other(&s));
-        if crosses {
-            return Some(canonical.to_string());
-        }
-    }
-    None
 }
 
 /// The name of an attached client's move request whose `-s` or `-t` names

@@ -70,57 +70,21 @@ fn only_an_explicit_session_part_names_a_session() {
 }
 
 #[test]
-fn a_move_naming_another_session_is_refused_with_its_name() {
-    let none = |_: &str| None;
-    for (line, want) in [
-        ("move-window -s B:0 -t :6", "move-window"),
-        ("movew -s A:1 -t =B:5", "move-window"),
-        ("swap-window -s :0 -t B:1", "swap-window"),
-        ("swapw -t $2:1", "swap-window"),
-        ("break-pane -s B:0.1", "break-pane"),
-        ("break-pane -s :0.1 -t B:4", "break-pane"),
-        ("join-pane -s B:0.1 -t :0", "join-pane"),
-        ("joinp -s :1 -t B:0", "join-pane"),
-        ("move-pane -s B:0.1 -t :0", "move-pane"),
-        ("new-window ; move-window -s B:0", "move-window"),
-        // the CLI's break-pane line: value flags before -s are skipped
-        ("break-pane -d -P -F '#{window_index}:#{window_name}' -n broke -s =B:0.1", "break-pane"),
-    ] {
-        assert_eq!(cross_session_in_line(line, none, other).as_deref(), Some(want), "{line}");
-    }
-}
-
-#[test]
-fn a_move_inside_its_session_is_let_through() {
-    let none = |_: &str| None;
-    for line in [
-        "move-window -s A:2 -t A:7",
-        "move-window -s :2 -t :7",
-        "move-window -r",
-        "swap-window -s 1 -t 2",
-        "break-pane -d -n x",
-        "join-pane -s %3 -t @2",
-        "join-pane -s w1 -t :0",
-        "move-pane -s Bogus:1 -t :0", // names no session of the server: the handler's error
-        "rename-session B",
-        "swap-pane -s B:0 -t :0", // not one of these commands
-        "link-window -s B:0 -t :3",
-    ] {
-        assert_eq!(cross_session_in_line(line, none, other), None, "{line}");
-    }
-}
-
-#[test]
-fn an_alias_cannot_carry_a_cross_session_move_in() {
-    let alias = |name: &str| match name {
-        "mv" => Some("move-window -s B:0 -t :4".to_string()),
-        "two" => Some("list-windows ; swap-window -s :1 -t B:1".to_string()),
-        "ok" => Some("move-window -r".to_string()),
-        _ => None,
-    };
-    assert_eq!(cross_session_in_line("mv", alias, other).as_deref(), Some("move-window"));
-    assert_eq!(cross_session_in_line("send-keys x ; two", alias, other).as_deref(), Some("swap-window"));
-    assert_eq!(cross_session_in_line("ok", alias, other), None);
+fn flag_values_say_which_end_each_value_is() {
+    // round 23: a line no longer refuses a move naming another session (the
+    // loop moves it, `server::across`); its ends are read with their flags.
+    assert_eq!(
+        flag_values(&words("move-window -s B:0 -t :6")),
+        vec![('s', "B:0".to_string()), ('t', ":6".to_string())]
+    );
+    assert_eq!(flag_values(&words("swapw -t $2:1")), vec![('t', "$2:1".to_string())]);
+    assert_eq!(flag_values(&words("break-pane -dsB:0.1")), vec![('s', "B:0.1".to_string())]);
+    assert_eq!(
+        flag_values(&words("break-pane -d -P -F '#{window_index}:#{window_name}' -n broke -s =B:0.1")),
+        vec![('s', "=B:0.1".to_string())]
+    );
+    assert_eq!(flag_values(&words("join-pane -- -s B:1")), Vec::<(char, String)>::new());
+    assert!(other("B") && other("=B") && !other("A"));
 }
 
 #[test]
