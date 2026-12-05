@@ -17,6 +17,13 @@ Panels:
   FAILURES    every failed suite with its shard, plus orchestrator warnings
   MILESTONES  tail of -MilestoneLog (agent steps, merges, replies)
 
+NOW (from <StatusDir>\now.txt, written by whoever runs the work): the
+phase on its first line ("phase: ..."), then one line per active job:
+"name | vm | yyyy-MM-dd HH:mm | what it is doing". Each job shows how long
+it has run; a job whose VM is not Running is flagged. VMS: every
+-VMPattern VM's state, CPU and memory, polled by a background thread.
+-MilestoneLog defaults to the path written in <StatusDir>\milestone-log.txt.
+
 Keys: Up/Down select a shard, Tab next sweep (when several run, e.g. the
 shards and a perf run), r reload now, q quit.
 
@@ -35,7 +42,9 @@ param(
     [int]$MilestoneLines = 12,
     [string]$DurationsFile = (Join-Path $PSScriptRoot 'suite_durations.json'),
     [switch]$Once,                      # print one frame to stdout and exit (for tests)
-    [string[]]$RunId                    # follow these run ids instead of the active ones
+    [string[]]$RunId,                   # follow these run ids instead of the active ones
+    [string]$StatusDir = (Join-Path $env:USERPROFILE '.psmux-test-data\status'),
+    [string]$VMPattern = 'psmux-*'
 )
 $ErrorActionPreference = 'Continue'
 try { $Host.UI.RawUI.WindowTitle = $Title } catch { }
@@ -139,6 +148,46 @@ function Get-ActiveRuns {
     return $runs
 }
 
+function Get-NowStatus {
+    $f = Join-Path $StatusDir 'now.txt'
+    $st = [pscustomobject]@{ Phase = ''; Jobs = @(); Age = $null }
+    if (-not (Test-Path $f)) { return $st }
+    $st.Age = ((Get-Date) - (Get-Item $f).LastWriteTime).TotalSeconds
+    foreach ($l in ((Read-Shared $f) -split "`r?`n")) {
+        if (-not $l.Trim() -or $l.TrimStart().StartsWith('#')) { continue }
+        if ($l -match '^\s*phase:\s*(.*)$') { $st.Phase = $Matches[1]; continue }
+        $p = $l -split '\|' | ForEach-Object { $_.Trim() }
+        $since = $null
+        if ($p.Count -ge 3) { try { $since = [datetime]::ParseExact($p[2], 'yyyy-MM-dd HH:mm', $null) } catch { } }
+        $st.Jobs += [pscustomobject]@{ Name = $p[0]; VM = $(if ($p.Count -ge 2) { $p[1] } else { '' }); Since = $since; What = $(if ($p.Count -ge 4) { ($p[3..($p.Count - 1)] -join ' | ') } else { '' }) }
+    }
+    return $st
+}
+
+# VM states come from a background thread: Get-VM takes about 3 s here.
+$vmState = [hashtable]::Synchronized(@{ List = @(); At = $null; Err = $null })
+$vmJob = $null
+if (-not $Once -and (Get-Command Get-VM -ErrorAction SilentlyContinue) -and (Get-Command Start-ThreadJob -ErrorAction SilentlyContinue)) {
+    $vmJob = Start-ThreadJob -ArgumentList $vmState, $VMPattern -ScriptBlock {
+        param($state, $pattern)
+        while ($true) {
+            try {
+                $state.List = @(Get-VM -Name $pattern -ErrorAction Stop | Sort-Object Name | ForEach-Object {
+                    [pscustomobject]@{ Name = $_.Name; State = [string]$_.State; Cpu = $_.CPUUsage; MemGB = [math]::Round($_.MemoryAssigned / 1GB, 1); Up = $_.Uptime } })
+                $state.At = Get-Date; $state.Err = $null
+            } catch { $state.Err = $_.Exception.Message }
+            Start-Sleep -Seconds 10
+        }
+    }
+} elseif ($Once -and (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
+    try { $vmState.List = @(Get-VM -Name $VMPattern -ErrorAction Stop | Sort-Object Name | ForEach-Object {
+        [pscustomobject]@{ Name = $_.Name; State = [string]$_.State; Cpu = $_.CPUUsage; MemGB = [math]::Round($_.MemoryAssigned / 1GB, 1); Up = $_.Uptime } }); $vmState.At = Get-Date } catch { }
+}
+if (-not $MilestoneLog) {
+    $ptr = Join-Path $StatusDir 'milestone-log.txt'
+    if (Test-Path $ptr) { $MilestoneLog = (Get-Content $ptr -Raw).Trim() }
+}
+
 # ---------------------------------------------------------------- drawing
 $R = "$esc[0m"; $B = "$esc[1m"
 $C = @{ frame = "$esc[38;5;67m"; title = "$esc[1;38;5;117m"; ok = "$esc[38;5;114m"; bad = "$esc[1;38;5;203m"; warn = "$esc[38;5;221m"
@@ -187,9 +236,31 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
     $phase = if ($runs.Count) { "sweep $($runSel + 1) of $($runs.Count)" } else { 'no sweep running' }
     $lines.Add($C.hdr + (Fit " $Title   |   $phase   |   $($now.ToString('HH:mm:ss'))   |   window up $(Format-Span ($now - $roundStart).TotalSeconds)" $W) + $R)
     $msH = 0
+    $ns = Get-NowStatus
+    $vmByName = @{}; foreach ($v in $vmState.List) { $vmByName[$v.Name] = $v }
+    $vmCells = @($vmState.List | ForEach-Object {
+        $col = switch ($_.State) { 'Running' { $C.ok } 'Off' { $C.dim } 'Saved' { $C.dim } default { $C.warn } }
+        $extra = if ($_.State -eq 'Running') { " $($_.Cpu)% $($_.MemGB)G" } else { '' }
+        "$B$($_.Name -replace '^psmux-', '')$R $col$($_.State.ToLower())$extra$R" })
+    $vmLine = if ($vmCells.Count) { ($vmCells -join "$($C.dim)  |  $R") } elseif ($vmState.Err) { "$($C.warn)Get-VM: $($vmState.Err)$R" } else { "$($C.dim)(reading Hyper-V...)$R" }
+    $jobRows = @()
+    foreach ($j in $ns.Jobs) {
+        $age = if ($j.Since) { Format-Span ($now - $j.Since).TotalSeconds } else { '?' }
+        $flag = ''
+        if ($j.VM -and $vmByName.Count) {
+            $vmn = if ($vmByName.ContainsKey($j.VM)) { $j.VM } elseif ($vmByName.ContainsKey("psmux-$($j.VM)")) { "psmux-$($j.VM)" } else { $null }
+            if ($vmn -and $vmByName[$vmn].State -ne 'Running') { $flag = "  $($C.bad)VM $($vmByName[$vmn].State.ToLower())$R" }
+        }
+        $jobRows += ("$($C.acc){0,-12}$R {1,-10} $($C.dim)running$R {2,-7} {3}{4}" -f $j.Name, $j.VM, $age, $j.What, $flag)
+    }
+    $phaseTxt = if ($ns.Phase) { $ns.Phase } else { "$($C.dim)(no now.txt in $StatusDir)$R" }
+    $stale = if ($null -ne $ns.Age -and $ns.Age -gt 3600) { "  $($C.warn)(status not updated for $(Format-Span $ns.Age))$R" } else { '' }
     if ($runs.Count -eq 0) {
-        $lines.AddRange([string[]](Box 'STATUS' @('', "$($C.warn)No sweep is running.$R Individual issue work is in progress: see MILESTONES.", "$($C.dim)A sweep started with Invoke-ShardedSweep.ps1 shows up here by itself.$R") $W 5))
+        $body = @("$($C.dim)phase$R  $B$phaseTxt$R$stale", '') + $(if ($jobRows.Count) { $jobRows } else { @("$($C.dim)no active jobs$R") }) + @('', "$($C.dim)VMs$R  $vmLine", "$($C.dim)No sweep is running. A sweep started with Invoke-ShardedSweep.ps1 shows up here by itself.$R")
+        $lines.AddRange([string[]](Box 'NOW' $body $W ($body.Count + 2)))
     } else {
+        $nowBody = @("$($C.dim)phase$R  $B$phaseTxt$R$stale") + @($jobRows | Select-Object -First 3) + @("$($C.dim)VMs$R  $vmLine")
+        $lines.AddRange([string[]](Box 'NOW' $nowBody $W ($nowBody.Count + 2)))
         $run = $runs[$runSel]
         $sum = { param($p) [int](($run.Shards | Measure-Object $p -Sum).Sum) }
         $total = & $sum Total; $done = & $sum Done; $pass = & $sum Pass; $fail = & $sum Fail; $skip = & $sum Skip
@@ -290,5 +361,6 @@ try {
         }
     }
 } finally {
+    if ($vmJob) { Stop-Job $vmJob -ErrorAction SilentlyContinue; Remove-Job $vmJob -Force -ErrorAction SilentlyContinue }
     if (-not $Once) { [Console]::Write("$R$esc[?25h$esc[?1049l") }
 }

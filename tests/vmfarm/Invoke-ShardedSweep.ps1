@@ -44,7 +44,8 @@ param(
     [switch]$KeepNetwork,              # leave the guests' NIC connected (default: unplugged for the run)
     [switch]$KeepRunning,              # leave the shard VMs running afterwards (default: saved, to free host RAM and CPU)
     [switch]$ListHostOnly,
-    [switch]$PlanOnly
+    [switch]$PlanOnly,
+    [switch]$NoTui                      # do not open the progress window
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FarmCommon.ps1')
@@ -84,6 +85,7 @@ function Say([string]$m, [string]$color = 'Gray') {
     Write-Host $l -ForegroundColor $color
 }
 Say "run $RunId, results in $out"
+if (-not $NoTui) { try { $tuiPid = Start-ProgressTui; Say "progress window pid $tuiPid (Show-SweepDashboard.ps1)" } catch { Say "progress window not opened: $($_.Exception.Message)" 'DarkYellow' } }
 
 foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { if (-not (Test-Path (Join-Path $BinDir $b))) { throw "missing $b in $BinDir" } }
 $binVer = & (Join-Path $BinDir 'psmux.exe') -V 2>&1

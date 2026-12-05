@@ -55,6 +55,31 @@ function New-FarmVM {
 }
 
 # Wait until PowerShell Direct answers and the first logon script has finished.
+# Opens the one progress window (Show-SweepDashboard.ps1 in its own console)
+# unless the window named in <status>\tui.pid is still up, so every sweep shows
+# in the same single window and a second sweep never opens another.
+function Start-ProgressTui {
+    $statusDir = Join-Path $env:USERPROFILE '.psmux-test-data\status'
+    New-Item -ItemType Directory -Force $statusDir | Out-Null
+    $pidFile = Join-Path $statusDir 'tui.pid'
+    if (Test-Path $pidFile) {
+        foreach ($id in ((Get-Content $pidFile -Raw) -split '\D+' | Where-Object { $_ })) {
+            $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+            if ($p -and $p.CommandLine -match 'Show-SweepDashboard|psmux-progress-tui') { return [int]$id }
+        }
+    }
+    $launcher = Join-Path $statusDir 'psmux-progress-tui.ps1'
+    $tui = Join-Path $PSScriptRoot 'Show-SweepDashboard.ps1'
+    Set-Content $launcher -Encoding UTF8 -Value @(
+        'try { $r = $Host.UI.RawUI; $r.BufferSize = [Management.Automation.Host.Size]::new(150, 52); $r.WindowSize = [Management.Automation.Host.Size]::new(150, 52) } catch { }',
+        "& '$tui' -Title 'psmux MASTER PROGRESS'")
+    $c = Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcher`"" -PassThru
+    Start-Sleep -Milliseconds 1500
+    $kid = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($c.Id)" -ErrorAction SilentlyContinue | Select-Object -First 1).ProcessId
+    Set-Content $pidFile "$kid $($c.Id)"
+    return $kid
+}
+
 function Wait-FarmGuest {
     param([Parameter(Mandatory)] [string]$Name, [int]$TimeoutSec = 1800, [string]$Marker = 'C:\vmfarm-firstlogon.done')
     $cred = Get-FarmCredential
