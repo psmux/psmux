@@ -5153,7 +5153,16 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         }
                     }
                 }
-                if !effective_src.is_empty() && !effective_tgt.is_empty()
+                // #798 round 23: two sessions of one shared server. The server
+                // moves the pane in process, so the line goes to it as for one
+                // session, its -s naming the source session.
+                let shared_source = if !effective_src.is_empty() && !effective_tgt.is_empty()
+                    && !crate::session::same_session_identity(l_socket_name.as_deref(), &effective_src, &effective_tgt)
+                {
+                    crate::server::shared::cli_join_in_process(l_socket_name.as_deref(), &effective_src, &effective_tgt, &source_spec)
+                } else { None };
+                let source_spec = shared_source.clone().unwrap_or(source_spec);
+                if shared_source.is_none() && !effective_src.is_empty() && !effective_tgt.is_empty()
                     && !crate::session::same_session_identity(l_socket_name.as_deref(), &effective_src, &effective_tgt)
                 {
                     // Cross-session join-pane: orchestrate via TCP. The window
