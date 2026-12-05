@@ -26,7 +26,9 @@
 #   wakes/s <= $MaxWakesPerSec, hard. The server loop itself still ticks at
 #     16 ms while a client is attached (about 62 wakes/s); the two polls this
 #     test exists for added about 300. 150 fails either poll coming back.
-#   cpu % <= $MaxCpuPct, hard when the machine was quiet, else a warning.
+#   cpu % is recorded and only WARNED above $MaxCpuPct: at this size it moves
+#     with the guest (the fix read 0.86 to 1.24 percent, master 1.24 to 3.49,
+#     in one interleaved run), which is the jitter a gate must not fail on.
 #
 # Isolation: private PSMUX_DATA_DIR, its own -L namespace, kill-server -L only,
 # the client closed by PID. Writes idle-attached-cpu-*.json to the metrics dir.
@@ -154,9 +156,8 @@ if ($cpus.Count -gt 0) {
         if ($wk.p50 -le $MaxWakesPerSec) { Write-Pass "idle server wakes p50 $($wk.p50)/s within $MaxWakesPerSec/s" }
         else { Write-Fail "idle server wakes p50 $($wk.p50)/s exceeds $MaxWakesPerSec/s: a connection thread is polling" }
     } else { Write-Info "thread counters unreadable here; wakes not judged" }
-    if ($cp.p50 -le $MaxCpuPct) { Write-Pass "idle server cpu p50 $($cp.p50)% of one core within $MaxCpuPct%" }
-    elseif ($quiet) { Write-Fail "idle server cpu p50 $($cp.p50)% of one core exceeds $MaxCpuPct%" }
-    else { Write-Warn "idle server cpu p50 $($cp.p50)% of one core exceeds $MaxCpuPct% on a loaded machine" }
+    if ($cp.p50 -le $MaxCpuPct) { Write-Info "idle server cpu p50 $($cp.p50)% of one core (warn above $MaxCpuPct%)" }
+    else { Write-Warn "idle server cpu p50 $($cp.p50)% of one core is above $MaxCpuPct% (recorded, not judged)" }
 } elseif ($script:TestsFailed -eq 0) {
     Write-Fail "no window was measured"
 }
