@@ -166,25 +166,111 @@ pub fn version_text(v: Version) -> String {
 pub trait Inspect {
     /// The file version, `None` when the file has no version resource.
     fn version(&self, file: &Path) -> Option<Version>;
-    /// `Ok(signer subject)` for a valid, trusted Authenticode signature,
-    /// `Err(why)` otherwise.
-    fn signer(&self, file: &Path) -> Result<String, String>;
+    /// `Ok(signer subject)` for a valid, trusted Authenticode signature
+    /// chained to a Microsoft root, `Err(why)` otherwise. `held` is the
+    /// file, open and locked by [`hold_file`]: the real check reads THAT
+    /// handle, so what is verified is what is later loaded.
+    fn signer(&self, file: &Path, held: &Held) -> Result<String, String>;
 }
 
-/// Check one pair directory. `Ok(version of conpty.dll)` when both files are
-/// present, at least `min`, and signed by Microsoft; `Err(reason)` otherwise.
-pub fn evaluate_pair(dir: &Path, inspect: &dyn Inspect, min: (u16, u16)) -> Result<Version, String> {
+/// One pair file, open for reading with sharing for READ only, so while it is
+/// held nobody can write it, delete it, rename it, or rename any folder above
+/// it (NTFS refuses to rename a directory with a child open without
+/// FILE_SHARE_DELETE). That closes the window between the signature check and
+/// the load, and keeps OpenConsole.exe, which conpty.dll starts again for
+/// every new pane, the same file for as long as the server uses the pair.
+#[derive(Debug)]
+pub struct Held {
+    /// The file's final path from its handle (`\\?\C:\...`), links and
+    /// junctions resolved. conpty.dll is loaded by this path.
+    pub final_path: PathBuf,
+    #[allow(dead_code)]
+    file: std::fs::File,
+}
+
+impl Held {
+    #[cfg(windows)]
+    pub fn raw_handle(&self) -> isize {
+        use std::os::windows::io::AsRawHandle;
+        self.file.as_raw_handle() as isize
+    }
+}
+
+/// Open `file` locked (see [`Held`]). A reparse point is followed: the lock is
+/// on the target, and `final_path` names it.
+pub fn hold_file(file: &Path) -> Result<Held, String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0x0000_0001); // FILE_SHARE_READ only
+    }
+    let f = o.open(file).map_err(|e| format!("cannot open it locked ({})", e))?;
+    if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err("is not a file".into());
+    }
+    let final_path = final_path_of(&f).unwrap_or_else(|| file.to_path_buf());
+    Ok(Held { final_path, file: f })
+}
+
+#[cfg(windows)]
+fn final_path_of(f: &std::fs::File) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buf = vec![0u16; 1024];
+    loop {
+        let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
+        }
+        buf.resize(n + 1, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn final_path_of(_f: &std::fs::File) -> Option<PathBuf> {
+    None
+}
+
+/// A pair that passed [`evaluate_pair`], its files still held.
+#[derive(Debug)]
+pub struct Pair {
+    /// conpty.dll's file version.
+    pub version: Version,
+    /// conpty.dll's final path, what gets loaded.
+    pub dll: PathBuf,
+    /// conpty.dll and OpenConsole.exe, locked.
+    pub held: Vec<Held>,
+}
+
+/// Check one pair directory. `Ok(pair)` when both files are present, at
+/// least `min`, and signed by Microsoft, both still open and locked;
+/// `Err(reason)` otherwise. The directory must be an absolute path (a
+/// relative one would depend on the server's working directory), and both
+/// files must sit in the same final directory (conpty.dll starts the
+/// OpenConsole.exe beside its own module).
+pub fn evaluate_pair(dir: &Path, inspect: &dyn Inspect, min: (u16, u16)) -> Result<Pair, String> {
+    if !dir.is_absolute() {
+        return Err("not an absolute path".into());
+    }
     let mut dll_version = None;
+    let mut held: Vec<Held> = Vec::new();
     for name in ["conpty.dll", "OpenConsole.exe"] {
         let f = dir.join(name);
         if !f.is_file() {
             return Err(format!("{} missing", name));
         }
-        let v = inspect.version(&f).ok_or_else(|| format!("{} has no file version", name))?;
+        let h = hold_file(&f).map_err(|e| format!("{} {}", name, e))?;
+        let v = inspect.version(&h.final_path).ok_or_else(|| format!("{} has no file version", name))?;
         if (v.0, v.1) < min {
             return Err(format!("{} {} is older than {}.{}", name, version_text(v), min.0, min.1));
         }
-        match inspect.signer(&f) {
+        match inspect.signer(&h.final_path, &h) {
             Ok(s) if s == MICROSOFT_SIGNER => {}
             Ok(s) => return Err(format!("{} is signed by {:?}, not {}", name, s, MICROSOFT_SIGNER)),
             Err(e) => return Err(format!("{} signature: {}", name, e)),
@@ -192,53 +278,86 @@ pub fn evaluate_pair(dir: &Path, inspect: &dyn Inspect, min: (u16, u16)) -> Resu
         if name == "conpty.dll" {
             dll_version = Some(v);
         }
+        held.push(h);
     }
-    dll_version.ok_or_else(|| "conpty.dll has no file version".into())
+    let parent_of = |h: &Held| h.final_path.parent().map(Path::to_path_buf);
+    if !same_opt_path(parent_of(&held[0]).as_deref(), parent_of(&held[1]).as_deref()) {
+        return Err("conpty.dll and OpenConsole.exe resolve to different folders".into());
+    }
+    let version = dll_version.ok_or_else(|| "conpty.dll has no file version".to_string())?;
+    Ok(Pair { version, dll: held[0].final_path.clone(), held })
 }
 
+/// The held files of a chosen pair. Clone and equality ignore them (two
+/// resolutions are equal when they choose the same thing).
+#[derive(Debug, Clone, Default)]
+pub struct HeldFiles(pub Option<std::sync::Arc<Vec<Held>>>);
+
+impl PartialEq for HeldFiles {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for HeldFiles {}
+
 /// The outcome of resolving the option.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Resolution {
     /// The pair directory to load, `None` for the inbox host.
     pub dir: Option<PathBuf>,
+    /// conpty.dll's final path inside `dir`, what gets loaded.
+    pub dll: Option<PathBuf>,
     pub version: Option<Version>,
     /// One line for `#{conpty_host_reason}`.
     pub reason: String,
+    /// The chosen pair's files, locked until the process ends once loaded.
+    pub held: HeldFiles,
+}
+
+impl Resolution {
+    fn inbox(reason: String) -> Self {
+        Resolution { reason, ..Default::default() }
+    }
+    fn chose(dir: PathBuf, pair: Pair, reason: String) -> Self {
+        Resolution { dir: Some(dir), dll: Some(pair.dll), version: Some(pair.version), reason, held: HeldFiles(Some(std::sync::Arc::new(pair.held))) }
+    }
 }
 
 /// Decide what a setting resolves to. Pure apart from what `inspect` and the
 /// file system under `roots` say. `env_dir` is `PSMUX_CONPTY_DIR`, which wins.
 pub fn resolve(setting: &Setting, env_dir: Option<&Path>, roots: &Roots, inspect: &dyn Inspect, min: (u16, u16)) -> Resolution {
     if let Some(d) = env_dir {
-        return Resolution { dir: None, version: None, reason: format!("PSMUX_CONPTY_DIR={} chooses the host", d.display()) };
+        return Resolution::inbox(format!("PSMUX_CONPTY_DIR={} chooses the host", d.display()));
     }
     match setting {
-        Setting::Inbox => Resolution { dir: None, version: None, reason: "conpty-host is inbox".into() },
+        Setting::Inbox => Resolution::inbox("conpty-host is inbox".into()),
         Setting::Dir(d) => match evaluate_pair(d, inspect, min) {
-            Ok(v) => Resolution { dir: Some(d.clone()), version: Some(v), reason: format!("conpty-host {} (OpenConsole {})", d.display(), version_text(v)) },
-            Err(e) => Resolution { dir: None, version: None, reason: format!("conpty-host {} refused: {}; using inbox", d.display(), e) },
+            Ok(p) => {
+                let reason = format!("conpty-host {} (OpenConsole {})", d.display(), version_text(p.version));
+                Resolution::chose(d.clone(), p, reason)
+            }
+            Err(e) => Resolution::inbox(format!("conpty-host {} refused: {}; using inbox", d.display(), e)),
         },
         Setting::Auto => {
-            let mut best: Option<(&'static str, PathBuf, Version)> = None;
+            let mut best: Option<(&'static str, PathBuf, Pair)> = None;
             let mut refused: Vec<String> = Vec::new();
             for (label, d) in candidate_dirs(roots) {
                 match evaluate_pair(&d, inspect, min) {
-                    Ok(v) => {
-                        if best.as_ref().map_or(true, |(_, _, bv)| v > *bv) {
-                            best = Some((label, d, v));
+                    Ok(p) => {
+                        if best.as_ref().map_or(true, |(_, _, b)| p.version > b.version) {
+                            best = Some((label, d, p));
                         }
                     }
                     Err(e) => refused.push(format!("{} ({})", d.display(), e)),
                 }
             }
             match best {
-                Some((label, d, v)) => Resolution {
-                    reason: format!("auto picked {} OpenConsole {} at {}", label, version_text(v), d.display()),
-                    dir: Some(d),
-                    version: Some(v),
-                },
-                None if refused.is_empty() => Resolution { dir: None, version: None, reason: "auto found no conpty.dll + OpenConsole.exe pair; using inbox".into() },
-                None => Resolution { dir: None, version: None, reason: format!("auto refused {}; using inbox", refused.join("; ")) },
+                Some((label, d, p)) => {
+                    let reason = format!("auto picked {} OpenConsole {} at {}", label, version_text(p.version), d.display());
+                    Resolution::chose(d, p, reason)
+                }
+                None if refused.is_empty() => Resolution::inbox("auto found no conpty.dll + OpenConsole.exe pair; using inbox".into()),
+                None => Resolution::inbox(format!("auto refused {}; using inbox", refused.join("; "))),
             }
         }
     }
@@ -247,6 +366,9 @@ pub fn resolve(setting: &Setting, env_dir: Option<&Path>, roots: &Roots, inspect
 /// What this server chose, for the format variables. `None` until the option
 /// has been resolved to something other than inbox at least once.
 static STATUS: Mutex<Option<Resolution>> = Mutex::new(None);
+
+/// Every pair this process loaded, its files held until the process exits.
+static HELD: Mutex<Vec<std::sync::Arc<Vec<Held>>>> = Mutex::new(Vec::new());
 
 /// The setting the server resolved with last (`None`: never resolved, which
 /// is the inbox default).
@@ -305,13 +427,26 @@ pub fn apply(setting: &Setting) -> bool {
     let res = resolve_now(setting);
     #[cfg(windows)]
     {
-        let r = portable_pty::win::use_conpty_dir(res.dir.as_deref());
+        // Load conpty.dll by the final path of the handle that was verified
+        // and is still held, so the module mapped is the file checked.
+        let r = match (res.dir.as_deref(), res.dll.as_deref()) {
+            (Some(d), Some(dll)) => portable_pty::win::use_conpty_pair(d, dll),
+            _ => Ok(()),
+        };
         let res = match r {
             Ok(()) => res,
-            Err(e) => Resolution { dir: None, version: None, reason: format!("{}; could not load it ({}); using inbox", res.reason, e) },
+            Err(e) => Resolution::inbox(format!("{}; could not load it ({}); using inbox", res.reason, e)),
         };
         if res.dir.is_none() {
-            let _ = portable_pty::win::use_conpty_dir(None);
+            portable_pty::win::clear_conpty_option();
+        }
+        // The loaded pair's files stay locked for the life of the process:
+        // the module is never unloaded, and conpty.dll starts the
+        // OpenConsole.exe beside it again for every pane.
+        if let Some(h) = res.held.0.clone() {
+            if let Ok(mut g) = HELD.lock() {
+                g.push(h);
+            }
         }
         if let Ok(mut g) = STATUS.lock() {
             *g = Some(res);
@@ -346,7 +481,7 @@ fn resolve_now(setting: &Setting) -> Resolution {
     #[cfg(not(windows))]
     {
         let _ = setting;
-        Resolution { dir: None, version: None, reason: "conpty-host applies to Windows only".into() }
+        Resolution::inbox("conpty-host applies to Windows only".into())
     }
 }
 
@@ -407,12 +542,15 @@ pub mod win {
     //! WinVerifyTrust and the version resource, loaded from System32 only
     //! when a non inbox setting is resolved, so a server that leaves the
     //! option alone never maps wintrust.dll, crypt32.dll or version.dll.
-    use super::{Inspect, Version};
+    use super::{Held, Inspect, Version};
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Security::Cryptography::{CERT_CONTEXT, CERT_NAME_SIMPLE_DISPLAY_TYPE};
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_CHAIN_CONTEXT, CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CERT_CONTEXT,
+        CERT_NAME_SIMPLE_DISPLAY_TYPE, MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG,
+    };
     use windows_sys::Win32::Security::WinTrust::{
         CRYPT_PROVIDER_SGNR, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA,
         WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
@@ -448,6 +586,29 @@ pub mod win {
         }
         let p = unsafe { GetProcAddress(m, func.as_ptr()) };
         (!p.is_null()).then_some(p)
+    }
+
+    type ChainPolicyFn = unsafe extern "system" fn(
+        windows_sys::core::PCSTR,
+        *const CERT_CHAIN_CONTEXT,
+        *const CERT_CHAIN_POLICY_PARA,
+        *mut CERT_CHAIN_POLICY_STATUS,
+    ) -> i32;
+
+    /// CERT_CHAIN_POLICY_MICROSOFT_ROOT with the application root (Microsoft
+    /// Root Certificate Authority 2011, which signs Windows Terminal, VS Code
+    /// and the conpty nuget) accepted.
+    fn microsoft_root(policy: ChainPolicyFn, chain: *mut CERT_CHAIN_CONTEXT) -> bool {
+        if chain.is_null() {
+            return false;
+        }
+        let mut para: CERT_CHAIN_POLICY_PARA = unsafe { std::mem::zeroed() };
+        para.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32;
+        para.dwFlags = MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG;
+        let mut status: CERT_CHAIN_POLICY_STATUS = unsafe { std::mem::zeroed() };
+        status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+        let ok = unsafe { policy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, chain, &para, &mut status) };
+        ok != 0 && status.dwError == 0
     }
 
     pub struct Win32Inspect;
@@ -488,7 +649,7 @@ pub mod win {
             ))
         }
 
-        fn signer(&self, file: &Path) -> Result<String, String> {
+        fn signer(&self, file: &Path, held: &Held) -> Result<String, String> {
             let verify: WinVerifyTrustFn = unsafe {
                 std::mem::transmute(proc("wintrust.dll", b"WinVerifyTrust\0").ok_or("wintrust.dll unavailable")?)
             };
@@ -501,10 +662,16 @@ pub mod win {
             let cert_name: CertNameFn = unsafe {
                 std::mem::transmute(proc("crypt32.dll", b"CertGetNameStringW\0").ok_or("crypt32.dll unavailable")?)
             };
+            let chain_policy: ChainPolicyFn = unsafe {
+                std::mem::transmute(proc("crypt32.dll", b"CertVerifyCertificateChainPolicy\0").ok_or("crypt32.dll unavailable")?)
+            };
             let path = wide(file.as_os_str());
             let mut fi: WINTRUST_FILE_INFO = unsafe { std::mem::zeroed() };
             fi.cbStruct = std::mem::size_of::<WINTRUST_FILE_INFO>() as u32;
             fi.pcwszFilePath = path.as_ptr();
+            // Verify the held handle itself: the bytes hashed are the bytes
+            // of the locked file that is then loaded.
+            fi.hFile = held.raw_handle() as HANDLE;
             let mut wd: WINTRUST_DATA = unsafe { std::mem::zeroed() };
             wd.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
             wd.dwUIChoice = WTD_UI_NONE;
@@ -530,6 +697,11 @@ pub mod win {
                 let sgnr = if data.is_null() { std::ptr::null_mut() } else { unsafe { prov_signer(data, 0, 0, 0) } };
                 if sgnr.is_null() || unsafe { (*sgnr).csCertChain } == 0 || unsafe { (*sgnr).pasCertChain }.is_null() {
                     Err("no signer certificate".to_string())
+                } else if !microsoft_root(chain_policy, unsafe { (*sgnr).pChainContext }) {
+                    // A trusted chain is not enough: the subject name alone
+                    // could come from any public CA. The chain must end in a
+                    // Microsoft root (the product roots, 2011 included).
+                    Err("the certificate chain does not end in a Microsoft root".to_string())
                 } else {
                     let cert = unsafe { (*(*sgnr).pasCertChain).pCert };
                     let mut name = [0u16; 256];

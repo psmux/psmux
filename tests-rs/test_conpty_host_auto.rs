@@ -28,7 +28,7 @@ impl Inspect for FakeInspect {
         let n: Vec<u16> = v.split('.').map(|p| p.parse().unwrap()).collect();
         Some((n[0], n[1], n[2], n[3]))
     }
-    fn signer(&self, file: &Path) -> Result<String, String> {
+    fn signer(&self, file: &Path, _held: &Held) -> Result<String, String> {
         match self.field(file, "signer") {
             Some(s) if s.starts_with('!') => Err(s[1..].to_string()),
             Some(s) => Ok(s),
@@ -146,7 +146,7 @@ fn evaluate_pair_refusals() {
     let case = |name: &str, dll: &str, exe: &str| -> Result<Version, String> {
         let d = base.join(name);
         write_pair(&d, dll, exe);
-        evaluate_pair(&d, &fake, MIN_VERSION)
+        evaluate_pair(&d, &fake, MIN_VERSION).map(|p| p.version)
     };
     assert_eq!(case("good", GOOD_125, GOOD_125), Ok((1, 25, 2603, 3002)));
     let e = case("old", OLD_121, OLD_121).unwrap_err();
@@ -165,6 +165,8 @@ fn evaluate_pair_refusals() {
     std::fs::create_dir_all(&missing).unwrap();
     std::fs::write(missing.join("conpty.dll"), GOOD_125).unwrap();
     assert_eq!(evaluate_pair(&missing, &fake, MIN_VERSION).unwrap_err(), "OpenConsole.exe missing");
+    // A relative folder would depend on the server's working directory.
+    assert_eq!(evaluate_pair(Path::new("good"), &fake, MIN_VERSION).unwrap_err(), "not an absolute path");
     // The test hook's raised floor refuses a 1.25 pair.
     let d = base.join("good");
     assert!(evaluate_pair(&d, &fake, (1, 26)).unwrap_err().contains("older than 1.26"));
@@ -253,7 +255,14 @@ fn win32_inspector_basics() {
     let f = base.join("conpty.dll");
     std::fs::write(&f, b"MZ not really a PE").unwrap();
     assert_eq!(i.version(&f), None);
-    assert!(i.signer(&f).is_err());
+    let h = hold_file(&f).unwrap();
+    assert!(i.signer(&f, &h).is_err());
+    // A catalog signed system file has no embedded Microsoft signature the
+    // check accepts.
+    let k = sys.join("notepad.exe");
+    if let Ok(h) = hold_file(&k) {
+        assert!(i.signer(&k, &h).is_err() || i.signer(&k, &h).unwrap() == MICROSOFT_SIGNER);
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -267,7 +276,60 @@ fn win32_inspector_accepts_an_installed_vscode_pair() {
         eprintln!("no VS Code style pair on this machine; skipped");
         return;
     };
-    let v = evaluate_pair(&dir, &win::Win32Inspect, MIN_VERSION).expect("installed pair passes");
-    assert!((v.0, v.1) >= MIN_VERSION, "{:?}", v);
-    assert_eq!(win::Win32Inspect.signer(&dir.join("OpenConsole.exe")).unwrap(), MICROSOFT_SIGNER);
+    let p = evaluate_pair(&dir, &win::Win32Inspect, MIN_VERSION).expect("installed pair passes");
+    assert!((p.version.0, p.version.1) >= MIN_VERSION, "{:?}", p.version);
+    assert_eq!(p.held.len(), 2);
+    assert!(p.dll.ends_with("conpty.dll"), "{}", p.dll.display());
+    let exe = dir.join("OpenConsole.exe");
+    let h = hold_file(&exe).unwrap();
+    assert_eq!(win::Win32Inspect.signer(&exe, &h).unwrap(), MICROSOFT_SIGNER);
+}
+
+/// While a pair is held, its files cannot be written, deleted or renamed,
+/// and neither can any folder above them: what was verified stays what is
+/// loaded (conpty.dll) and what is started for every pane (OpenConsole.exe).
+#[cfg(windows)]
+#[test]
+fn held_pair_cannot_be_swapped() {
+    let base = scratch("held");
+    let app = base.join("app");
+    let d = app.join("conpty");
+    write_pair(&d, GOOD_125, GOOD_125);
+    let fake = FakeInspect::new();
+    let p = evaluate_pair(&d, &fake, MIN_VERSION).expect("fake pair passes");
+    // Readable by others (the loader and CreateProcess open it for read).
+    assert!(std::fs::read_to_string(d.join("OpenConsole.exe")).unwrap().contains("version="));
+    assert!(std::fs::write(d.join("OpenConsole.exe"), "evil").is_err(), "write must fail while held");
+    assert!(std::fs::remove_file(d.join("conpty.dll")).is_err(), "delete must fail while held");
+    assert!(std::fs::rename(d.join("conpty.dll"), d.join("old.dll")).is_err(), "rename must fail while held");
+    assert!(std::fs::rename(&d, base.join("moved")).is_err(), "renaming the pair folder must fail while held");
+    assert!(std::fs::rename(&app, base.join("moved_app")).is_err(), "renaming a folder above must fail while held");
+    // The final path names the same folder.
+    assert!(p.dll.ends_with(Path::new("app").join("conpty").join("conpty.dll")), "{}", p.dll.display());
+    drop(p);
+    // Released: the folder can go.
+    assert!(std::fs::rename(&d, base.join("moved")).is_ok());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A pair whose two files resolve to different folders (OpenConsole.exe a
+/// symlink elsewhere) is refused: conpty.dll would start the one beside it.
+#[cfg(windows)]
+#[test]
+fn pair_split_across_folders_is_refused() {
+    let base = scratch("split");
+    let d = base.join("pair");
+    let other = base.join("other");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(d.join("conpty.dll"), GOOD_125).unwrap();
+    std::fs::write(other.join("OpenConsole.exe"), GOOD_125).unwrap();
+    if std::os::windows::fs::symlink_file(other.join("OpenConsole.exe"), d.join("OpenConsole.exe")).is_err() {
+        eprintln!("no symlink privilege; skipped");
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+    let e = evaluate_pair(&d, &FakeInspect::new(), MIN_VERSION).unwrap_err();
+    assert!(e.contains("different folders"), "{}", e);
+    let _ = std::fs::remove_dir_all(&base);
 }

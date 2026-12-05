@@ -193,10 +193,6 @@ fn wide_nul(s: &std::ffi::OsStr) -> Vec<u16> {
 /// gets used.  Returns a human readable reason on failure; the caller logs it
 /// and falls back to kernel32.
 fn load_conpty_from_dir(dir: &Path) -> Result<ConPtyApi, String> {
-    use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryExW};
-
-    const LOAD_WITH_ALTERED_SEARCH_PATH: DWORD = 0x0000_0008;
-
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
     }
@@ -207,9 +203,18 @@ fn load_conpty_from_dir(dir: &Path) -> Result<ConPtyApi, String> {
     // LOAD_WITH_ALTERED_SEARCH_PATH requires an absolute path to mean anything.
     let abs = std::fs::canonicalize(&dll)
         .map_err(|e| format!("cannot resolve {}: {}", dll.display(), e))?;
+    load_conpty_module(&abs, dir, LOAD_WITH_ALTERED_SEARCH_PATH)
+}
+
+const LOAD_WITH_ALTERED_SEARCH_PATH: DWORD = 0x0000_0008;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: DWORD = 0x0000_0800;
+
+/// Map the conpty.dll at the absolute path `abs` with `flags` and resolve its
+/// three exports. `dir` is recorded as where it came from.
+fn load_conpty_module(abs: &Path, dir: &Path, flags: DWORD) -> Result<ConPtyApi, String> {
+    use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryExW};
     let wide = wide_nul(abs.as_os_str());
-    let module =
-        unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    let module = unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), flags) };
     if module.is_null() {
         return Err(format!(
             "LoadLibraryExW({}) failed: {}",
@@ -314,20 +319,30 @@ fn current() -> &'static ConPtyApi {
     }
 }
 
-/// Make the conpty.dll in `dir` (with the OpenConsole.exe beside it) the
-/// console host of every pseudo console this process creates from now on, or
-/// with `None` go back to the default ([`CONPTY`]: kernel32, or
-/// `PSMUX_CONPTY_DIR`'s).  The caller has already checked the pair (version,
-/// signature); this only loads it.  Refused while `PSMUX_CONPTY_DIR` is set,
-/// which always wins.  Pseudo consoles created before keep the implementation
-/// that created them: each remembers its own for resize and close.
-pub fn use_conpty_dir(dir: Option<&Path>) -> Result<(), String> {
-    let Some(dir) = dir else {
-        if let Ok(mut g) = OPTION_HOST.write() {
-            *g = None;
-        }
-        return Ok(());
-    };
+/// Go back to the default host ([`CONPTY`]: kernel32, or `PSMUX_CONPTY_DIR`'s)
+/// for pseudo consoles this process creates from now on.
+pub fn clear_conpty_option() {
+    if let Ok(mut g) = OPTION_HOST.write() {
+        *g = None;
+    }
+}
+
+/// Make `dll` (a conpty.dll, with the OpenConsole.exe beside it) the console
+/// host of every pseudo console this process creates from now on. `dir` is
+/// the folder as the user or the search named it, for diagnostics; `dll` is
+/// the exact file to map, which the caller has verified (version, Microsoft
+/// signature) through a handle it keeps open and locked against writes,
+/// deletes and renames, so this loads the file that was checked.
+///
+/// The load uses `LOAD_LIBRARY_SEARCH_SYSTEM32`: the absolute path names the
+/// module itself, and anything it imports comes from System32 only, never
+/// from the pair's folder, the working directory or PATH (conpty.dll imports
+/// nothing but API sets).
+///
+/// Refused while `PSMUX_CONPTY_DIR` is set, which always wins. Pseudo
+/// consoles created before keep the implementation that created them: each
+/// remembers its own for resize and close.
+pub fn use_conpty_pair(dir: &Path, dll: &Path) -> Result<(), String> {
     if CONPTY.requested_dir.is_some() {
         return Err("PSMUX_CONPTY_DIR is set and chooses the console host".into());
     }
@@ -335,8 +350,8 @@ pub fn use_conpty_dir(dir: Option<&Path>) -> Result<(), String> {
     let api: &'static ConPtyApi = match loaded.iter().find(|a| a.loaded_dir.as_deref() == Some(dir)) {
         Some(a) => a,
         None => {
-            let a: &'static ConPtyApi = Box::leak(Box::new(load_conpty_from_dir(dir)?));
-            log::info!("ConPTY loaded from {} by the conpty-host option", dir.display());
+            let a: &'static ConPtyApi = Box::leak(Box::new(load_conpty_module(dll, dir, LOAD_LIBRARY_SEARCH_SYSTEM32)?));
+            log::info!("ConPTY loaded from {} by the conpty-host option", dll.display());
             loaded.push(a);
             a
         }
