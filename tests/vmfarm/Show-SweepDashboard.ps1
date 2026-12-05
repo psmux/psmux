@@ -1,23 +1,29 @@
 <#
 .SYNOPSIS
-Live progress dashboard for sharded VM sweeps and the round's milestone log.
+Full screen terminal UI that follows sharded VM sweeps and the round's milestones.
 
 .DESCRIPTION
-Redraws every -RefreshSeconds. Reads only files the sweep already writes
-under %USERPROFILE%\.psmux-test-data\vmfarm\<run id>\ (orchestrator.log and
-each shard's mirrored progress.log), so it never touches a VM or a psmux
-server. For every active run (no merged_summary.txt yet, or finished in the
-last -KeepFinishedMinutes) it shows an overall bar, elapsed, suites done and
-left, pass/fail counts and an ETA, then one row per shard: VM, bar, done/total,
-the suite running now and for how long, failures, and the shard's own ETA.
+Runs on the alternate screen and redraws every second (data reload every
+-RefreshSeconds). Reads only files the sweep already writes under
+%USERPROFILE%\.psmux-test-data\vmfarm\<run id>\ (orchestrator.log and each
+shard's mirrored progress.log), so it never touches a VM or a psmux server.
+
+Panels:
+  SWEEP       overall gauge, suites done and left, pass/fail/skip, elapsed,
+              ETA and finish time, how many shards run in parallel, on which VMs
+  SHARDS      one row per shard: VM, gauge, done/total, failures, the suite
+              running now and for how long, the shard's ETA (selectable)
+  LIVE LOG    the selected shard's START/PASS/FAIL lines as they arrive
+  FAILURES    every failed suite with its shard, plus orchestrator warnings
+  MILESTONES  tail of -MilestoneLog (agent steps, merges, replies)
+
+Keys: Up/Down select a shard, Tab next sweep (when several run, e.g. the
+shards and a perf run), r reload now, q quit.
 
 ETA: each shard's planned seconds come from its "Shard i/n: N suites,
-estimated S s" line; done work is measured in planned seconds from
-suite_durations.json, so the remaining time is (planned left) x (actual pace
-so far / planned pace). The overall ETA is the slowest shard's.
-
--MilestoneLog adds the tail of a round's milestone log (agent steps, merges,
-replies) under the sweep table, and is shown alone between sweeps.
+estimated S s" line; finished work is counted in planned seconds from
+suite_durations.json, so the time left is (planned left) x (actual pace so
+far / planned pace). The sweep ETA is the slowest shard's.
 #>
 [CmdletBinding()]
 param(
@@ -28,11 +34,11 @@ param(
     [int]$KeepFinishedMinutes = 120,
     [int]$MilestoneLines = 12,
     [string]$DurationsFile = (Join-Path $PSScriptRoot 'suite_durations.json'),
-    [switch]$Once,
-    [string[]]$RunId
+    [switch]$Once,                      # print one frame to stdout and exit (for tests)
+    [string[]]$RunId                    # follow these run ids instead of the active ones
 )
 $ErrorActionPreference = 'Continue'
-$Host.UI.RawUI.WindowTitle = $Title
+try { $Host.UI.RawUI.WindowTitle = $Title } catch { }
 $esc = [char]27
 $roundStart = Get-Date
 
@@ -41,12 +47,7 @@ if (Test-Path $DurationsFile) {
     try {
         $j = Get-Content $DurationsFile -Raw | ConvertFrom-Json
         if ($j.PSObject.Properties['seconds']) { $j = $j.seconds }
-        foreach ($p in $j.PSObject.Properties) {
-            $v = $p.Value
-            if ($v -is [psobject] -and $v.PSObject.Properties['Seconds']) { $v = $v.Seconds }
-            elseif ($v -is [psobject] -and $v.PSObject.Properties['seconds']) { $v = $v.seconds }
-            try { $durations[$p.Name] = [double]$v } catch { }
-        }
+        foreach ($p in $j.PSObject.Properties) { try { $durations[$p.Name] = [double]$p.Value } catch { } }
     } catch { }
 }
 $defaultSuiteSec = if ($durations.Count) { ($durations.Values | Measure-Object -Average).Average } else { 40 }
@@ -56,11 +57,6 @@ function Format-Span([double]$sec) {
     $t = [TimeSpan]::FromSeconds([math]::Round($sec))
     if ($t.TotalHours -ge 1) { return ('{0}h{1:00}m' -f [int][math]::Floor($t.TotalHours), $t.Minutes) }
     return ('{0}m{1:00}s' -f $t.Minutes, $t.Seconds)
-}
-function Get-Bar([double]$frac, [int]$width) {
-    if ($frac -lt 0) { $frac = 0 } elseif ($frac -gt 1) { $frac = 1 }
-    $full = [int][math]::Floor($frac * $width)
-    return ('#' * $full) + ('.' * ($width - $full))
 }
 function Read-Shared([string]$path) {
     try {
@@ -73,14 +69,13 @@ function Get-LineTime([string]$line) {
     return $null
 }
 
+# ---------------------------------------------------------------- data
 function Get-RunState($dir) {
-    $orch = Join-Path $dir 'orchestrator.log'
-    $text = Read-Shared $orch
-    $lines = $text -split "`r?`n"
-    $run = [ordered]@{ Id = Split-Path $dir -Leaf; Dir = $dir; Started = $null; Shards = @(); Finished = Test-Path (Join-Path $dir 'merged_summary.txt'); Ended = $null; Notes = @() }
+    $lines = (Read-Shared (Join-Path $dir 'orchestrator.log')) -split "`r?`n"
+    $fin = Join-Path $dir 'merged_summary.txt'
+    $run = [ordered]@{ Id = Split-Path $dir -Leaf; Dir = $dir; Started = $null; Shards = @(); Finished = (Test-Path $fin); Ended = $null; Notes = @(); Eta = 0.0 }
     if ($lines.Count) { $run.Started = Get-LineTime $lines[0] }
-    $run.Ended = $null
-    if ($run.Finished) { $run.Ended = (Get-Item (Join-Path $dir 'merged_summary.txt')).LastWriteTime }
+    if ($run.Finished) { $run.Ended = (Get-Item $fin).LastWriteTime }
     $vmOf = @{}; $estOf = @{}; $outcome = @{}
     foreach ($l in $lines) {
         if ($l -match 'shard (\d+) started on (\S+) \((\d+) suites, est ([\d,]+) min') { $vmOf[[int]$Matches[1]] = $Matches[2]; $estOf[[int]$Matches[1]] = [double]($Matches[4] -replace ',', '') * 60 }
@@ -88,120 +83,212 @@ function Get-RunState($dir) {
         elseif ($l -match 'shard (\d+).*(FAILED TO START|runner died)') { $outcome[[int]$Matches[1]] = $Matches[2] }
         if ($l -cmatch 'STALL|DEADLINE|FAILED|died|did not stop') { $run.Notes += ($l -replace '^\[\d{4}-\d\d-\d\d ', '[') }
     }
-    $shardDirs = Get-ChildItem $dir -Directory -Filter 'shard*' -ErrorAction SilentlyContinue | Sort-Object { [int]($_.Name -replace '\D', '') }
+    $shardDirs = Get-ChildItem $dir -Directory -Filter 'shard*' -ErrorAction SilentlyContinue
     $idx = @($vmOf.Keys) + @($shardDirs | ForEach-Object { [int]($_.Name -replace '\D', '') }) | Sort-Object -Unique
     foreach ($i in $idx) {
         $sh = [ordered]@{ Index = $i; VM = $vmOf[$i]; Total = 0; Done = 0; Pass = 0; Fail = 0; Skip = 0; FailNames = @(); Current = $null; CurrentSince = $null
-            EstTotal = $estOf[$i]; EstDone = 0.0; ActualDone = 0.0; First = $null; Last = $null; Outcome = $outcome[$i]; LastLine = $null }
-        $pl = Join-Path $dir "shard$i\progress.log"
-        foreach ($l in ((Read-Shared $pl) -split "`r?`n")) {
+            EstTotal = $estOf[$i]; EstDone = 0.0; First = $null; Outcome = $outcome[$i]; Eta = $null; Tail = [System.Collections.Generic.List[string]]::new() }
+        foreach ($l in ((Read-Shared (Join-Path $dir "shard$i\progress.log")) -split "`r?`n")) {
             if (-not $l) { continue }
             $t = Get-LineTime $l
-            if ($t) { if (-not $sh.First) { $sh.First = $t }; $sh.Last = $t }
+            if ($t -and -not $sh.First) { $sh.First = $t }
+            if ($l -match '\] (START|PASS|FAIL|TIMEOUT|ERROR|SKIP|HEARTBEAT)\s') {
+                $tl = $l -replace '^\[\d{4}-\d\d-\d\d (\d\d:\d\d:\d\d)[^\]]*\]', '$1'
+                if ($tl -match ' HEARTBEAT ' -and $sh.Tail.Count -and $sh.Tail[$sh.Tail.Count - 1] -match ' HEARTBEAT ') { $sh.Tail[$sh.Tail.Count - 1] = $tl }
+                else { $sh.Tail.Add($tl) }
+                if ($sh.Tail.Count -gt 80) { $sh.Tail.RemoveAt(0) }
+            }
             if ($l -match '\] Shard \d+/\d+: (\d+) suites, estimated ([\d,]+)s') { $sh.Total = [int]$Matches[1]; $sh.EstTotal = [double]($Matches[2] -replace ',', '') }
             elseif ($l -match '\] --- \[\d+/(\d+)\] Queuing') { if (-not $sh.Total) { $sh.Total = [int]$Matches[1] } }
             elseif ($l -match '\] START (\S+)') { $sh.Current = $Matches[1]; $sh.CurrentSince = $t }
-            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(test_\S+)(.*)$') {
-                $st = $Matches[1]; $name = $Matches[2]; $rest = $Matches[3]
-                $secs = if ($rest -match '\s([\d.]+)s(\s|$)') { [double]$Matches[1] } else { 0 }
+            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(test_\S+)') {
+                $st = $Matches[1]; $name = $Matches[2]
                 $sh.Done++
                 switch ($st) { 'PASS' { $sh.Pass++ } 'SKIP' { $sh.Skip++ } default { $sh.Fail++; $sh.FailNames += "$name ($st)" } }
                 $sh.EstDone += $(if ($durations.ContainsKey($name)) { $durations[$name] } else { $defaultSuiteSec })
-                $sh.ActualDone += $secs
                 if ($sh.Current -eq $name) { $sh.Current = $null }
-                $sh.LastLine = "$st $name"
             }
         }
         $run.Shards += [pscustomobject]$sh
     }
-    [pscustomobject]$run
-}
-
-function Show-Run($run, [int]$w) {
+    $run = [pscustomobject]$run
     $now = Get-Date
-    $total = ($run.Shards | Measure-Object Total -Sum).Sum
-    $done = ($run.Shards | Measure-Object Done -Sum).Sum
-    $pass = ($run.Shards | Measure-Object Pass -Sum).Sum
-    $fail = ($run.Shards | Measure-Object Fail -Sum).Sum
-    $skip = ($run.Shards | Measure-Object Skip -Sum).Sum
-    $running = @($run.Shards | Where-Object { -not $_.Outcome }).Count
-    $endT = if ($run.Ended) { $run.Ended } else { $now }
-    $elapsed = if ($run.Started) { ($endT - $run.Started).TotalSeconds } else { 0 }
-    $etaMax = 0.0
     foreach ($s in $run.Shards) {
-        $s | Add-Member -NotePropertyName Eta -NotePropertyValue $null -Force
         if ($s.Outcome) { $s.Eta = 0; continue }
         if (-not $s.EstTotal) { continue }
         $pace = if ($s.EstDone -gt 60 -and $s.First) { (($now - $s.First).TotalSeconds) / $s.EstDone } else { 1.0 }
         if ($pace -lt 0.3) { $pace = 0.3 } elseif ($pace -gt 4) { $pace = 4 }
-        $left = [math]::Max(0, $s.EstTotal - $s.EstDone)
-        $s.Eta = $left * $pace
-        if ($s.Eta -gt $etaMax) { $etaMax = $s.Eta }
+        $s.Eta = [math]::Max(0, $s.EstTotal - $s.EstDone) * $pace
+        if ($s.Eta -gt $run.Eta) { $run.Eta = $s.Eta }
     }
-    $frac = if ($total) { $done / $total } else { 0 }
-    $state = if ($run.Finished) { "${esc}[32mFINISHED${esc}[0m" } else { "${esc}[36mRUNNING${esc}[0m" }
-    "${esc}[1mSWEEP $($run.Id)${esc}[0m  $state  shards running in parallel: $running of $($run.Shards.Count)"
-    $barW = [math]::Max(20, $w - 40)
-    $failTxt = if ($fail) { "${esc}[31m$fail fail${esc}[0m" } else { '0 fail' }
-    ('  [{0}] {1,5:P1}' -f (Get-Bar $frac $barW), $frac)
-    ('  done {0}/{1} suites, left {2}   {3} pass, {4}, {5} skip' -f $done, $total, ($total - $done), $pass, $failTxt, $skip)
-    $etaTxt = if ($run.Finished) { 'done' } else { (Format-Span $etaMax) + '  (finish ~' + $now.AddSeconds($etaMax).ToString('HH:mm') + ')' }
-    ('  elapsed {0}   ETA {1}' -f (Format-Span $elapsed), $etaTxt)
-    ''
-    '  shard  VM              progress                    done/total  fail  now running                          for     ETA'
-    foreach ($s in $run.Shards) {
-        $f = if ($s.Total) { $s.Done / $s.Total } else { 0 }
-        $cur = if ($s.Outcome) { $s.Outcome } elseif ($s.Current) { $s.Current } else { '(between suites)' }
-        if ($cur.Length -gt 36) { $cur = $cur.Substring(0, 35) + '~' }
-        $for = if (-not $s.Outcome -and $s.Current -and $s.CurrentSince) { Format-Span ($now - $s.CurrentSince).TotalSeconds } else { '' }
-        $eta = if ($s.Outcome) { 'done' } elseif ($null -ne $s.Eta) { Format-Span $s.Eta } else { '?' }
-        $fc = if ($s.Fail) { "${esc}[31m{0,4}${esc}[0m" -f $s.Fail } else { '{0,4}' -f 0 }
-        ('  {0,-5}  {1,-14}  [{2}] {3,5}/{4,-5}  {5}  {6,-36} {7,-7} {8}' -f $s.Index, $s.VM, (Get-Bar $f 24), $s.Done, $s.Total, $fc, $cur, $for, $eta)
-    }
-    $fails = @($run.Shards | ForEach-Object { $sh = $_; $_.FailNames | ForEach-Object { "s$($sh.Index) $_" } })
-    if ($fails.Count) {
-        ''
-        "  ${esc}[31mfailures:${esc}[0m"
-        $fails | Select-Object -Last 10 | ForEach-Object { "    $_" }
-    }
-    if ($run.Notes.Count) {
-        ''
-        '  orchestrator notes:'
-        $run.Notes | Select-Object -Last 4 | ForEach-Object { "    ${esc}[33m$_${esc}[0m" }
-    }
-    ''
+    return $run
 }
 
-try { [Console]::CursorVisible = $false } catch { }
-while ($true) {
-    $w = try { $Host.UI.RawUI.WindowSize.Width } catch { 120 }
-    $out = New-Object System.Collections.Generic.List[string]
-    $now = Get-Date
-    $out.Add("${esc}[1m$Title${esc}[0m   $($now.ToString('HH:mm:ss'))   window up $(Format-Span ($now - $roundStart).TotalSeconds)   refresh ${RefreshSeconds}s")
-    $out.Add('=' * [math]::Min($w - 1, 140))
-    $runs = @()
+function Get-ActiveRuns {
+    if ($RunId) { return @($RunId | ForEach-Object { Join-Path $FarmDir $_ }) }
+    $now = Get-Date; $runs = @()
     if (Test-Path $FarmDir) {
         foreach ($d in (Get-ChildItem $FarmDir -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 8)) {
             $orch = Join-Path $d.FullName 'orchestrator.log'
             if (-not (Test-Path $orch)) { continue }
             $fin = Join-Path $d.FullName 'merged_summary.txt'
-            $recent = (Get-Item $orch).LastWriteTime -gt $now.AddMinutes(-$KeepFinishedMinutes)
             if (-not (Test-Path $fin)) { if ((Get-Item $orch).LastWriteTime -gt $now.AddHours(-12)) { $runs += $d.FullName } }
             elseif ((Get-Item $fin).LastWriteTime -gt $now.AddMinutes(-$KeepFinishedMinutes)) { $runs += $d.FullName }
         }
     }
-    if ($RunId) { $runs = @($RunId | ForEach-Object { Join-Path $FarmDir $_ }) }
-    if ($runs.Count -eq 0) { $out.Add('No sweep running. Phase: individual issue work (see milestones).'); $out.Add('') }
-    foreach ($r in $runs) { foreach ($l in (Show-Run (Get-RunState $r) $w)) { $out.Add($l) } }
+    return $runs
+}
+
+# ---------------------------------------------------------------- drawing
+$R = "$esc[0m"; $B = "$esc[1m"
+$C = @{ frame = "$esc[38;5;67m"; title = "$esc[1;38;5;117m"; ok = "$esc[38;5;114m"; bad = "$esc[1;38;5;203m"; warn = "$esc[38;5;221m"
+        dim = "$esc[38;5;245m"; acc = "$esc[38;5;81m"; gfull = "$esc[38;5;78m"; gempty = "$esc[38;5;237m"; sel = "$esc[48;5;237m"; hdr = "$esc[1;38;5;16;48;5;117m" }
+$ansiRx = [regex]"$esc\[[0-9;?]*[A-Za-z]"
+function Strip([string]$s) { return $ansiRx.Replace($s, '') }
+function Fit([string]$s, [int]$w) {
+    $plain = Strip $s
+    if ($plain.Length -le $w) { return $s + (' ' * ($w - $plain.Length)) }
+    if ($w -le 1) { return $plain.Substring(0, [math]::Max(0, $w)) }
+    return $plain.Substring(0, $w - 1) + '~'
+}
+function Gauge([double]$frac, [int]$w, [string]$color = $C.gfull) {
+    # Full blocks only (Consolas and the conhost raster fonts have no eighth blocks).
+    if ($frac -lt 0) { $frac = 0 } elseif ($frac -gt 1) { $frac = 1 }
+    $full = [int][math]::Round($frac * $w)
+    $blk = [string][char]0x2588
+    return $color + ($blk * $full) + $C.gempty + ($blk * ($w - $full)) + $R
+}
+function Box([string]$title, [string[]]$body, [int]$w, [int]$h) {
+    $hz = [string][char]0x2500; $vt = $C.frame + [char]0x2502 + $R
+    $t = if ($title) { "$hz $($C.title)$title$R$($C.frame) " } else { '' }
+    $out = [System.Collections.Generic.List[string]]::new()
+    $out.Add($C.frame + [char]0x250C + $t + ($hz * [math]::Max(0, $w - 2 - (Strip $t).Length)) + [char]0x2510 + $R)
+    for ($i = 0; $i -lt [math]::Max(0, $h - 2); $i++) {
+        $l = if ($i -lt $body.Count) { $body[$i] } else { '' }
+        $out.Add($vt + ' ' + (Fit $l ($w - 4)) + ' ' + $vt)
+    }
+    $out.Add($C.frame + [char]0x2514 + ($hz * ($w - 2)) + [char]0x2518 + $R)
+    return , $out.ToArray()
+}
+function Join-Columns([string[]]$a, [string[]]$b) {
+    $n = [math]::Max($a.Count, $b.Count)
+    return , @(for ($i = 0; $i -lt $n; $i++) { "$(if ($i -lt $a.Count) { $a[$i] })$(if ($i -lt $b.Count) { $b[$i] })" })
+}
+function Color-Line([string]$l) {
+    if ($l -match '\s(FAIL|TIMEOUT|ERROR)\s') { return $C.bad + $l + $R }
+    if ($l -match '\sPASS\s') { return $C.ok + $l + $R }
+    if ($l -match '\sSTART\s') { return $C.acc + $l + $R }
+    return $C.dim + $l + $R
+}
+
+function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
+    $now = Get-Date
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $phase = if ($runs.Count) { "sweep $($runSel + 1) of $($runs.Count)" } else { 'no sweep running' }
+    $lines.Add($C.hdr + (Fit " $Title   |   $phase   |   $($now.ToString('HH:mm:ss'))   |   window up $(Format-Span ($now - $roundStart).TotalSeconds)" $W) + $R)
+    $msH = 0
+    if ($runs.Count -eq 0) {
+        $lines.AddRange([string[]](Box 'STATUS' @('', "$($C.warn)No sweep is running.$R Individual issue work is in progress: see MILESTONES.", "$($C.dim)A sweep started with Invoke-ShardedSweep.ps1 shows up here by itself.$R") $W 5))
+    } else {
+        $run = $runs[$runSel]
+        $sum = { param($p) [int](($run.Shards | Measure-Object $p -Sum).Sum) }
+        $total = & $sum Total; $done = & $sum Done; $pass = & $sum Pass; $fail = & $sum Fail; $skip = & $sum Skip
+        $running = @($run.Shards | Where-Object { -not $_.Outcome }).Count
+        $endT = if ($run.Ended) { $run.Ended } else { $now }
+        $elapsed = if ($run.Started) { ($endT - $run.Started).TotalSeconds } else { 0 }
+        $frac = if ($total) { $done / $total } else { 0 }
+        $state = if ($run.Finished) { "$($C.ok)$($B)FINISHED$R" } else { "$($C.acc)$($B)RUNNING$R" }
+        $etaTxt = if ($run.Finished) { "$($C.ok)done$R" } else { "$B$(Format-Span $run.Eta)$R  $($C.dim)finish about $($now.AddSeconds($run.Eta).ToString('HH:mm'))$R" }
+        $failTxt = if ($fail) { "$($C.bad)$fail fail$R" } else { "$($C.ok)0 fail$R" }
+        $body = @(
+            "$state   $($C.dim)shards in parallel$R $B$running$R of $($run.Shards.Count)   $($C.dim)on$R $((@($run.Shards | ForEach-Object { $_.VM }) -join ', '))",
+            ((Gauge $frac ($W - 14)) + ('  {0,6:P1}' -f $frac)),
+            "$($C.dim)done$R $B$done$R/$total   $($C.dim)left$R $B$($total - $done)$R   $($C.ok)$pass pass$R   $failTxt   $($C.dim)$skip skip$R",
+            "$($C.dim)elapsed$R $B$(Format-Span $elapsed)$R   $($C.dim)ETA$R $etaTxt"
+        )
+        $lines.AddRange([string[]](Box "SWEEP  $($run.Id)" $body $W 6))
+
+        $rows = @("$($C.dim)  {0,-2} {1,-12} {2,-26} {3,9} {4,5}  {5,-34} {6,7} {7,7}$R" -f '#', 'VM', 'progress', 'done', 'fail', 'running now', 'for', 'ETA')
+        for ($i = 0; $i -lt $run.Shards.Count; $i++) {
+            $s = $run.Shards[$i]
+            $f = if ($s.Total) { $s.Done / $s.Total } else { 0 }
+            $cur = if ($s.Outcome) { $s.Outcome } elseif ($s.Current) { $s.Current } else { '(between suites)' }
+            if ($cur.Length -gt 34) { $cur = $cur.Substring(0, 33) + '~' }
+            $for = if (-not $s.Outcome -and $s.Current -and $s.CurrentSince) { Format-Span ($now - $s.CurrentSince).TotalSeconds } else { '' }
+            $eta = if ($s.Outcome) { 'done' } elseif ($null -ne $s.Eta) { Format-Span $s.Eta } else { '?' }
+            $gc = if ($s.Fail) { $C.bad } elseif ($s.Outcome) { $C.ok } else { $C.gfull }
+            $fc = if ($s.Fail) { $C.bad + ('{0,5}' -f $s.Fail) + $R } else { $C.dim + ('{0,5}' -f 0) + $R }
+            $mark = if ($i -eq $shardSel) { $C.acc + '>' + $R } else { ' ' }
+            $row = "$mark {0,-2} {1,-12} {2} {3,4}/{4,-4} {5}  {6,-34} {7,7} {8,7}" -f $s.Index, $s.VM, (Gauge $f 26 $gc), $s.Done, $s.Total, $fc, $cur, $for, $eta
+            if ($i -eq $shardSel) { $row = $C.sel + $row.Replace($R, $R + $C.sel) }
+            $rows += $row
+        }
+        $lines.AddRange([string[]](Box 'SHARDS' $rows $W ($rows.Count + 2)))
+
+        $msH = [math]::Min($MilestoneLines + 2, 9)
+        $restH = $H - $lines.Count - $msH - 1
+        if ($restH -lt 6) { $msH = [math]::Max(0, $msH - (6 - $restH)); $restH = $H - $lines.Count - $msH - 1 }
+        $leftW = [int][math]::Floor($W * 0.58); $rightW = $W - $leftW
+        $ss = $run.Shards[$shardSel]
+        $tail = @($ss.Tail | Select-Object -Last ([math]::Max(1, $restH - 2)) | ForEach-Object { Color-Line $_ })
+        $left = Box "LIVE LOG  shard $($ss.Index) on $($ss.VM)" $tail $leftW $restH
+        $fl = @($run.Shards | ForEach-Object { $sh = $_; $_.FailNames | ForEach-Object { "$($C.bad)s$($sh.Index)$R $_" } })
+        if (-not $fl.Count) { $fl = @("$($C.ok)no failures so far$R") }
+        $notes = @($run.Notes | Select-Object -Last 3 | ForEach-Object { $C.warn + $_ + $R })
+        $rb = @($fl | Select-Object -Last ([math]::Max(1, $restH - 3 - $notes.Count)))
+        if ($notes.Count) { $rb += ''; $rb += $notes }
+        $right = Box "FAILURES  $fail" $rb $rightW $restH
+        $lines.AddRange([string[]](Join-Columns $left $right))
+    }
     if ($MilestoneLog -and (Test-Path $MilestoneLog)) {
-        $out.Add("${esc}[1mMILESTONES${esc}[0m ($(Split-Path $MilestoneLog -Leaf))")
-        $ml = @((Read-Shared $MilestoneLog) -split "`r?`n" | Where-Object { $_ })
-        foreach ($l in ($ml | Select-Object -Last $MilestoneLines)) {
-            $max = [math]::Max(40, $w - 3)
-            $out.Add('  ' + $(if ($l.Length -gt $max) { $l.Substring(0, $max - 1) + '~' } else { $l }))
+        if (-not $msH) { $msH = [math]::Max(3, $H - $lines.Count - 1) }
+        if ($msH -ge 3) {
+            $ml = @((Read-Shared $MilestoneLog) -split "`r?`n" | Where-Object { $_ } | Select-Object -Last ($msH - 2) |
+                ForEach-Object { if ($_ -match '^(\d\d:\d\d) (\S+)\s+(.*)$') { "$($C.dim)$($Matches[1])$R $($C.acc)$($Matches[2])$R $($Matches[3])" } else { $_ } })
+            $lines.AddRange([string[]](Box "MILESTONES  $(Split-Path $MilestoneLog -Leaf)" $ml $W $msH))
         }
     }
-    [Console]::Write("${esc}[H${esc}[2J" + ($out -join "`n"))
-    if ($Once) { try { [Console]::CursorVisible = $true } catch { }; break }
-    Start-Sleep -Seconds $RefreshSeconds
+    while ($lines.Count -lt $H - 1) { $lines.Add('') }
+    $lines.Add($C.dim + (Fit ' Up/Down select shard    Tab next sweep    r reload now    q quit' $W) + $R)
+    return @($lines | Select-Object -First $H | ForEach-Object { Fit $_ $W })
+}
+
+# ---------------------------------------------------------------- loop
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$runSel = 0; $shardSel = 0; $states = @(); $lastLoad = [datetime]::MinValue
+if (-not $Once) { [Console]::Write("$esc[?1049h$esc[?25l") }
+try {
+    while ($true) {
+        if (((Get-Date) - $lastLoad).TotalSeconds -ge $RefreshSeconds) {
+            $states = @(Get-ActiveRuns | ForEach-Object { Get-RunState $_ })
+            $lastLoad = Get-Date
+        }
+        if ($runSel -ge $states.Count) { $runSel = 0 }
+        $nSh = if ($states.Count) { $states[$runSel].Shards.Count } else { 0 }
+        if ($shardSel -ge $nSh) { $shardSel = [math]::Max(0, $nSh - 1) }
+        if ($Once) { $W = 140; $H = 45 } else {
+            $W = try { $Host.UI.RawUI.WindowSize.Width } catch { 140 }
+            $H = try { $Host.UI.RawUI.WindowSize.Height } catch { 45 }
+        }
+        $frame = Render $states $runSel $shardSel ($W - 1) $H
+        if ($Once) { $frame -join "`n"; break }
+        [Console]::Write("$esc[H" + ($frame -join "`n"))
+        $until = (Get-Date).AddMilliseconds(1000)
+        while ((Get-Date) -lt $until) {
+            if ([Console]::KeyAvailable) {
+                $k = [Console]::ReadKey($true)
+                switch ($k.Key) {
+                    'UpArrow' { if ($shardSel -gt 0) { $shardSel-- } }
+                    'DownArrow' { if ($shardSel -lt $nSh - 1) { $shardSel++ } }
+                    'Tab' { if ($states.Count) { $runSel = ($runSel + 1) % $states.Count; $shardSel = 0 } }
+                    'R' { $lastLoad = [datetime]::MinValue }
+                    'Q' { return }
+                }
+                break
+            }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+} finally {
+    if (-not $Once) { [Console]::Write("$R$esc[?25h$esc[?1049l") }
 }
