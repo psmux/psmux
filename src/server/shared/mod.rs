@@ -389,6 +389,39 @@ pub fn queue_loop_start(
     true
 }
 
+/// The CLI's join-pane / move-pane between two sessions (main.rs), round 23:
+/// the `-s` to send the target session's listener when ONE live shared
+/// server holds both sessions (their `.pid` anchors name the namespace's
+/// shared server), so the server moves the pane in process (`across`)
+/// instead of the CLI extracting it into a proxy pane. The source keeps its
+/// session: `src_base` (the source session's registry base) is prefixed to a
+/// `-s` that names none. None in every other case, which leaves the CLI's
+/// cross session path exactly as it was.
+pub fn cli_join_in_process(ns: Option<&str>, src_base: &str, tgt_base: &str, source_spec: &str) -> Option<String> {
+    let marker = registry::live_marker(ns)?;
+    let pid_of = |base: &str| {
+        std::fs::read_to_string(crate::paths::pid_file(base))
+            .ok()
+            .and_then(|text| crate::session::parse_pid_file_contents(text.trim()))
+            .map(|(pid, _)| pid)
+    };
+    if pid_of(src_base) != Some(marker.pid) || pid_of(tgt_base) != Some(marker.pid) {
+        return None;
+    }
+    Some(cli_join_source(src_base, source_spec))
+}
+
+/// `cli_join_in_process`'s `-s`: `source_spec` when it names its session or
+/// is a server wide `%N` / `@N`, else the same window and pane in `src_base`.
+pub fn cli_join_source(src_base: &str, source_spec: &str) -> String {
+    let t = source_spec.trim();
+    if moves::session_part(t).is_some() || crate::cli::strip_exact_match_prefix(t).starts_with(['%', '@']) {
+        return t.to_string();
+    }
+    let half = if t.is_empty() { ":".to_string() } else { crate::cross_session::window_pane_half(t) };
+    format!("{}{}", src_base, half)
+}
+
 pub fn run_in_other_session(app: &crate::types::AppState, parts: &[&str], cmd: &str) -> bool {
     if !server::in_shared_server() || !server::on_loop_thread() {
         return false;
