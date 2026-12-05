@@ -717,23 +717,31 @@ function Get-PerfShellSplit {
     }
     if ($null -eq $base -or $trials.Count -eq 0) { return $null }
 
-    # The server is the one process that writes keys into a pane; the client's
-    # file and any warm standby's carry no `w`.
+    # The server is the one process that writes the typed keys into a pane.
+    # The client's file carries no `w`, but a warm standby's can: on
+    # OpenConsole (conpty-host / PSMUX_CONPTY_DIR) the host asks DA1 at pane
+    # start and psmux writes the reply (`<E>[?1;2;4c`) into the pane, so "the
+    # first file with a `w`" was the standby's in some runs and the split
+    # matched 0 keys ("not verified"). Take the file whose writes carry the
+    # most of the typed characters.
     $dir = Split-Path -Parent $TraceBase
     $leaf = Split-Path -Leaf $TraceBase
+    $typed = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($tr in $trials) { [void]$typed.Add($tr.ch) }
     $events = $null
+    $bestKeys = 0
     foreach ($f in @(Get-ChildItem -Path $dir -Filter "$leaf.*" -ErrorAction SilentlyContinue)) {
         $ev = New-Object System.Collections.Generic.List[object]
-        $hasW = $false
+        $keys = 0
         foreach ($l in (Get-Content $f.FullName)) {
             $p = $l.Split(' ', 5)
             if ($p.Count -lt 5) { continue }
             $st = $p[1]
             if ($st -cne 'w' -and $st -cne 'r') { continue }
-            if ($st -ceq 'w') { $hasW = $true }
+            if ($st -ceq 'w' -and $typed.Contains($p[4])) { $keys++ }
             $ev.Add([pscustomobject]@{ t = [int64]$p[0]; s = $st; x = $p[4] })
         }
-        if ($hasW) { $events = $ev; break }
+        if ($keys -gt $bestKeys) { $events = $ev; $bestKeys = $keys }
     }
     if ($null -eq $events) { return $null }
 
