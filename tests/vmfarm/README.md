@@ -19,6 +19,7 @@ only for the optional OpenSSH Server feature and Windows Update.
 | `New-FarmShards.ps1` | Creates, provisions and checkpoints the shard VMs (`psmux-s1..N` for Windows 11, `psmux-w10-s1..N` for Windows 10). |
 | `Invoke-InVM.ps1` | Runs one script in a VM on its interactive desktop and brings the output back. |
 | `Invoke-ShardedSweep.ps1` | The sharded sweep orchestrator. |
+| `Show-SweepDashboard.ps1` | Live dashboard for running sweeps: overall and per shard progress bars, elapsed, suites left, failures, the VM each shard runs on, the suite running now and an ETA. Reads only the files the sweep writes. |
 | `ShardPlan.ps1` | The shard planner the runner and the orchestrator share. |
 | `suite_durations.json` | Per suite durations from a full sequential sweep, the planner's input. |
 | `host_only_suites.txt` | Timing gates and WSL suites the shards leave out; run them on the host. |
