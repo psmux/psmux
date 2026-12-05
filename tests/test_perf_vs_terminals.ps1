@@ -1167,6 +1167,9 @@ function Save-Metrics {
         thresholds     = $script:Thresholds
         failed         = $script:Fails
         warnings       = @($script:Notes)
+        # CPU seconds and peak working set of every psmux process of the run
+        # (perf_metrics_common.ps1, Add-PerfPsmuxUsage before each teardown).
+        psmux_usage    = (Get-PerfPsmuxUsageSummary)
     }
     try { $payload | ConvertTo-Json -Depth 9 | Set-Content -Path $MetricsFile -Encoding UTF8 } catch { Write-Host "[WARN] could not write the metrics JSON: $_" -ForegroundColor Yellow }
     return $payload

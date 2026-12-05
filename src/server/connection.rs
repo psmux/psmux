@@ -2343,6 +2343,42 @@ pub(crate) fn readonly_control_client_may_run(cmd: &str, args: &[&str]) -> bool 
 /// `tests-rs/test_client_size_after_reconnect.rs`). `WSAEINTR` (10004, which
 /// Rust also leaves as `Uncategorized`) and `WSAETIMEDOUT` (10060) belong in the
 /// same bucket: the read did not fail, it just did not complete.
+/// How long the connection reader waits for a client's next line.
+///
+/// A one shot connection reads with the short batching timeout: a CLI that
+/// sent its command is answered and closed as soon as no next line arrives.
+/// A persistent connection (an attached client) also needs the short timeout
+/// while a foreground run-shell holds the rest of a command list, because the
+/// timeout is what brings the reader back to release it (PR #740). Otherwise a
+/// persistent reader has nothing to do until the client writes, and a 10 ms
+/// timeout only woke it 100 times a second for each attached client, which was
+/// a third of an idle attached server's CPU (r23-bench: 2.2 to 2.5 percent of
+/// a core with one client, 0.2 percent detached).
+pub(crate) const READER_BATCH_TIMEOUT: Duration = Duration::from_millis(10);
+pub(crate) const READER_PERSISTENT_IDLE_TIMEOUT: Duration = Duration::from_millis(5000);
+
+pub(crate) fn reader_read_timeout(persistent: bool, deferred_pending: bool) -> Duration {
+    if persistent && !deferred_pending {
+        READER_PERSISTENT_IDLE_TIMEOUT
+    } else {
+        READER_BATCH_TIMEOUT
+    }
+}
+
+/// The persistent client writer's wait: blocks until something is owed to the
+/// client (a pushed frame, a queued directive, or a command reply) and returns
+/// `None` once every sender is gone. Every producer signals the channel: a
+/// frame push pokes on the slot's empty to full edge
+/// (`types::push_frame`), a directive pokes after queueing
+/// (`types::poke_writer`), and a reply arrives on it. It used to be a 5 ms
+/// `recv_timeout`, which with the 1 ms timer period an attached server holds
+/// woke each client's writer 200 times a second to find nothing.
+pub(crate) fn next_writer_wake(
+    rx: &mpsc::Receiver<crate::types::WriterWake>,
+) -> Option<crate::types::WriterWake> {
+    rx.recv().ok()
+}
+
 fn is_read_retry(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -2626,20 +2662,16 @@ if line.trim() == "PERSISTENT" {
                 // the detaching side waiting a fixed time for this flush.
                 if crate::types::is_final_directive(&directive) { return; }
             }
-            // 1. Drain pending command responses.
+            // 1. Wait for work, then drain pending command responses.
             //
-            // This wait runs before the frame slot is checked below, so in
-            // principle it delays a pushed frame by up to its duration. It was
-            // A/B'd at 1ms against 5ms with n=60 on a quiet machine and moved
-            // the keystroke median by 0.11ms (18.44 -> 18.33) — nothing, because
-            // while a client is typing the echo frame reaches it as a
-            // dump-state RESPONSE through the arm above rather than through the
-            // slot. 5ms stays: 1ms would cost five times the wakeups per
-            // attached client to buy noise.
-            match resp_rx.recv_timeout(Duration::from_millis(5)) {
-                // A pushed frame woke us; fall through to the slot check.
-                Ok(crate::types::WriterWake::Frame) => {}
-                Ok(crate::types::WriterWake::Resp(rrx)) => {
+            // Blocks until a frame, a directive or a reply is owed (see
+            // next_writer_wake). This was a 5 ms recv_timeout poll, which woke
+            // every attached client's writer 200 times a second for nothing.
+            match next_writer_wake(&resp_rx) {
+                // A pushed frame or a queued directive woke us; fall through
+                // to the slot check, and the directive drain on the next turn.
+                Some(crate::types::WriterWake::Frame) => {}
+                Some(crate::types::WriterWake::Resp(rrx)) => {
                     // Use a timeout matching the TCP write timeout (5 s) so the
                     // writer thread cannot block indefinitely if the command
                     // handler is slow or panics without sending a response.
@@ -2667,8 +2699,7 @@ if line.trim() == "PERSISTENT" {
                         }
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                None => return,
             }
             // 2. Take the latest pushed frame from the slot.
             let frame = frame_slot.lock().ok().and_then(|mut slot| slot.take());
@@ -3546,8 +3577,10 @@ if run_shell_negotiated && caller_cwd.is_none() {
     return;
 }
 
-// Set short read timeout for batched command processing
-let _ = r.get_ref().set_read_timeout(Some(Duration::from_millis(10)));
+// Short read timeout for batched command processing; a persistent reader
+// with nothing deferred waits long instead (reader_read_timeout).
+let mut read_timeout = reader_read_timeout(persistent, false);
+let _ = r.get_ref().set_read_timeout(Some(read_timeout));
 
 // Process commands in a loop to handle batching
 let mut attached_sent = false;
@@ -3562,9 +3595,15 @@ let mut pending_chain: Vec<String> = Vec::new();
 // CMD_RETURN_WAIT, cmd-queue.c marks it CMDQ_WAITING) and `cmd` runs only once
 // the job's callback continues the queue. The shell itself runs on its own
 // thread so this reader keeps reading; the receiver disconnects when it ends.
-// The 10 ms read timeout above brings the loop back here to release it.
+// The 10 ms read timeout (reader_read_timeout, short while a chain is
+// deferred) brings the loop back here to release it.
 let mut deferred_chains: Vec<(mpsc::Receiver<()>, Vec<String>)> = Vec::new();
 loop {
+    let want_timeout = reader_read_timeout(persistent, !deferred_chains.is_empty());
+    if want_timeout != read_timeout {
+        read_timeout = want_timeout;
+        let _ = r.get_ref().set_read_timeout(Some(read_timeout));
+    }
     if pending_chain.is_empty() && line.trim().is_empty() && !deferred_chains.is_empty() {
         if let Some(i) = deferred_chains.iter().position(|(done, _)| {
             matches!(done.try_recv(), Err(mpsc::TryRecvError::Disconnected))
@@ -7722,7 +7761,13 @@ match cmd {
         line.clear();
         continue;
     }
-    // Try to read next command for batching (with timeout)
+    // Try to read next command for batching (with timeout). A run-shell this
+    // command deferred needs the short timeout from this read on.
+    let want_timeout = reader_read_timeout(persistent, !deferred_chains.is_empty());
+    if want_timeout != read_timeout {
+        read_timeout = want_timeout;
+        let _ = r.get_ref().set_read_timeout(Some(read_timeout));
+    }
     line.clear();
     match r.read_line(&mut line) {
         Ok(0) => {
@@ -9767,3 +9812,7 @@ mod tests_issue1051_spawn_operands;
 #[cfg(test)]
 #[path = "../../tests-rs/test_issue1088_cc_if_shell_blocks.rs"]
 mod tests_issue1088_cc_if_shell_blocks;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_idle_attached_wakeups.rs"]
+mod tests_idle_attached_wakeups;
