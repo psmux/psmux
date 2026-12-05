@@ -290,6 +290,17 @@ pub fn apply(setting: &Setting) -> bool {
     if previous.as_ref() == Some(setting) && *setting == Setting::Inbox {
         return false;
     }
+    // A standby being claimed with the setting it booted with keeps its pair
+    // while both files are still there (about 11 ms of signature checks saved
+    // on the claim). An update that removed the folder (VS Code deletes the
+    // old commit folder) resolves again.
+    if previous.as_ref() == Some(setting) {
+        if let Some(d) = current_dir() {
+            if has_pair_files(&d) {
+                return false;
+            }
+        }
+    }
     let before = current_dir();
     let res = resolve_now(setting);
     #[cfg(windows)]
