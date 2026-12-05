@@ -38,6 +38,9 @@ use super::reply::{self, Outcome};
 use super::groups::{self, Groups};
 use super::{registry, route, router};
 
+#[path = "across.rs"]
+mod across;
+
 static IN_SHARED_SERVER: AtomicBool = AtomicBool::new(false);
 
 /// True inside the shared server process.
@@ -209,12 +212,30 @@ pub(crate) fn queue_other_session_line(app: &AppState, parts: &[&str], cmd: &str
     else {
         return false;
     };
+    // #798 round 23: a move between two sessions is the loop's to do
+    // (`across`), from the session the command runs in, so it goes to this
+    // session's own listener with its source named.
+    if let (Some(own_line), Some(port)) = (
+        across::with_own_source(&line, &app.session_name, valid_marked_pane(app)),
+        app.control_port,
+    ) {
+        let _ = crate::session::send_control_to_port(port, &format!("{}
+", own_line), &app.session_key);
+        return true;
+    }
     let direct = direct_run_line(&line, &name) && peer_known(&name, &key);
     if !PORTED_SESSIONS.with(|ported| admit(&mut ported.borrow_mut(), &name, direct)) {
         return false;
     }
     OTHER_SESSION_LINES.with(|q| q.borrow_mut().push((name, line)));
     true
+}
+
+/// The marked pane's id while that pane still exists in `app`.
+fn valid_marked_pane(app: &AppState) -> Option<usize> {
+    app.marked_pane
+        .map(|(_, id)| id)
+        .filter(|id| crate::tree::find_pane_by_id_global(app, *id).is_some())
 }
 
 pub(crate) fn admit(ported: &mut Vec<String>, name: &str, direct: bool) -> bool {
@@ -872,6 +893,13 @@ fn run(ns: Option<String>) -> ! {
                         Some(req) => req,
                         None => continue,
                     };
+                    // #798 stage 2 (round 23): a move whose -s and -t name two
+                    // sessions of this server moves the window or pane between
+                    // their AppStates, in process (`across`).
+                    let req = match across::move_across(&mut sessions, &groups, sid, req, &mut ids, &mut bufs, &ns, &*pty_system, &mut ended) {
+                        Some(req) => req,
+                        None => continue,
+                    };
                     let req = match in_file {
                         Some(file) => CtrlReq::InFile(file, Box::new(req)),
                         None => req,
@@ -1138,23 +1166,10 @@ fn current_identity(globals: &Globals, sid: usize, fallback: &Arc<Vec<(String, S
 }
 
 /// Why a command line arriving for session `sid` is not run, if it is not:
-/// a command the shared server does not run (`router`), or an in session
-/// move naming another session of the server (`moves`, stage 2).
-fn refused_line(globals: &Globals, sid: usize, line: &str, aliases: &Aliases) -> Option<String> {
-    router::first_unsupported_aliased(line, |name| alias_of(aliases, name)).or_else(|| {
-        super::moves::cross_session_in_line(
-            line,
-            |name| alias_of(aliases, name),
-            |spec| {
-                let Ok(peers) = globals.peers.read() else { return false };
-                let refs: Vec<route::SessionRef<'_>> = peers
-                    .iter()
-                    .map(|p| route::SessionRef { sid: p.sid, name: &p.name, base: &p.base })
-                    .collect();
-                route::find_session(spec, &refs).is_some_and(|other| other != sid)
-            },
-        )
-    })
+/// a command the shared server does not run (`router`). A move naming another
+/// session of the server is served since round 23 (`across`).
+fn refused_line(_globals: &Globals, _sid: usize, line: &str, aliases: &Aliases) -> Option<String> {
+    router::first_unsupported_aliased(line, |name| alias_of(aliases, name))
 }
 
 /// Point the process wide state a request may read or a pane child may
@@ -2467,18 +2482,31 @@ where
     }
     let view = group_view(sessions, groups, sid);
     let held = lend(sessions, groups, sid);
-    let (flow, before, after) = {
+    let (flow, before, after, indices) = {
         let s = sessions.get_mut(&sid)?;
         let before = window_ids(&s.app);
+        let indices_before = s.app.window_indices.clone();
         groups::set_current_view(view);
         let flow = run_request(s, ids, bufs, ns, f);
         groups::set_current_view(None);
-        (flow, before, window_ids(&s.app))
+        // The group's windows are one list, so their numbers are one list
+        // too (tmux session_group_synchronize_from copies the winlinks with
+        // their indices). Each member keeps `window_indices` in its own
+        // AppState, so a move or a new window in one member gave the others
+        // other numbers: K showed 0 1 2 while K2 showed 0 5 8 (round 23,
+        // measured on master 064498ec). The member that ran the request
+        // hands its numbers to the others when they changed.
+        let indices = (s.app.window_indices != indices_before || window_ids(&s.app) != before)
+            .then(|| s.app.window_indices.clone());
+        (flow, before, window_ids(&s.app), indices)
     };
     unlend(sessions, sid, held);
     let changed = before != after;
     for other in groups.others(sid) {
         if let Some(m) = sessions.get_mut(&other) {
+            if let Some(ref idx) = indices {
+                m.app.window_indices = idx.clone();
+            }
             if changed {
                 let (active, last) =
                     groups::fix_position(&before, &after, m.app.active_idx, m.app.last_window_idx);

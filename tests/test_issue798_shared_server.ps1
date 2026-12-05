@@ -271,11 +271,12 @@ try {
     Check ($perLine -ceq "OK`nERROR: unknown command: bogus`n") "per session reply to an unknown command in a list" ($perLine -replace "`n", '\n')
     Check ($shLine -ceq $perLine) "shared reply is byte for byte the same" ($shLine -replace "`n", '\n')
     # rotate-window runs in shared mode since 3b2d300e, break-pane since #798
-    # round 22; link-window still does not, nor a join-pane from session B.
+    # round 22, a join-pane from session B since round 23 (stage 2);
+    # link-window still does not.
     $sh2 = Tcp-Raw $ctx 'A' @('link-window')
     Check ($sh2 -ceq "OK`nERROR: unknown command: link-window`n") "a command step 2 does not run gets the same shape" ($sh2 -replace "`n", '\n')
-    $sh3 = Tcp-Raw $ctx 'A' @('TARGET A:0', 'join-pane -s B:0')
-    Check ($sh3 -ceq "OK`nERROR: unknown command: join-pane`n") "also behind a TARGET line" ($sh3 -replace "`n", '\n')
+    $sh3 = Tcp-Raw $ctx 'A' @('TARGET A:0', 'link-window -s B:0')
+    Check ($sh3 -ceq "OK`nERROR: unknown command: link-window`n") "also behind a TARGET line" ($sh3 -replace "`n", '\n')
     $rp = Run $pctx '<unset>' @('bogus'); $rs = S $ctx @('bogus')
     Check ($rp.Code -eq $rs.Code -and $rp.Out -eq $rs.Out) "CLI: an unknown command exits the same in both modes ($($rp.Code))" "$($rp.Out) / $($rs.Out)"
     $rp = Run $pctx '<unset>' @('display-message', '-p', '-t', 'P', 'x', ';', 'bogus'); $rs = S $ctx @('display-message', '-p', '-t', 'A', 'x', ';', 'bogus')

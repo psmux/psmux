@@ -669,7 +669,7 @@ Gate: section 7 in full, twice (both modes), plus the shared mode only suites.
 * `move-window -s A:2 -t B:` moves the `Window` between two `AppState`s in one
   process. Ids are kept.
 * `join-pane`, `swap-pane`, `break-pane` between sessions of one shared server become
-  in process tree moves. (Their forms inside one session, and move-window and
+  in process tree moves (done in round 23, section 11 step 3 item 5). (Their forms inside one session, and move-window and
   swap-window inside one session, are served since round 22, see section 11.) The proxy remains only for moves between different servers
   (different namespaces, or a mixed namespace), and only after its stage 0 bug fixes.
 * Parity suites: tmux 3.4 transcripts of each command and its error strings.
@@ -1245,8 +1245,7 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
-   new-pane (floats), link-window, unlink-window, a move naming another
-   session (above),
+   new-pane (floats), link-window, unlink-window,
    detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
    `refresh-client -f` from an attached client, the prompt
    history commands. The
@@ -1258,8 +1257,42 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    what the router refuses.
 4. Spare panes inside the shared process, so a new session's first pane is not a
    cold spawn.
-5. Then stage 2 of the plan: cross session move-window/join-pane/swap-pane as in
-   process moves.
+5. Stage 2 of the plan (round 23, `src/server/shared/across.rs`): move-window,
+   swap-window, join-pane, move-pane, swap-pane and break-pane between two
+   sessions of one shared server are in process moves. The loop takes the
+   source window out of the source session, lends it to the destination
+   session at a free index past its windows, and runs the request there
+   through the destination's own copied arm with the source rewritten to the
+   lent window's `@id` or the pane's `%id`, so flags, errors, hooks, `-P`
+   formats and selection are those of the command inside one session. Then it
+   settles: a move-window that succeeded leaves the window in the
+   destination; a swap-window that succeeded sends the swapped window to the
+   source's index; anything else sends the lent window back where it was,
+   unless its last pane was taken. Window and pane ids and the pane processes
+   do not change. A session whose last window goes ends (tmux
+   server_destroy_session_group); `window-linked` fires in the destination,
+   `window-unlinked` in the source; control clients of both get
+   `%window-add` / `%window-close` from the window list diff (a lend is not
+   announced). Between two members of one group a pane command runs inside
+   the group; move-window and swap-window are tmux's "sessions are grouped"
+   refusals. A hook's, binding's, menu's or the prompt's move whose `-t`
+   names another session runs from its own session with its source spelled
+   out (tmux reads a missing `-s` as the current window or pane of the
+   session the command runs from). join-pane, move-pane and break-pane lines
+   are routed to the session their `-t` names; the CLI's join-pane sends the
+   line to the server instead of building a proxy pane when one live shared
+   server holds both sessions (`shared::cli_join_in_process`, the only hunk
+   outside `src/server/shared`, inert without a shared marker). The members
+   of a group now also share one set of window numbers (`run_in` copies the
+   numbers of the member that ran a request to the others); master gave K
+   `0 1 2` and K2 `0 5 8` after a new-window and a move-window in K2.
+   Tests: `tests-rs/test_issue798_shared_cross_moves.rs`,
+   `tests/test_issue798_cross_session_moves.ps1`.
+
+   Still not done: link-window and unlink-window (one window shown by two
+   sessions that are not grouped) need the window in two `AppState`s at once,
+   which is stage 3's window slab; a session of another namespace is another
+   server and stays unreachable, as in tmux.
 
 The original stage 0a text, for the record:
 

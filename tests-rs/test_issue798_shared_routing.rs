@@ -74,14 +74,32 @@ fn commands_whose_target_is_not_in_their_session_never_route() {
         "detach-client -t B:1",
         "new-session -d -t B:",
         "move-window -s A:1 -t B:",
-        "join-pane -s A:1 -t B:0",
         "swap-pane -s A:1 -t B:0",
+        "swap-window -s A:1 -t B:0",
         "link-window -s A:1 -t B:",
-        "break-pane -t B:",
         "set-buffer -t B: x",
     ] {
         assert_eq!(sibling_for_line(line, 1, &r), None, "{line}");
     }
+}
+
+#[test]
+fn join_pane_move_pane_and_break_pane_run_where_their_target_is() {
+    // #798 round 23: their handler resolves -t in its own session and drops
+    // a session part, so the line runs in the session -t names; a -s in
+    // another session is then moved by the loop (server::across).
+    let r = refs();
+    for line in [
+        "join-pane -s A:1 -t B:0",
+        "joinp -s A:1 -t =B:0",
+        "move-pane -s A:1.1 -t B:0",
+        "break-pane -s A:0.1 -t B:",
+        "breakp -t B:3",
+    ] {
+        assert_eq!(sibling_for_line(line, 1, &r), Some(2), "{line}");
+    }
+    assert_eq!(sibling_for_line("join-pane -s B:1 -t A:0", 1, &r), None);
+    assert_eq!(sibling_for_line("break-pane -s B:0.1 -t :4", 1, &r), None);
 }
 
 #[test]

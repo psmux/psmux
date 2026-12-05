@@ -17,8 +17,8 @@
 #
 # Each CLI scenario runs in the default mode too, on the same window layout,
 # and the reply, exit code and windows after it must be the same. A move
-# whose -s or -t names ANOTHER session (stage 2 of the plan) stays refused
-# with the error it had before.
+# whose -s or -t names ANOTHER session (stage 2 of the plan) is served since
+# round 23; tests/test_issue798_cross_session_moves.ps1 covers it.
 #
 # Isolation: unique -L names, a private PSMUX_DATA_DIR, the client window by
 # PID, cleanup only with -L <ns> kill-server.
@@ -186,22 +186,28 @@ try {
     $o = Send-Line 'A' 'movew -r'
     Check ($o -notmatch 'unknown') "the alias movew is served" "'$o'"
 
-    Write-Host "`n-- across sessions: refused as before (stage 2) --" -ForegroundColor Yellow
-    $wa = Wins 'S' 'A'; $wb = Wins 'S' 'B'
-    $r = Run 'S' move-window -s '=A:1' -t '=B:5'
-    Check ($r.Rc -eq 1 -and $r.Out -eq 'ERROR: unknown command: move-window') "CLI move-window A -> B: the same refusal" "rc=$($r.Rc) '$($r.Out)'"
-    $r = Run 'S' swap-window -s '=A:1' -t '=B:0'
-    Check ($r.Rc -eq 1 -and $r.Out -eq 'ERROR: unknown command: swap-window') "CLI swap-window A <-> B: the same refusal" "rc=$($r.Rc) '$($r.Out)'"
-    $r = Run 'S' break-pane -s '=A:1.0' -t '=B:4'
-    Check ($r.Rc -eq 1 -and $r.Out -eq 'psmux: unknown command: break-pane') "CLI break-pane A -> B: the same refusal" "rc=$($r.Rc) '$($r.Out)'"
-    $r = Run 'S' join-pane -s '=A:1' -t '=B:0'
-    Check ($r.Rc -eq 1 -and $r.Out -match 'cross-session join-pane failed') "CLI join-pane A -> B: the same refusal" "rc=$($r.Rc) '$($r.Out)'"
-    foreach ($l in 'move-window -s B:0 -t :6', 'swap-window -s :0 -t B:1', 'break-pane -s B:0.1', 'join-pane -s B:0.1 -t :0', 'move-pane -s B:0.1 -t :0', 'movew -s =B:1 -t :6') {
-        $o = Send-Line 'A' $l
-        $name = ($l -split ' ')[0]; if ($name -eq 'movew') { $name = 'move-window' }
-        Check ($o -eq "OK`nERROR: unknown command: $name`n") "line '$l' on A: unknown command, as before" ($o -replace "`n", '\n')
-    }
-    Check ((Wins 'S' 'A') -eq $wa -and (Wins 'S' 'B') -eq $wb) "nothing moved in A or B" "A $wa -> $(Wins 'S' 'A') B $wb -> $(Wins 'S' 'B')"
+    # Across sessions: served since round 23 (stage 2). The moves themselves
+    # are tests/test_issue798_cross_session_moves.ps1; here only that none of
+    # them is refused any more, on two throwaway sessions.
+    Write-Host "`n-- across sessions: served since round 23 (stage 2) --" -ForegroundColor Yellow
+    P new-session -d -s XA -x 120 -y 30 | Out-Null
+    P new-session -d -s XB -x 120 -y 30 | Out-Null
+    [void](WaitFor { (Has 'XA') -and (Has 'XB') })
+    foreach ($w in 1..4) { P new-window -d -t "=XA:$w" | Out-Null }
+    P split-window -d -t '=XA:0' | Out-Null
+    $r = Run 'S' move-window -s '=XA:1' -t '=XB:5'
+    Check ($r.Rc -eq 0 -and $r.Out -eq '') "CLI move-window XA -> XB is served" "rc=$($r.Rc) '$($r.Out)'"
+    $r = Run 'S' swap-window -s '=XA:2' -t '=XB:0'
+    Check ($r.Rc -eq 0 -and $r.Out -eq '') "CLI swap-window XA <-> XB is served" "rc=$($r.Rc) '$($r.Out)'"
+    $r = Run 'S' break-pane -s '=XA:0.1' -t '=XB:4'
+    Check ($r.Rc -eq 0 -and $r.Out -eq '') "CLI break-pane XA -> XB is served" "rc=$($r.Rc) '$($r.Out)'"
+    $r = Run 'S' join-pane -s '=XA:3' -t '=XB:0'
+    Check ($r.Rc -eq 0 -and $r.Out -eq '') "CLI join-pane XA -> XB is served" "rc=$($r.Rc) '$($r.Out)'"
+    $o = Send-Line 'XA' 'movew -s =XA:4 -t XB:6'
+    Check ($o -notmatch 'unknown command|ERROR') "a line on XA moving to XB is served" ($o -replace "`n", '
+')
+    P kill-session -t '=XA' | Out-Null
+    P kill-session -t '=XB' | Out-Null
 
     Write-Host "`n-- hooks fire, and a hook's move runs --" -ForegroundColor Yellow
     P set-hook -t '=A' after-break-pane 'set @hbp yes' | Out-Null
@@ -334,8 +340,8 @@ try {
     Check ((SM 'CC6') -notmatch 'not supported') "no 'not supported' message" (SM 'CC6')
     $wb = Wins 'S' 'B'; $wc = Wins 'S' 'CC6'
     & $injector $proc.Id "{F8}" | Out-Null
-    Check (WaitFor { (SM 'CC6') -eq 'not supported in shared server mode yet: move-window' }) "a binding's move-window from B is refused as before" (SM 'CC6')
-    Check ((Wins 'S' 'B') -eq $wb -and (Wins 'S' 'CC6') -eq $wc) "and moves nothing" "B $(Wins 'S' 'B') CC6 $(Wins 'S' 'CC6')"
+    Check (WaitFor { (Wins 'S' 'CC6') -match '(^| )9:' }) "a binding's move-window -s B:1 -t :9 moves B's window in (round 23)" "CC6 $(Wins 'S' 'CC6') msg=$(SM 'CC6')"
+    Check ((Wins 'S' 'B') -ne $wb -and (SM 'CC6') -notmatch 'not supported') "B lost it, and nothing is refused" "B $(Wins 'S' 'B') msg=$(SM 'CC6')"
     & $injector $proc.Id "{F7}" | Out-Null
     Check (WaitFor { (Names) -eq 'B,KB' }) "a binding's rename-session renames CC6 to KB" (Names)
     & $injector $proc.Id "^b{SLEEP:400}:{SLEEP:300}rename-session PR{ENTER}" | Out-Null
