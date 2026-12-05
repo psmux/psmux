@@ -824,6 +824,7 @@ function Get-SessionServerPid {
 
 function Stop-OurPsmux {
     param([string]$Ns = $RunId)
+    Add-PerfPsmuxUsage -Binary $Psmux -NsPattern ([regex]::Escape($Ns))
     & $Psmux -L $Ns kill-server 2>&1 | Out-Null
     Start-Sleep -Milliseconds 400
     foreach ($p in (Get-OurPsmuxProcs -Ns $Ns)) { Kill-Pid $p.ProcessId }

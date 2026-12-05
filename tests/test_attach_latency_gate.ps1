@@ -153,6 +153,7 @@ while ($sw.ElapsedMilliseconds -lt 20000) {
 }
 if (-not $ready) {
     Write-Fail "the detached session's shell never reached its prompt; nothing to attach to"
+    Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($ns))
     & $Binary -L $ns kill-server 2>&1 | Out-Null
     $env:PSMUX_DATA_DIR = $savedDataDir
     exit 1
@@ -211,6 +212,7 @@ for ($r = 0; $r -lt $Rounds; $r++) {
 }
 Add-PerfLoadSample "end" | Out-Null
 $tree = Get-PerfTreeMemory $serverPid
+Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($ns))
 & $Binary -L $ns kill-server 2>&1 | Out-Null
 
 $stats = [ordered]@{}

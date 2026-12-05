@@ -293,6 +293,80 @@ function Get-PerfEnvelope {
     }
 }
 
+# ── every psmux process a run started: CPU seconds and peak working set ──
+#
+# The resource blocks above sample one session's server and client at chosen
+# moments. The owner also wants every perf JSON to say what the WHOLE run cost
+# in psmux processes: servers (warm standbys included), attached clients and
+# the one shot CLI processes that live long enough to be seen. A suite calls
+# Add-PerfPsmuxUsage at the points where its processes are still alive (before
+# every kill-server, after every cell); each call reads every process running
+# this exact binary whose command line names one of the suite's namespaces,
+# and remembers per process (pid plus start time, so a recycled pid is a new
+# entry) the highest CPU time and the peak working set it has seen. CPU time
+# only grows and PeakWorkingSet64 is the process's own high water mark, so a
+# sample taken just before teardown carries the whole life of the process.
+#
+# Write-PerfMetrics adds the summary as `psmux_usage` to every JSON written
+# after at least one call. Nothing here kills anything.
+$script:PerfPsmuxUsage = @{}
+$script:PerfPsmuxUsageCalls = 0
+
+function Add-PerfPsmuxUsage {
+    param([string]$Binary, [string]$NsPattern = "", [string]$Label = "")
+    if (-not $Binary) { return }
+    $script:PerfPsmuxUsageCalls++
+    $want = $Binary
+    try { $want = [IO.Path]::GetFullPath($Binary) } catch { }
+    $name = [IO.Path]::GetFileNameWithoutExtension($Binary)
+    $procs = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
+    foreach ($p in $procs) {
+        $path = $null
+        try { $path = $p.Path } catch { }
+        if (-not $path -or $path -ine $want) { continue }
+        $start = 0
+        try { $start = $p.StartTime.Ticks } catch { }
+        $key = "$($p.Id):$start"
+        $e = $script:PerfPsmuxUsage[$key]
+        if ($null -eq $e) {
+            $cl = ""
+            try { $cl = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop).CommandLine } catch { }
+            # Not ours: remembered as skipped so its command line is read once.
+            if ($NsPattern -and $cl -notmatch ("(?i)-L\s+(" + $NsPattern + ")(\s|$)")) { $script:PerfPsmuxUsage[$key] = $false; continue }
+            $role = if ($cl -match '(?i)(^|\s)server(\s|$)') { if ($cl -match '__warm__') { "standby" } else { "server" } } else { "client" }
+            $e = @{ pid = $p.Id; role = $role; cpu_ms = 0.0; peak_ws_mb = 0.0; first_label = $Label }
+            $script:PerfPsmuxUsage[$key] = $e
+        }
+        if ($e -eq $false) { continue }
+        try { $c = $p.TotalProcessorTime.TotalMilliseconds; if ($c -gt $e.cpu_ms) { $e.cpu_ms = $c } } catch { }
+        try { $w = $p.PeakWorkingSet64 / 1MB; if ($w -gt $e.peak_ws_mb) { $e.peak_ws_mb = $w } } catch { }
+    }
+}
+
+function Get-PerfPsmuxUsageSummary {
+    $rows = @($script:PerfPsmuxUsage.Values | Where-Object { $_ -is [hashtable] })
+    $byRole = [ordered]@{}
+    foreach ($r in @("server", "standby", "client")) {
+        $x = @($rows | Where-Object { $_.role -eq $r })
+        $byRole[$r] = [ordered]@{
+            processes      = $x.Count
+            cpu_s          = [math]::Round((($x | Measure-Object -Property cpu_ms -Sum).Sum) / 1000.0, 3)
+            peak_ws_mb_max = [math]::Round([double](($x | Measure-Object -Property peak_ws_mb -Maximum).Maximum), 2)
+        }
+    }
+    return [ordered]@{
+        samples        = $script:PerfPsmuxUsageCalls
+        processes      = $rows.Count
+        # Total CPU time of every psmux process seen, user plus kernel, seconds.
+        cpu_s          = [math]::Round((($rows | Measure-Object -Property cpu_ms -Sum).Sum) / 1000.0, 3)
+        # The largest working set any one psmux process reached.
+        peak_ws_mb_max = [math]::Round([double](($rows | Measure-Object -Property peak_ws_mb -Maximum).Maximum), 2)
+        # Sum of every process's own peak: an upper bound on psmux memory at once.
+        peak_ws_mb_sum = [math]::Round([double](($rows | Measure-Object -Property peak_ws_mb -Sum).Sum), 2)
+        by_role        = $byRole
+    }
+}
+
 function Get-PerfMetricsDir {
     param([string]$MetricsDir = "")
     # PSMUX_METRICS_DIR sends an A/B or bisect run (old builds, forced options)
@@ -323,6 +397,9 @@ function Write-PerfMetrics {
         # get_Keys(), not .Keys: on a dictionary that HAS a "keys" entry,
         # .Keys returns that entry and the copy loop walks the wrong thing.
         foreach ($k in @($Data.get_Keys())) { $payload[$k] = $Data[$k] }
+        if ($script:PerfPsmuxUsageCalls -gt 0 -and -not $payload.Contains("psmux_usage")) {
+            $payload["psmux_usage"] = Get-PerfPsmuxUsageSummary
+        }
         $path = Join-Path $dir "$FileStem-$Stamp.json"
         ($payload | ConvertTo-Json -Depth $Depth) | Set-Content -LiteralPath $path -Encoding UTF8
         return $path

@@ -226,6 +226,8 @@ param(
     [int]$ColdLaunchBetweenMs = 300,
     [int]$ColdLaunchC4P50LimitMs = 150,
     [switch]$SkipColdLaunch,
+    # new-window -d / split -d, and new-window / splits with a client attached.
+    [switch]$SkipAttached,
     [string]$MetricsDir = ""
 )
 
@@ -298,6 +300,9 @@ $Sess = "gate"
 $PromptRe = 'PS [A-Z]:\\'
 
 function Remove-Namespace {
+    # CPU and peak working set of every psmux process of this run, read while
+    # they are still alive (see Add-PerfPsmuxUsage); lands in psmux_usage.
+    Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($Ns))
     try { & $Binary -L $Ns kill-server 2>&1 | Out-Null } catch {}
     Start-Sleep -Milliseconds 400
     Get-ChildItem "$DataDir\$($Ns)__*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -651,6 +656,101 @@ function Test-Variants {
     Add-PerfLoadSample "after variants" | Out-Null
 }
 
+# ── creations the cells above do not cover: -d, and with a client attached ─
+#
+# `new-window -d` and `split-window -d` leave the active pane where it was, so
+# Measure-Creation's "the active pane changed" rule cannot see them. They are
+# timed by the pane list instead: the first pane id that was not there before
+# the command, to a prompt in that pane.
+#
+# Every cell above runs DETACHED: no client, so the server never builds or
+# pushes a frame. A user creates panes with a client attached, and then each
+# creation also pays a layout change, a frame and its draw. The attached cells
+# run the same creations with a client in its own console window.
+function Get-PaneIdSet {
+    param([int]$Port, [string]$Key)
+    $r = Invoke-Psmux $Port $Key "list-panes -a -F '#{pane_id}'"
+    return @($r.lines | ForEach-Object { $_.Trim().Trim("'") } | Where-Object { $_ -match '^%\d+$' })
+}
+
+function Measure-CreationNew {
+    param([int]$Port, [string]$Key, [string]$Cmd, [int]$TimeoutMs = 25000)
+    $before = Get-PaneIdSet $Port $Key
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-Psmux $Port $Key $Cmd
+    if (-not $r.ok) { return @{ ms = -1; id = "" } }
+    $msg = ($r.lines -join " ")
+    if ($msg -match 'too small|no space|error|unknown command') { Write-Info "  creation refused: $msg"; return @{ ms = -1; id = "" } }
+    $id = ""
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        if (-not $id) {
+            $now = Get-PaneIdSet $Port $Key
+            $id = @($now | Where-Object { $before -notcontains $_ }) | Select-Object -First 1
+        }
+        if ($id -and ((Get-Text (Invoke-Psmux $Port $Key "capture-pane -p -t $id")) -match $PromptRe)) {
+            return @{ ms = $sw.Elapsed.TotalMilliseconds; id = $id }
+        }
+        Start-Sleep -Milliseconds $PollMs
+    }
+    return @{ ms = -1; id = $id }
+}
+
+function Add-CellResult {
+    param([string]$Label, [double[]]$T, [int]$Want, [int]$Limit)
+    $allSamples[$Label] = @($T | ForEach-Object { [math]::Round($_, 1) })
+    if ($T.Count -lt $Want) { Write-Fail "$Label - only $($T.Count) of $Want creations produced a pane"; return }
+    $st = Get-PerfStats $T 1
+    $list = (($T | ForEach-Object { [int]$_ }) -join ', ')
+    Write-Perf ("{0,-22} med={1,6:N0} p90={2,6:N0} max={3,6:N0} ms  [{4}]" -f $Label, $st.p50, $st.p90, $st.max, $list)
+    if ($st.p50 -le $Limit) { Write-Pass ("$Label p50 {0:N0}ms is within {1}ms" -f $st.p50, $Limit) }
+    else { Write-Fail ("$Label p50 {0:N0}ms exceeds {1}ms  [{2}]" -f $st.p50, $Limit, $list) }
+}
+
+function Test-DetachedAndAttached {
+    foreach ($mode in @("detached", "attached")) {
+        Write-Test "$mode creations x$VariantCount each: new-window -d, split -d$(if ($mode -eq 'attached') { ', new-window, split -v, split -h' })"
+        Remove-Namespace
+        $client = $null
+        try {
+            if ($mode -eq "attached") {
+                try { $client = Start-PerfConsoleProcess -FilePath $Binary -ArgumentList @("-L", $Ns, "new-session", "-s", $Sess) }
+                catch { Write-Fail "$mode - could not launch an attached client: $_"; continue }
+            } else {
+                Start-Process -FilePath $Binary -ArgumentList "-L", $Ns, "new-session", "-d", "-s", $Sess -WindowStyle Hidden | Out-Null
+            }
+            $inf = Wait-Registered
+            if ($null -eq $inf -or -not (Wait-FirstPrompt $inf.Port $inf.Key)) { Write-Fail "$mode - the test session never reached a prompt"; continue }
+            Start-Sleep -Milliseconds $SettleMs
+            $prefix = if ($mode -eq "attached") { "attached " } else { "" }
+            $cells = [ordered]@{ "new-window -d" = "new-window -d"; "split -d" = "split-window -d -v" }
+            if ($mode -eq "attached") {
+                $cells["new-window"] = "new-window"
+                $cells["split -v"] = "split-window -v"
+                $cells["split -h"] = "split-window -h"
+            }
+            foreach ($c in @($cells.Keys)) {
+                $t = @()
+                $killCmd = if ($cells[$c] -like "new-window*") { "kill-window" } else { "kill-pane" }
+                for ($i = 0; $i -lt $VariantCount; $i++) {
+                    $m = Measure-CreationNew $inf.Port $inf.Key $cells[$c]
+                    if ($m.ms -ge 0) { $t += $m.ms } else { Write-Info "  $prefix$c sample $($i + 1) produced no pane" }
+                    if ($m.id) { Invoke-Psmux $inf.Port $inf.Key "$killCmd -t $($m.id)" | Out-Null }
+                    Start-Sleep -Milliseconds 150
+                }
+                Add-CellResult -Label "$prefix$c" -T $t -Want $VariantCount -Limit $VariantP50LimitMs
+            }
+            if ($mode -eq "attached" -and $client -and $client.HasExited) {
+                Write-Fail "attached - the client exited during the run (exit $($client.ExitCode)), so these were not attached creations"
+            }
+        } finally {
+            Remove-Namespace
+            try { if ($client -and -not $client.HasExited) { Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue } } catch { }
+            Start-Sleep -Milliseconds 300
+        }
+    }
+    Add-PerfLoadSample "after detached and attached" | Out-Null
+}
+
 # ── new-session, with the warm server pool and without it ─────────────────
 #
 # Every psmux session is its own server process, so new-session pays a process
@@ -961,6 +1061,7 @@ Test-Cell -Label "split-window -v" -Cmd "split-window -v" -KillAfter
 Test-Cell -Label "split-window -h" -Cmd "split-window -h" -KillAfter
 if (-not $SkipColdLaunch) { Test-ColdLaunchRun }
 if (-not $SkipVariants) { Test-Variants }
+if (-not $SkipAttached) { Test-DetachedAndAttached }
 if (-not $SkipSessions) { Test-Sessions }
 if (-not $SkipKill)     { Test-Kill }
 if (-not $SkipResources) { Test-Resources }

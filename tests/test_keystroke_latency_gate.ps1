@@ -383,6 +383,7 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
         Write-Info "run $idx session never came up"
     }
 
+    Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($ns))
     & $Binary -L $ns kill-server 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
     try { if (-not $client.HasExited) { Stop-Process -Id $client.Id -Force -EA SilentlyContinue } } catch {}

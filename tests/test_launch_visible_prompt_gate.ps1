@@ -112,6 +112,9 @@ function Invoke-Cell([string]$cell, [int]$round) {
     $ms = -1
     if ($kv["visible"] -and [int64]$kv["visible"] -gt 0) { $ms = ([int64]$kv["visible"] - [int64]$kv["t0"]) * 1000.0 / $freq }
     $launched = if ($kv["pid"]) { [int]$kv["pid"] } else { 0 }
+    # CPU and peak working set of this cell's psmux processes, read while they
+    # are alive; summed into psmux_usage in the JSON.
+    if ($ns) { Add-PerfPsmuxUsage -Binary $Binary -NsPattern ("lv[cw]$PID\d*") -Label $cell }
     # Close what this cell opened: the session (its server for a cold cell),
     # then the launched process by PID if it is still there.
     if ($cell -like "cold*") { & $Binary -L $ns kill-server 2>&1 | Out-Null }
@@ -138,6 +141,7 @@ for ($r = 0; $r -lt $Rounds; $r++) {
     if ($r -eq [int]($Rounds / 2)) { Add-PerfLoadSample "middle" | Out-Null }
 }
 Add-PerfLoadSample "end" | Out-Null
+Add-PerfPsmuxUsage -Binary $Binary -NsPattern ("lv[cw]$PID\d*") -Label "end"
 & $Binary -L $warmNs kill-server 2>&1 | Out-Null
 
 $stats = [ordered]@{}

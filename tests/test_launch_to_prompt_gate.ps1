@@ -258,6 +258,7 @@ function Measure-Psmux([int]$i, [switch]$Sample) {
     }
     # Namespace-scoped teardown: never a kill by image name (other psmux
     # servers, including the user's own sessions, must not be touched).
+    Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($ns))
     & $Binary -L $ns kill-server 2>$null | Out-Null
     Start-Sleep -Milliseconds 150
     if ($m) { Stop-OnePid $m[1] }
@@ -272,6 +273,7 @@ function Median($a) {
     return [math]::Round(($v[$v.Count / 2 - 1] + $v[$v.Count / 2]) / 2, 1)
 }
 
+Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($ns))
 & $Binary -L $ns kill-server 2>$null | Out-Null
 
 $script:ResourceBlock = $null
@@ -289,6 +291,7 @@ for ($i = 1; $i -le $N; $i++) {
     $bare += $b; $mux += $m
     Write-Host ("       iter {0}: bare {1} ms | psmux {2} ms" -f $i, $b, $m)
 }
+Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($ns))
 & $Binary -L $ns kill-server 2>$null | Out-Null
 
 Add-PerfLoadSample "end" | Out-Null
