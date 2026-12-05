@@ -34,6 +34,9 @@ fn non_default_value(name: &str) -> Option<&'static str> {
         // a neighbouring test. test_issue919_input_buffer_size covers it.
         "input-buffer-size" => return None,
         "escape-time" => "123",
+        // Stored as text; the host is only chosen at server start or claim
+        // (crate::conpty_host), never by the setter, so sweeping it is inert.
+        "conpty-host" => "auto",
         "focus-events" => "on",
         "history-limit" => "4321",
         "alternate-screen" => "off",

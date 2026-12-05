@@ -1083,6 +1083,8 @@ fn effective_when_unset(name: &str) -> Option<&'static str> {
         "pane-border-indicators" => crate::pane_border::INDICATORS_DEFAULT,
         // Consumed at src/server/helpers.rs, a missing entry disables the gutter.
         "copy-mode-line-numbers" => "off",
+        // crate::conpty_host: a missing entry is the inbox host.
+        "conpty-host" => "inbox",
         // Read by the client from the frame (crate::clock_style); a missing
         // entry is psmux's default.
         "clock-mode-style" => crate::clock_style::DEFAULT_NAME,

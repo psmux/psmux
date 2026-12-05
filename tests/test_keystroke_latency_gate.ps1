@@ -189,7 +189,15 @@ param(
     # is hard either way. See the header for the measurements behind that split.
     [double]$QuietLoadPct = 25.0,
     [switch]$SkipPwsh,
-    [switch]$SkipResources
+    [switch]$SkipResources,
+    # Cell 3: the pwsh cell again with `set -s conpty-host auto`, run when the
+    # machine has a Microsoft signed OpenConsole 1.22+ pair (VS Code's) and
+    # the binary knows the option; skipped otherwise. OpenConsole passes the
+    # keystroke through instead of holding it for a 16 ms frame: 3.1 ms
+    # median end to end measured (inbox 17.3), so 8 ms is a wide ceiling that
+    # still catches a slide back to the inbox frame.
+    [double]$OcPwshMedianMaxMs = 8.0,
+    [switch]$SkipOpenConsole
 )
 
 $ErrorActionPreference = "Continue"
@@ -270,12 +278,12 @@ function Get-OwnPids {
 # or "pwsh" (a real shell, cursor oracle, erase on). Everything else about the
 # measurement is identical between the two, which is the point: the difference
 # between the two numbers is what the shell adds, not what the harness adds.
-function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $false) {
+function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $false, [string]$configFile = "") {
     $ns = "klgate$cell$idx$PID"
     $before = Get-OwnPids
     $client = $null
     $resAtPrompt = $null; $resAfterKeys = $null; $resIdle = $null; $keyCpu = $null
-    $paneCmd = if ($cell -eq "pwsh") { @("pwsh", "-NoLogo", "-NoProfile") } else { @($EchoChild) }
+    $paneCmd = if ($cell -like "pwsh*") { @("pwsh", "-NoLogo", "-NoProfile") } else { @($EchoChild) }
     # The shell cell traces the keystroke path so every key can be split into
     # the pane shell's own echo time and psmux's hops (Get-PerfShellSplit). The
     # variable is set only around this launch: the client inherits it and the
@@ -285,7 +293,9 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
     Get-ChildItem -Path $OutDir -Filter "ptrace_${cell}_$idx.*" -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
     try {
-        if ($cell -eq "pwsh") { $env:PSMUX_PTY_TRACE = $traceBase }
+        if ($cell -like "pwsh*") { $env:PSMUX_PTY_TRACE = $traceBase }
+        # The OpenConsole cell's server (and its standby) read this config.
+        if ($configFile) { $env:PSMUX_CONFIG_FILE = $configFile }
         # Its own conhost window, never a tab of a running Windows Terminal (see
         # Start-PerfConsoleProcess in perf_metrics_common.ps1).
         $client = Start-PerfConsoleProcess -FilePath $Binary `
@@ -295,6 +305,7 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
         return $null
     } finally {
         Remove-Item Env:\PSMUX_PTY_TRACE -ErrorAction SilentlyContinue
+        Remove-Item Env:\PSMUX_CONFIG_FILE -ErrorAction SilentlyContinue
     }
 
     $deadline = (Get-Date).AddSeconds(25)
@@ -307,7 +318,11 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
     if ($up) {
         # let the pane program finish its first paint; a shell needs longer than
         # the echo child because PSReadLine's prompt and history load first
-        if ($cell -eq "pwsh") { Start-Sleep -Seconds 4 } else { Start-Sleep -Seconds 2 }
+        if ($cell -like "pwsh*") { Start-Sleep -Seconds 4 } else { Start-Sleep -Seconds 2 }
+        if ($configFile) {
+            # Read once, before any key: which host the panes really got.
+            $script:OcHost = (& $Binary -L $ns display -p -t g '#{conpty_host}|#{conpty_host_version}|#{conpty_host_path}' 2>&1 | Out-String).Trim()
+        }
         $out = Join-Path $OutDir "gate_${cell}_$idx.txt"
         Remove-Item $out -EA SilentlyContinue
         # MEMORY AND CPU, sampled around the same keystroke run, because this is
@@ -324,7 +339,7 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
             if ($client -and -not $client.HasExited) { $roles["client"] = $client.Id }
             $resAtPrompt = Get-PerfResourceSnapshot $roles
         }
-        if ($cell -eq "pwsh") {
+        if ($cell -like "pwsh*") {
             & $KeyLat --pid $client.Id --label "gate$cell$idx" --out $out `
                 --mode single --n $N --warmup 5 --gap 120 --oracle "cursor" --keyshape $KeyShape | Out-Null
         } else {
@@ -394,7 +409,7 @@ function Invoke-Run([int]$idx, [string]$cell = "echo", [bool]$withResources = $f
 
     if ($samples.Count -eq 0) { return $null }
     $split = $null
-    if ($cell -eq "pwsh") {
+    if ($cell -like "pwsh*") {
         $split = Get-PerfShellSplit -KeylatOut (Join-Path $OutDir "gate_${cell}_$idx.txt") -TraceBase $traceBase
     }
     return [pscustomobject]@{
@@ -640,6 +655,82 @@ if (-not $SkipPwsh) {
             pwsh      = $pwshStats
         })
         if ($pwshJson) { Write-Info "pwsh cell samples written to $pwshJson" }
+    }
+}
+
+# CELL 3: pwsh on OpenConsole, the configuration docs/configuration.md
+# recommends for typing latency (`set -s conpty-host auto`). Runs only where
+# the binary knows the option and auto finds a pair, so the trend line shows
+# the recommended setup next to the default one.
+if (-not $SkipPwsh -and -not $SkipOpenConsole) {
+    Write-Host "--- cell 3: pwsh in the pane on OpenConsole (conpty-host auto) ---" -ForegroundColor DarkCyan
+    $ocConf = Join-Path $OutDir "conpty_host_auto.conf"
+    Set-Content -Path $ocConf -Value "set -s conpty-host auto" -Encoding ASCII
+    $probeNs = "klgateocprobe$PID"
+    $env:PSMUX_CONFIG_FILE = $ocConf
+    & $Binary -L $probeNs new-session -d -s p 2>&1 | Out-Null
+    Remove-Item Env:\PSMUX_CONFIG_FILE -ErrorAction SilentlyContinue
+    $probe = (& $Binary -L $probeNs display -p -t p '#{conpty_host}|#{conpty_host_path}|#{conpty_host_reason}' 2>&1 | Out-String).Trim()
+    & $Binary -L $probeNs kill-server 2>&1 | Out-Null
+    $pp = $probe -split '\|', 3
+    if ($pp[0] -ne "openconsole") {
+        Write-Info ("cell 3 skipped: no OpenConsole pair in use ({0})" -f $probe)
+    } else {
+        $ocDir = $pp[1]
+        Write-Info ("OpenConsole pair: {0}" -f $ocDir)
+        $ocFloorOut = Join-Path $OutDir "floor_openconsole.txt"
+        Remove-Item $ocFloorOut -EA SilentlyContinue
+        $ocFloor = -1.0
+        & $EchoLat --cmd "pwsh -NoLogo -NoProfile" --n $N --gap 120 --settle 4000 --conpty-dir $ocDir `
+            --label flooroc --out $ocFloorOut 2>&1 | Out-Null
+        if (Test-Path $ocFloorOut) {
+            $fm = [regex]::Match((Get-Content $ocFloorOut -Raw), 'SUMMARY flooroc .*median=([0-9.]+)')
+            if ($fm.Success) { $ocFloor = [double]::Parse($fm.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) }
+        }
+        Write-Info ("ConPTY floor with pwsh on that OpenConsole, no psmux: {0:N2}ms median" -f $ocFloor)
+        $script:ResourceBlock = $null
+        $ocAll = @(); $ocRuns = @()
+        for ($i = 1; $i -le $Runs; $i++) {
+            $script:OcHost = ""
+            $r = Invoke-Run $i "pwshoc" ($i -eq 1 -and -not $SkipResources) $ocConf
+            if (-not $script:OcHost.StartsWith("openconsole|")) {
+                Write-Fail ("OpenConsole run {0}: the session's panes were not on OpenConsole ({1})" -f $i, $script:OcHost)
+                continue
+            }
+            if ($null -eq $r) { Write-Info "OpenConsole run $i produced no samples"; continue }
+            $ocRuns += $r; $ocAll += $r.Samples
+            Write-Info ("openconsole run {0}  n={1}  min={2:N2}  median={3:N2}  p90={4:N2}  p99={5:N2}  max={6:N2} ms" -f `
+                $r.Run, $r.N, $r.Min, $r.Median, $r.P90, $r.P99, $r.Max)
+        }
+        if ($ocAll.Count -eq 0) {
+            Write-Fail "the OpenConsole cell produced no measurement"
+        } else {
+            $oMedian = Pct $ocAll 50; $oP90 = Pct $ocAll 90; $oP99 = Pct $ocAll 99
+            Write-Info ("openconsole pooled n={0}  median={1:N2}  p90={2:N2}  p99={3:N2} ms" -f $ocAll.Count, $oMedian, $oP90, $oP99)
+            if ($oMedian -lt $OcPwshMedianMaxMs) {
+                Write-Pass ("pwsh keystroke to screen on OpenConsole: median {0:N2}ms, under the {1:N1}ms ceiling" -f $oMedian, $OcPwshMedianMaxMs)
+            } else {
+                Write-Fail ("pwsh keystroke to screen on OpenConsole: median {0:N2}ms, over the {1:N1}ms ceiling (the inbox frame is ~16 ms)" -f $oMedian, $OcPwshMedianMaxMs)
+            }
+            $sh = @(); $own = @()
+            foreach ($r in $ocRuns) { if ($r.Split) { $sh += $r.Split.ShellMs; $own += $r.Split.PsmuxMs } }
+            $ocSplit = $null
+            if ($own.Count -gt 0 -and $own.Count -ge 0.8 * $ocAll.Count) {
+                $ocSplit = [ordered]@{ n = $own.Count; shellMedian = (Pct $sh 50); shellP99 = (Pct $sh 99); psmuxMedian = (Pct $own 50); psmuxP90 = (Pct $own 90); psmuxP99 = (Pct $own 99) }
+                Write-Pass ("OpenConsole split n={0}: pane shell echo median {1:N2} ms, psmux hops median {2:N2} p99 {3:N2} ms" -f $own.Count, $ocSplit.shellMedian, $ocSplit.psmuxMedian, $ocSplit.psmuxP99)
+            } else {
+                Write-Fail ("the keystroke trace split only {0} of {1} OpenConsole keystrokes into shell and psmux time" -f $own.Count, $ocAll.Count)
+            }
+            $ocJson = Write-PerfMetrics -Suite "test_keystroke_latency_gate (pwsh on OpenConsole cell)" -Binary $Binary `
+                -FileStem "keystroke-latency-pwsh-openconsole" -MetricsDir $MetricsDir -Stamp $stamp -Data ([ordered]@{
+                runs = $Runs; keysPerRun = $N; key_shape = $KeyShape
+                conpty_host = $script:OcHost
+                medianMaxMs = $OcPwshMedianMaxMs
+                pwsh = [ordered]@{ n = $ocAll.Count; median = $oMedian; p90 = $oP90; p99 = $oP99; floorMedian = $ocFloor; split = $ocSplit; samplesMs = $ocAll }
+                resources = $script:ResourceBlock
+            })
+            if ($ocJson) { Write-Info "OpenConsole cell written to $ocJson" }
+        }
     }
 }
 

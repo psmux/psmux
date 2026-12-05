@@ -18,7 +18,7 @@ pub(crate) mod spawn_trace;
 
 /// Which ConPTY implementation this process loaded: the system one, or a
 /// conpty.dll named by `PSMUX_CONPTY_DIR`.  Diagnostics only.
-pub use psuedocon::{conpty_requested_dir, conpty_source, ConPtySource};
+pub use psuedocon::{conpty_loaded_dir, conpty_requested_dir, conpty_source, clear_conpty_option, use_conpty_pair, ConPtySource};
 
 use filedescriptor::OwnedHandle;
 

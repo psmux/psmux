@@ -1606,6 +1606,10 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                         .unwrap_or_default()
                 }
                 "version" => VERSION.to_string(),
+                "conpty_host" => crate::conpty_host::host_name().to_string(),
+                "conpty_host_path" => crate::conpty_host::host_path(),
+                "conpty_host_version" => crate::conpty_host::host_version(),
+                "conpty_host_reason" => crate::conpty_host::host_reason(),
                 "host" | "hostname" => hostname_cached(),
                 "host_short" => { let h = hostname_cached(); h.split('.').next().unwrap_or(&h).to_string() }
                 // The file being sourced, which the startup config reads
@@ -2489,6 +2493,13 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             crate::session::read_namespace_instance(app.socket_name.as_deref()).unwrap_or_default()
         }
         "version" => VERSION.to_string(),
+        // The console host this server's panes run on (`conpty-host`, or
+        // PSMUX_CONPTY_DIR): `inbox` or `openconsole`, the pair's folder and
+        // version, and why (a refused pair names the check it failed).
+        "conpty_host" => crate::conpty_host::host_name().to_string(),
+        "conpty_host_path" => crate::conpty_host::host_path(),
+        "conpty_host_version" => crate::conpty_host::host_version(),
+        "conpty_host_reason" => crate::conpty_host::host_reason(),
         "start_time" => app.created_at.timestamp().as_second().to_string(),
         "socket_path" => {
             // The server that answered (#730): `<dir>/default`, `<dir>/<-L label>`,

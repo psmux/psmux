@@ -227,6 +227,7 @@ As in tmux, a name that is neither in this table, nor in tmux's own options tabl
 | `set-titles-string` | Str | | Terminal title format |
 | `default-shell` | Str | `$SHELL` if usable, else `pwsh` | Shell to launch (then `powershell`, then `cmd`) |
 | `default-command` | Str | | Alias for default-shell |
+| `conpty-host` | Str | `inbox` | Server option, psmux extension. The console host behind every pane: `inbox` (the conhost in Windows, unchanged behaviour), `auto` (a Microsoft signed OpenConsole 1.22 or newer you already have, such as the one inside VS Code; pwsh echoes a keystroke in about 3 ms instead of 17 ms) or the absolute path of a folder holding `conpty.dll` and `OpenConsole.exe`. Read when the server starts; anything that fails the checks falls back to `inbox` and `#{conpty_host_reason}` says why. See [Choosing the console host](diagnostics.md#choosing-the-console-host-conpty-host) |
 | `word-separators` | Str | ASCII punctuation except `_` | Characters that split words in copy mode, besides whitespace. The default is every printable ASCII character that is neither a letter nor a digit, minus the underscore, as in tmux |
 | `activity-action` | Str | `other` | Action on window activity: `any`, `none`, `current`, `other` |
 | `silence-action` | Str | `other` | Action on window silence: `any`, `none`, `current`, `other` |
