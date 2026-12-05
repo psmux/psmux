@@ -159,9 +159,13 @@ try {
         # in_shared_server_process() branch of the commands.rs rename arm
         # changes (the line goes to the listener, as the default branch
         # sends it); a per session server never enters that branch.
+        # 86e1a2dc (round 23): the CLI join-pane. shared::cli_join_in_process
+        # returns None unless a live shared marker and both sessions' pid
+        # files name the same server, and with None main.rs takes the old
+        # branch unchanged (unit test outside_a_shared_server_the_cli_join_is_left_alone).
         $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs',
             'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs',
-            'd4f36563 src/commands.rs')
+            'd4f36563 src/commands.rs', '86e1a2dc src/main.rs')
         $outside = @()
         foreach ($c in $commits) {
             $outside += @(git -C $repo diff-tree --no-commit-id --name-only -r $c -- src ':!src/server/shared' | ForEach-Object { "$($c.Substring(0, 8)) $_" } | Where-Object { $allowed -notcontains $_ })
