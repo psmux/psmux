@@ -1534,7 +1534,11 @@ $perfTests = @(
     # Attach to a session whose shell is already at its prompt, timed to the
     # prompt visible in the client's own console, and detach until the client
     # process is gone. Writes attach-latency-*.json.
-    "test_attach_latency_gate"
+    "test_attach_latency_gate",
+    # A server with an idle client attached: wakeups per second and CPU, so a
+    # connection thread that polls instead of blocking fails here. Writes
+    # idle-attached-cpu-*.json.
+    "test_idle_attached_server_cpu"
 )
 
 # Results tracking

@@ -216,6 +216,7 @@ try {
     }
     Add-PerfLoadSample "after_ctrlc" | Out-Null
 } finally {
+    Add-PerfPsmuxUsage -Binary $Binary -NsPattern ([regex]::Escape($NS))
     & $Binary -L $NS kill-server 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
     if ($client) { try { if (-not $client.HasExited) { Stop-Process -Id $client.Id -Force -EA SilentlyContinue } } catch { } }
