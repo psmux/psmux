@@ -210,6 +210,7 @@ reproduce, then clear it.
 | Variable | What it does |
 |---|---|
 | `PSMUX_CONPTY_DIR=<dir>` | Loads `<dir>\conpty.dll` and uses the `OpenConsole.exe` next to it as every pane's console host |
+| `set -s conpty-host auto` or `<dir>` | The same from the config, with a Microsoft signature check; see [Choosing the console host](#choosing-the-console-host-conpty-host) |
 | unset (the default) | The system ConPTY in `kernel32.dll`, driving the inbox `conhost.exe` |
 
 Every psmux pane is a pseudoconsole, and the process that owns that pseudoconsole is a console
@@ -219,7 +220,7 @@ component out of band, as a `conpty.dll` plus an `OpenConsole.exe`, so an applic
 newer console host than the one in the box. That is how Windows Terminal and WezTerm work.
 
 psmux does not ship either file and never loads one on its own. Nothing but `kernel32.dll` is
-touched unless you name a directory yourself, which is the point of this variable: it is an
+touched unless you name a directory yourself (here, or with the `conpty-host` option below), which is the point of this variable: it is an
 escape hatch for a host whose inbox `conhost.exe` has a defect you are stuck with, not a
 supported configuration. The DLL is loaded by absolute path with
 `LOAD_WITH_ALTERED_SEARCH_PATH`, so the `OpenConsole.exe` that gets spawned is the one beside the
@@ -273,6 +274,68 @@ keystroke to screen, pwsh     16.74 ms median    2.19 to 2.47 ms median
 DA1 / DA2 / DSR / DECRQM      answered by host   answered by psmux
 XTVERSION                     answered by psmux  answered by psmux
 ```
+
+#### Choosing the console host (`conpty-host`)
+
+The `conpty-host` server option does the same job as `PSMUX_CONPTY_DIR` from the config file, and
+can find the files for you. psmux still ships no console host; the option only uses one that is
+already on the machine.
+
+```tmux
+set -s conpty-host auto            # use an installed OpenConsole if a good one is there
+set -s conpty-host inbox           # the default: the conhost in Windows, exactly as before
+set -s conpty-host "C:/tools/oc"   # a folder you filled yourself
+```
+
+Why you might want it: the inbox `conhost.exe` holds every PowerShell keystroke for one 16 ms
+render frame (PSReadLine hides the cursor, the host paints that at once and then sleeps a frame
+before it paints the character). OpenConsole 1.22 and newer passes the writes through. Measured
+in a Windows 11 VM, pwsh in a psmux pane echoes a keystroke in about 17.7 ms on the inbox host and
+about 3.8 ms under `auto`; cmd.exe, which does not hide the cursor, is fast on both.
+
+What `auto` looks for: the `conpty.dll` and `OpenConsole.exe` that VS Code, VS Code Insiders and
+Cursor carry in `resources\app\node_modules\node-pty\build\Release\conpty`, per user under
+`%LOCALAPPDATA%\Programs` and per machine under `Program Files`, including the versioned
+`<app>\<commit>\resources\...` layout newer VS Code builds use. When several pass, the newest
+wins. Windows Terminal is not a source: its package has an `OpenConsole.exe` but builds the
+ConPTY client into its own binaries, so there is no `conpty.dll` to load. WezTerm's bundled
+conpty is older than 1.22 and pays the same 16 ms frame.
+
+What a pair must pass, for `auto` and for a folder alike, before anything is loaded:
+
+* both files are there, in one folder, and the folder is an absolute path;
+* both carry a file version of 1.22 or newer;
+* both have a valid Authenticode signature whose signer is Microsoft Corporation and whose chain
+  ends in a Microsoft root (`WinVerifyTrust` plus the Microsoft root chain policy, checked
+  offline, no network);
+* the files are opened first and kept open with sharing for read only, the signature is checked
+  on that open handle, and `conpty.dll` is loaded from the handle's own final path. While psmux
+  holds them, nobody can change, delete or rename the two files or any folder above them, so the
+  file checked is the file loaded, and the `OpenConsole.exe` started for every new pane is the
+  one that was checked. One side effect: an updater cannot remove that folder while a psmux
+  server that uses it is running, which is already true of any program that has a DLL loaded;
+* `conpty.dll` is loaded with `LOAD_LIBRARY_SEARCH_SYSTEM32`, so anything it imports comes from
+  System32, never from its own folder, the working directory or `PATH`.
+
+Anything that fails falls back to the inbox host and the server keeps working. Ask it what it
+chose:
+
+```powershell
+psmux display -p '#{conpty_host} #{conpty_host_version} #{conpty_host_path}'
+psmux display -p '#{conpty_host_reason}'
+```
+
+`#{conpty_host}` is `inbox` or `openconsole`. `#{conpty_host_reason}` names the rule a refused
+pair broke, for example `auto refused ...\conpty (conpty.dll signature: hash mismatch (file was
+modified)); using inbox`.
+
+When it takes effect: the server reads the option once its config has run, before the first
+pane you see is kept, and a warm standby reads it again when a new session claims it, so a
+config edit reaches the next `new-session`. A `set -s conpty-host ...` typed into a running
+server is stored and shown by `show -s`, and applies to the next server; the panes already
+running keep their host. `PSMUX_CONPTY_DIR`, when set, wins over the option. With the option
+unset or `inbox`, nothing is probed or loaded and every pane starts exactly as it did before the
+option existed.
 
 #### Who answers the terminal's round trip questions
 

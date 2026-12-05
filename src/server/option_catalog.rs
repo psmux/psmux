@@ -338,7 +338,7 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     // psmux extension (no tmux equivalent): the console host of the panes.
     // Read when the server starts and when a standby is claimed (see
     // crate::conpty_host); `inbox` leaves everything as it always was.
-    OptionDef { name: "conpty-host", scope: Server, option_type: OptionType::String, default: "inbox", description: "Console host for panes: inbox (the system conhost), auto (an installed Microsoft signed OpenConsole 1.22+ pair, e.g. VS Code's) or a directory holding conpty.dll and OpenConsole.exe; read at server start" },
+    OptionDef { name: "conpty-host", scope: Server, option_type: OptionType::String, default: "inbox", description: "Console host for panes: inbox (the system conhost), auto (an installed Microsoft signed OpenConsole 1.22+ pair, e.g. VS Code's) or the absolute path of a directory holding conpty.dll and OpenConsole.exe; read at server start, refused pairs fall back to inbox (see #{conpty_host_reason})" },
     OptionDef { name: "priority", scope: Server, option_type: Choice(Priority), default: "above-normal", description: "Scheduling class for psmux's own server and client processes (normal/above-normal/high). Pane children are never raised" },
     // tmux options-table.c:402 and :411, server scope, defaults `off` and
     // `xterm`. psmux stores and reports them so a program probing

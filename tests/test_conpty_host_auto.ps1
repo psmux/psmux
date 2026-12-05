@@ -349,6 +349,86 @@ if ($expect) {
     Copy-Item (Join-Path $expect 'OpenConsole.exe') $uns
     Test-Refused "an unsigned conpty.dll" (New-Conf "set -s conpty-host `"$uns`"") @{} '*conpty.dll signature: not signed*using inbox'
 
+    # A trusted chain whose leaf says "Microsoft Corporation" but whose root
+    # is not Microsoft's. Needs a machine root store we may write (the VM).
+    if ($env:PSMUX_TEST_SANDBOX -eq '1') {
+        $fakeMs = Join-Path $work "fakems"
+        New-Item -ItemType Directory -Force $fakeMs | Out-Null
+        Copy-Item (Join-Path $uns 'conpty.dll') $fakeMs
+        Copy-Item (Join-Path $expect 'OpenConsole.exe') $fakeMs
+        $cert = $null
+        try {
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Microsoft Corporation" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2)
+            $rootStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+            $rootStore.Open('ReadWrite'); $rootStore.Add($cert); $rootStore.Close()
+            $pubStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine')
+            $pubStore.Open('ReadWrite'); $pubStore.Add($cert); $pubStore.Close()
+            $sig = Set-AuthenticodeSignature -FilePath (Join-Path $fakeMs 'conpty.dll') -Certificate $cert -HashAlgorithm SHA256
+            Write-Info "self signed 'Microsoft Corporation' signature: $($sig.Status)"
+            if ($sig.Status -eq 'Valid') {
+                Test-Refused "a trusted 'Microsoft Corporation' signature from a non Microsoft root" (New-Conf "set -s conpty-host `"$fakeMs`"") @{} '*conpty.dll signature: the certificate chain does not end in a Microsoft root*using inbox'
+            } else { Write-Skip "could not make a trusted self signed signature ($($sig.Status))" }
+        } finally {
+            if ($cert) {
+                foreach ($sn in 'Root', 'TrustedPublisher') {
+                    $st = New-Object System.Security.Cryptography.X509Certificates.X509Store($sn, 'LocalMachine')
+                    $st.Open('ReadWrite'); $st.Remove($cert); $st.Close()
+                }
+                Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -EA SilentlyContinue
+            }
+        }
+    } else { Write-Skip "non Microsoft root case needs PSMUX_TEST_SANDBOX=1 (it adds a root certificate)" }
+
+    # A relative folder and a folder that does not exist.
+    Test-Refused "a relative folder" (New-Conf "set -s conpty-host relative\oc") @{} '*refused: not an absolute path; using inbox'
+    Test-Refused "a folder that does not exist" (New-Conf "set -s conpty-host `"$(Join-Path $work 'nope')`"") @{} '*refused: conpty.dll missing; using inbox'
+
+    # An explicit folder holding a good pair is used, and is locked while used.
+    $own = Join-Path $work "ownpair\oc"
+    New-Item -ItemType Directory -Force $own | Out-Null
+    Copy-Item (Join-Path $expect 'conpty.dll'), (Join-Path $expect 'OpenConsole.exe') $own
+    $ns = "chF$rand"
+    if (Start-Sess $ns (New-Conf "set -s conpty-host `"$own`"")) {
+        Wait-Prompt $ns "s"
+        $h = Fmt $ns "s" '#{conpty_host}|#{conpty_host_path}|#{conpty_host_reason}'
+        $hosts = Get-Hosts $ns "s"
+        $okHosts = @($hosts | Where-Object { $_.Name -eq 'OpenConsole.exe' -and (Norm $_.ExecutablePath) -eq (Join-Path $own 'OpenConsole.exe') }).Count -ge 1
+        if ($h -like "openconsole|$own|conpty-host $own (OpenConsole 1.*)" -and $okHosts) { Write-Pass "an explicit folder is used: [$h]" } else { Write-Fail "explicit folder: [$h] hosts $(($hosts | ForEach-Object { Norm $_.ExecutablePath }) -join ',')" }
+        $swap = $false
+        try { [IO.File]::WriteAllText((Join-Path $own 'OpenConsole.exe'), 'evil'); $swap = $true } catch {}
+        try { Rename-Item (Join-Path $own 'conpty.dll') 'x.dll' -EA Stop; $swap = $true } catch {}
+        try { Rename-Item $own 'oc2' -EA Stop; $swap = $true } catch {}
+        try { Rename-Item (Split-Path $own) 'ownpair2' -EA Stop; $swap = $true } catch {}
+        if (-not $swap) { Write-Pass "while the server uses the pair, its files and folders cannot be written or renamed" } else { Write-Fail "the pair was changed under a running server" }
+        & $PSMUX -L $ns split-window -t s 2>&1 | Out-Null
+        Start-Sleep -Seconds 2
+        $oc = @(Get-Hosts $ns "s" | Where-Object { (Norm $_.ExecutablePath) -eq (Join-Path $own 'OpenConsole.exe') }).Count
+        if ($oc -ge 2) { Write-Pass "a later split still starts the held OpenConsole.exe ($oc hosts)" } else { Write-Fail "split hosts on the pair: $oc" }
+        Stop-Ns $ns
+        Start-Sleep -Seconds 1
+        $freed = $false
+        try { Rename-Item $own 'oc2' -EA Stop; $freed = $true; Rename-Item (Join-Path (Split-Path $own) 'oc2') 'oc' -EA SilentlyContinue } catch {}
+        if ($freed) { Write-Pass "after kill-server the folder is free again" } else { Write-Fail "the folder is still locked after kill-server" }
+    } else { Write-Fail "explicit folder session never came up" }
+
+    # show-options and set -s behave like any other server option.
+    $ns = "chS$rand"
+    if (Start-Sess $ns $confAuto) {
+        $all = (& $PSMUX -L $ns show -s 2>&1 | Out-String)
+        if ($all -match '(?m)^conpty-host auto\s*$') { Write-Pass "show -s lists 'conpty-host auto'" } else { Write-Fail "show -s: $((($all -split "`n") | Select-String conpty) -join ' ')" }
+        $one = (& $PSMUX -L $ns show -s conpty-host 2>&1 | Out-String).Trim()
+        if ($one -eq 'conpty-host auto') { Write-Pass "show -s conpty-host = [$one]" } else { Write-Fail "show -s conpty-host = [$one]" }
+        & $PSMUX -L $ns set -s conpty-host "C:\some dir" 2>&1 | Out-Null
+        $sv = (& $PSMUX -L $ns show -sv conpty-host 2>&1 | Out-String).Trim()
+        if ($sv -eq 'C:\some dir') { Write-Pass "set -s with a quoted path round trips: [$sv]" } else { Write-Fail "set -s path round trip: [$sv]" }
+        & $PSMUX -L $ns set -su conpty-host 2>&1 | Out-Null
+        $sv = (& $PSMUX -L $ns show -sv conpty-host 2>&1 | Out-String).Trim()
+        if ($sv -eq 'inbox') { Write-Pass "set -su resets to the default inbox" } else { Write-Fail "after set -su: [$sv]" }
+        $g = (& $PSMUX -L $ns show -g conpty-host 2>&1 | Out-String).Trim()
+        Write-Info "show -g conpty-host (a server option asked for as global): [$g]"
+        Stop-Ns $ns
+    }
+
     # PSMUX_CONPTY_DIR wins over the option.
     $ns = "chE$rand"
     if (Start-Sess $ns (New-Conf "set -s conpty-host `"$tam`"") @{ PSMUX_CONPTY_DIR = $expect }) {
