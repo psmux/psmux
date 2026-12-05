@@ -3036,11 +3036,30 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     // fast path transplants it. A command pane is adopted directly when the
     // config left its spawn inputs alone, otherwise it is retired and the
     // window below is created from scratch with what the config set.
+    // `conpty-host` (crate::conpty_host): choose the panes' console host now
+    // that the config and its plugins have run. The default, `inbox`,
+    // returns false at once without probing anything. When the host did
+    // change, the first pane above was opened on the inbox host before the
+    // config was read, so it is retired below and the window is created on
+    // the chosen host.
+    let conpty_host_changed = crate::conpty_host::apply(&crate::conpty_host::setting_of(&app));
+    if conpty_host_changed {
+        warm_debug(&format!("conpty-host: {} ({})", crate::conpty_host::host_name(), crate::conpty_host::host_reason()));
+    }
     let mut boot_command_pane: Option<(crate::types::WarmPane, crate::pane::BootCommand)> = None;
     if let Some(h) = boot_spawn {
         if let Ok((p, r)) = h.join() {
             crate::warm_pane_sync::inflight::release(p.pane_id);
             match r {
+                Ok(mut wp) if conpty_host_changed => {
+                    if let Some(pid) = wp.child_pid {
+                        crate::platform::process_kill::kill_pid_tree(pid);
+                    }
+                    let _ = wp.child.kill();
+                    if app.next_pane_id == p.pane_id + 1 {
+                        app.next_pane_id = p.pane_id;
+                    }
+                }
                 Ok(wp) if p.boot == crate::pane::BootCommand::DefaultShell => {
                     app.warm_pane.push(wp);
                     let sync = crate::warm_pane_sync::for_post_config(&app);
@@ -6241,7 +6260,20 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // holds for env-shim, allow-predictions and the Claude Code
                     // options, which the pane also took at its spawn.
                     let spawn_now = pool_spawn_inputs(&app);
-                    let respawn = claim_respawn(&spawn_at_boot, &spawn_now, env_adopted, path_changed);
+                    let mut respawn = claim_respawn(&spawn_at_boot, &spawn_now, env_adopted, path_changed);
+                    // `conpty-host` as the config now says. A standby chose its
+                    // console host at its own boot; if the reloaded config
+                    // picks another (or `auto` now finds a newer pair), window
+                    // 0 and the spares are on the old host: respawn them like
+                    // any other changed spawn input. Unset, this is a no op.
+                    if crate::conpty_host::apply(&crate::conpty_host::setting_of(&app)) {
+                        warm_debug(&format!("CLAIM: conpty-host -> {} ({})", crate::conpty_host::host_name(), crate::conpty_host::host_reason()));
+                        respawn.window0 = true;
+                        respawn.window0_after_reply = false;
+                        if respawn.pool.is_none() {
+                            respawn.pool = Some("conpty-host changed");
+                        }
+                    }
                     if respawn.window0 {
                         warm_debug(&format!(
                             "CLAIM: spawn options changed since standby boot ({:?} -> {:?}); respawning window 0 and the pool",

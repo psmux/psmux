@@ -96,6 +96,8 @@ winresource = { version = "=0.1.34", default-features = false }
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
     "Win32_System_Memory",
     "Win32_System_DataExchange",
     "Win32_Storage_FileSystem",
