@@ -1899,6 +1899,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
             tmux_env.as_deref(),
             &psmux_dir,
         );
+        // #798: a pane of a shared server that moved to another session
+        // answers for that session; unchanged for any other pane.
+        let pane_session = crate::server::shared::cli_pane_session(l_socket_name.as_deref(), tmux_env.as_deref(), pane_session);
         target_from_context = pane_session.is_some();
         // A command queued after `start-server` (issue #734) carries the
         // standby that start-server brought up, so it reaches that server

@@ -133,7 +133,7 @@ fn ping(m: &Marker) -> bool {
 
 /// One request on the server's control listener. `Ok` is the reply text
 /// after the server's `OK` line; an `ERROR: ` reply is `Err(message)`.
-fn control_request(m: &Marker, lines: &[String]) -> Result<String, String> {
+pub(super) fn control_request(m: &Marker, lines: &[String]) -> Result<String, String> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], m.port));
     let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1000))
         .map_err(|e| format!("cannot reach the shared server: {e}"))?;
@@ -222,7 +222,7 @@ fn ensure_server(ns: Option<&str>) -> Result<Marker, String> {
     Err("the shared server did not start (timed out)".to_string())
 }
 
-fn session_base(ns: Option<&str>, name: &str) -> String {
+pub(super) fn session_base(ns: Option<&str>, name: &str) -> String {
     match ns {
         Some(n) => format!("{}__{}", n, name),
         None => name.to_string(),

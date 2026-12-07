@@ -486,6 +486,10 @@ enum ControlCmd {
     /// `new-session -t TARGET` (#798 stage 3): a session that joins a group.
     NewGroupedSession(Box<NewSessionArgs>, String),
     Ping,
+    /// `pane-session N` (round 24): the sessions that hold pane `%N` now, so
+    /// a CLI typed in a pane that moved goes where the pane is (tmux finds
+    /// the current pane from TMUX_PANE, cmd-find.c).
+    PaneSession(usize),
 }
 
 enum Msg {
@@ -924,6 +928,8 @@ fn run(ns: Option<String>) -> ! {
                 Msg::Control(cmd, resp) => {
                     let outcome = match cmd {
                         ControlCmd::Ping => Outcome::Done(String::new()),
+                        ControlCmd::PaneSession(id) => Outcome::Done(sessions_holding_pane(&sessions, &groups, id).join("
+")),
                         ControlCmd::NewSession(args) => {
                             match create_session_guarded(&args, &mut ids, &mut bufs, &ns, &msg_tx, &*pty_system, &globals) {
                                 Ok(s) => {
@@ -2337,6 +2343,15 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
     }
     let cmd = match line.trim() {
         "ping" => ControlCmd::Ping,
+        other if other.starts_with("pane-session ") => {
+            match super::pane_session_request_id(other) {
+                Some(id) => ControlCmd::PaneSession(id),
+                None => {
+                    let _ = w.write_all(reply::reply_text(&Outcome::Unsupported(other.to_string())).as_bytes());
+                    return;
+                }
+            }
+        }
         "new-session" | "forwarded-session" => {
             if line.trim() == "forwarded-session" && !take_forward() {
                 let _ = w.write_all(reply::reply_text(&Outcome::Failed(FORWARD_NOT_EXPECTED.into())).as_bytes());
@@ -2392,6 +2407,28 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
     let _ = w.write_all(text.as_bytes());
     let _ = w.flush();
     let _ = w.shutdown(std::net::Shutdown::Write);
+}
+
+/// The names of the sessions that show pane `%id`: the session whose
+/// windows hold it, then the other members of its group (a group's windows
+/// sit with its holder between requests). Empty when no session has it.
+fn sessions_holding_pane(sessions: &BTreeMap<usize, Session>, groups: &Groups, id: usize) -> Vec<String> {
+    let mut names = Vec::new();
+    for (sid, s) in sessions {
+        if crate::tree::find_pane_by_id_global(&s.app, id).is_none() {
+            continue;
+        }
+        let mut order = vec![*sid];
+        order.extend(groups.others(*sid));
+        for m in order {
+            if let Some(o) = sessions.get(&m) {
+                if !names.contains(&o.app.session_name) {
+                    names.push(o.app.session_name.clone());
+                }
+            }
+        }
+    }
+    names
 }
 
 // ---------------------------------------------------------------------

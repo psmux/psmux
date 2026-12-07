@@ -389,6 +389,73 @@ pub fn queue_loop_start(
     true
 }
 
+/// The session a CLI typed in a pane goes to when it names none (main.rs),
+/// round 24. `found` is the session the pane's `$TMUX` names (or None when
+/// that session ended). tmux takes the current pane from TMUX_PANE
+/// (cmd-find.c cmd_find_from_client), so a pane that moved to another
+/// session of its server answers for the session that holds it now. Only a
+/// pane of this namespace's live shared server asks that server; `found`
+/// comes back unchanged in every other case, so a per session server's
+/// panes route exactly as before.
+pub fn cli_pane_session(ns: Option<&str>, tmux_env: Option<&str>, found: Option<String>) -> Option<String> {
+    let Some(tmux) = tmux_env else { return found };
+    let Some(id) = std::env::var("TMUX_PANE").ok().and_then(|p| pane_id_of_env(&p)) else { return found };
+    let Some(marker) = registry::live_marker(ns) else { return found };
+    let ours = match tmux_server_pid(tmux) {
+        Some(pid) => pid == marker.pid,
+        // A `-S` server's $TMUX holds its path, not its pid: the session it
+        // names must be one of the shared server's.
+        None => found.as_deref().is_some_and(|base| {
+            std::fs::read_to_string(crate::paths::pid_file(base))
+                .ok()
+                .and_then(|t| crate::session::parse_pid_file_contents(t.trim()))
+                .is_some_and(|(pid, _)| pid == marker.pid)
+        }),
+    };
+    if !ours {
+        return found;
+    }
+    match cli::control_request(&marker, &[format!("pane-session {id}")]) {
+        Ok(text) => pane_session_choice(ns, &text, found),
+        Err(_) => found,
+    }
+}
+
+/// `%N` of a TMUX_PANE value.
+pub fn pane_id_of_env(v: &str) -> Option<usize> {
+    v.trim().strip_prefix('%')?.parse().ok()
+}
+
+/// The server pid of a `$TMUX` value `/tmp/psmux-<pid>/<ns>,<port>,<idx>`.
+pub fn tmux_server_pid(tmux: &str) -> Option<u32> {
+    let path = tmux.split(',').next()?;
+    let rest = path.strip_prefix("/tmp/psmux-")?;
+    rest.split('/').next()?.parse().ok()
+}
+
+/// The pane id of a `pane-session N` control line.
+pub fn pane_session_request_id(line: &str) -> Option<usize> {
+    line.trim().strip_prefix("pane-session ")?.trim().parse().ok()
+}
+
+/// Pick the session from the server's `pane-session` answer (session names,
+/// one a line, the one holding the pane first, then its group): `found`
+/// when it is one of them (a grouped session keeps its own), else the
+/// first. No answer (the pane is gone) keeps `found`.
+pub fn pane_session_choice(ns: Option<&str>, answer: &str, found: Option<String>) -> Option<String> {
+    let bases: Vec<String> = answer
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|name| cli::session_base(ns, name))
+        .collect();
+    match bases.first() {
+        None => found,
+        Some(_) if found.as_ref().is_some_and(|f| bases.contains(f)) => found,
+        Some(first) => Some(first.clone()),
+    }
+}
+
 /// The CLI's join-pane / move-pane between two sessions (main.rs), round 23:
 /// the `-s` to send the target session's listener when ONE live shared
 /// server holds both sessions (their `.pid` anchors name the namespace's
