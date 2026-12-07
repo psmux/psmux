@@ -257,19 +257,17 @@ try {
     Check (WaitFor { -not (Has 'I') }) "moving I's last window ends I" "ls=$((P ls -F '#{session_name}') -join ',')"
     Check (WaitFor { $proc.HasExited } 8000) "and I's attached client leaves, as for any session that ends" "exited=$($proc.HasExited)"
     Check (Alive '=J:3' "fromI-$tag") "the window I lost still runs in J" ""
-    # Known gap, recorded, not checked: a command run INSIDE a moved pane with
-    # no -t still goes to the session the pane started in, because the CLI
-    # picks its session from the pane's $TMUX (the port of that session) and
-    # psmux does not read TMUX_PANE for routing (tmux finds the pane's current
-    # session through TMUX_PANE). When that session is gone the CLI falls back
-    # to the most recent session, as outside psmux.
+    # A command run INSIDE a moved pane with no -t goes to the session that
+    # holds the pane now (round 24; tmux finds it through TMUX_PANE). It used
+    # to go to the session the pane started in. More in
+    # test_issue798_moved_pane_state.ps1.
     $out2 = Join-Path $data "inpane2-$tag.txt"
     Two 'I2'
     P move-window -s '=I2:1' -t '=J:8' | Out-Null
     P send-keys -t '=J:8' "`"$Exe`" display -p `"#{session_name}`" > `"$out2`" 2>&1" Enter | Out-Null
     [void](WaitFor { (Test-Path $out2) -and ((Get-Content $out2 -Raw -EA SilentlyContinue) -match '\S') } 8000)
     $txt = "$(Get-Content $out2 -Raw -EA SilentlyContinue)".Trim()
-    Write-Host "  [INFO] display -p inside a pane moved from I2 to J answers '$txt' (tmux: J; known gap)" -ForegroundColor DarkGray
+    Check ($txt -eq 'J') "display -p inside a pane moved from I2 to J answers J (tmux)" "'$txt'"
 
     Write-Host "`n-- session groups --" -ForegroundColor Yellow
     Two 'K'

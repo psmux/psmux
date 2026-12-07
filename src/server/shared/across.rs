@@ -797,3 +797,7 @@ pub(crate) fn carry_entries(from: &mut AppState, to: &mut AppState, ids: &[usize
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_shared_cross_moves.rs"]
 mod tests_issue798_shared_cross_moves;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_moved_pane_state.rs"]
+mod tests_issue798_moved_pane_state;
