@@ -5,9 +5,11 @@
 # record that wakes its read after its console was resized. A split resizes
 # the claimed warm spare (spawned at the full window size) and the pane it
 # splits, so the first key typed there went missing: "echo X" ran as "cho X"
-# in 5 of 10 runs on 9a2e9352 (bash: cho: command not found). psmux now
-# writes a Shift press to a Cygwin runtime pane right after resizing it, and
-# that press is the record that gets dropped.
+# in 5 of 10 runs on 9a2e9352 (bash: cho: command not found). psmux then
+# wrote a Shift press to a Cygwin runtime pane right after resizing it, which
+# still lost the key after 5 of 100 splits on Windows 11 26300 (d730bdbc): the
+# press could be read before the runtime took the resize in. psmux now writes
+# two Shift presses right before the next input after a resize (0 of 100).
 #
 # Each round starts a visible attached session with Git bash as default-shell
 # in its own -L namespace and PSMUX_DATA_DIR, splits, types at once, and
