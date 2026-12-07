@@ -1477,8 +1477,8 @@ fn create_session_opts(
         .start_dir
         .as_deref()
         .or(args.cwd.as_deref())
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_dir());
+        // A missing -c directory starts the session in home (#1152).
+        .and_then(crate::util::session_start_dir);
 
     let mut app = AppState::new(name.clone());
     if app.host_colors.is_none() {

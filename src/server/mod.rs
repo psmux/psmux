@@ -3129,7 +3129,12 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     // inherits it — which is what makes an attached client's new-window/split
     // open in the session start directory, while preserving the warm-pane fast
     // path (warm panes are replenished in this same directory).
-    if let Some(ref dir) = start_dir { env::set_current_dir(dir).ok(); }
+    // A -c directory that does not exist falls back to home, as new-window,
+    // split-window and tmux do (#1152); set_current_dir on it used to fail
+    // quietly and leave the session in the caller's folder.
+    if let Some(dir) = start_dir.as_deref().and_then(crate::util::session_start_dir) {
+        env::set_current_dir(dir).ok();
+    }
     let create_result = if let Some((wp, boot)) = boot_command_pane.take() {
         crate::pane::adopt_boot_pane(&mut app, wp, &boot);
         Ok(())
@@ -6151,7 +6156,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // in the right directory.  A clear screen command is
                     // chained after cd so the user never sees the injected
                     // command or its echo.
-                    if let Some(ref cwd) = client_cwd {
+                    // A -c directory that does not exist lands in home, the
+                    // same as the cold path and new-window (#1152).
+                    let claim_dir = client_cwd
+                        .as_deref()
+                        .and_then(crate::util::session_start_dir)
+                        .map(|d| d.to_string_lossy().into_owned());
+                    if let Some(ref cwd) = claim_dir {
                         let cwd_path = std::path::Path::new(cwd);
                         if cwd_path.is_dir() {
                             let server_cwd_differs = env::current_dir()
@@ -6337,7 +6348,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // refill; no other request runs in between.
                     if respawn.window0_after_reply {
                         warm_debug("CLAIM: PATH changed by the claim; respawning window 0");
-                        let respawn_dir = client_cwd
+                        let respawn_dir = claim_dir
                             .as_deref()
                             .filter(|c| std::path::Path::new(c).is_dir());
                         if let Err(e) = respawn_active_pane(&mut app, Some(&*pty_system), respawn_dir, true, None, false, &[]) {

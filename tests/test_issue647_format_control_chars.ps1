@@ -4,10 +4,19 @@
 # pane out of `list-panes -F`, and asked for psmux to match what native tmux
 # does with a control byte in a format result.
 #
+# UPDATE for #1151: Arm 1 and Arm 2 below first pinned the tmux 3.4 encoding of
+# `display-message -p`. tmux 3.6 dropped it (commit 5fd45b38 "Do not strvis
+# output to terminal from commands." made cmdq_print_data pass parse = 1), so
+# tmux 3.6 through 3.8 print `display-message -p` byte for byte, exactly like
+# `list-panes -F`. psmux follows tmux 3.8: those arms now expect the raw bytes
+# and read stdout as bytes (a lone CR would otherwise split the line in
+# PowerShell). Mechanism 2, clean_name at set time, is still in tmux 3.8
+# (tmux.c:303) and is still pinned by Arm 3.
+#
 # Ground truth was measured against tmux 3.4 under WSL with LANG=C.UTF-8 and
 # cross checked against the tmux sources. tmux has two separate mechanisms:
 #
-#   1. `display-message -p` prints through server_client_print(tc, 0, evb)
+#   1. (tmux 3.4 and 3.5 only) `display-message -p` prints through server_client_print(tc, 0, evb)
 #      (cmd-display-message.c:152) and the parse == 0 arm always encodes the
 #      result with VIS_OCTAL|VIS_CSTYLE|VIS_NOSLASH (server-client.c:3089-3091):
 #        "A<TAB>B" => 41 09 42        tab kept, VIS_TAB is not set
@@ -43,6 +52,21 @@ function Hex($s) {
     if ($null -eq $s) { return '<null>' }
     return [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($s))
 }
+# stdout of one psmux call as raw bytes, hex joined with '-' (no trailing newline).
+function RawHex([string[]]$a) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($PSMUX)
+    foreach ($x in $a) { $psi.ArgumentList.Add($x) }
+    $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $ms = [System.IO.MemoryStream]::new(); $p.StandardOutput.BaseStream.CopyTo($ms); $p.WaitForExit()
+    $b = [System.Collections.Generic.List[byte]]::new($ms.ToArray())
+    while ($b.Count -gt 0 -and ($b[$b.Count - 1] -eq 10 -or $b[$b.Count - 1] -eq 13)) { $b.RemoveAt($b.Count - 1) }
+    return [BitConverter]::ToString($b.ToArray())
+}
+function Assert-RawHex($label, $actual, $expected) {
+    if ($actual -eq $expected) { Write-Pass "$label => $actual" }
+    else { Write-Fail "$label => $actual, expected $expected" }
+}
 function Assert-Hex($label, $actual, $expected) {
     $h = Hex $actual
     if ($h -eq $expected) { Write-Pass "$label => $h" }
@@ -66,22 +90,24 @@ $pane = ((& $PSMUX list-panes -t $SESSION -F '#{pane_id}') | Select-Object -Firs
 Write-Host "`n=== Issue #647 WIN-03: control characters in -F output ===" -ForegroundColor Cyan
 
 # --- Arm 1: display-message -p, literal control bytes in the format text ---
-Write-Host "[Arm 1] display-message -p encodes control bytes (tmux VIS_OCTAL|VIS_CSTYLE|VIS_NOSLASH)" -ForegroundColor Yellow
-Assert-Hex "literal TAB   (kept)"  ((& $PSMUX display-message -t $pane -p "A${TAB}B") -join '') '41-09-42'
-Assert-Hex "literal CR    (\r)"    ((& $PSMUX display-message -t $pane -p "A${CR}B")  -join '') '41-5C-72-42'
-Assert-Hex "literal ESC   (\033)"  ((& $PSMUX display-message -t $pane -p "A${ESC}B") -join '') '41-5C-30-33-33-42'
-Assert-Hex "literal BEL   (\a)"    ((& $PSMUX display-message -t $pane -p "A${BEL}B") -join '') '41-5C-61-42'
-Assert-Hex "literal UTF-8 (kept)"  ((& $PSMUX display-message -t $pane -p "A${CHECK}B") -join '') '41-E2-9C-93-42'
-Assert-Hex "plain ASCII   (kept)"  ((& $PSMUX display-message -t $pane -p "A B") -join '') '41-20-42'
-# VIS_NOSLASH: a Windows path in a message keeps single separators.
-Assert-Hex "backslash     (kept)"  ((& $PSMUX display-message -t $pane -p 'C:\src') -join '') '43-3A-5C-73-72-63'
+Write-Host "[Arm 1] display-message -p prints control bytes verbatim (tmux 3.6+, #1151)" -ForegroundColor Yellow
+Assert-RawHex "literal TAB   (raw)"  (RawHex @('display-message', '-t', $pane, '-p', "A${TAB}B")) '41-09-42'
+# A CR in an argument reaches the server as the two characters \r (the
+# command line transport, the same for every command), so display -p must
+# print exactly what list-panes -F prints for it.
+Assert-RawHex "literal CR    (as list-panes -F)" (RawHex @('display-message', '-t', $pane, '-p', "A${CR}B")) (RawHex @('list-panes', '-t', $pane, '-F', "A${CR}B"))
+Assert-RawHex "literal ESC   (raw)"  (RawHex @('display-message', '-t', $pane, '-p', "A${ESC}B")) '41-1B-42'
+Assert-RawHex "literal BEL   (raw)"  (RawHex @('display-message', '-t', $pane, '-p', "A${BEL}B")) '41-07-42'
+Assert-RawHex "literal UTF-8 (kept)" (RawHex @('display-message', '-t', $pane, '-p', "A${CHECK}B")) '41-E2-9C-93-42'
+Assert-RawHex "plain ASCII   (kept)" (RawHex @('display-message', '-t', $pane, '-p', "A B")) '41-20-42'
+Assert-RawHex "backslash     (kept)" (RawHex @('display-message', '-t', $pane, '-p', 'C:\src')) '43-3A-5C-73-72-63'
 
 # --- Arm 2: control bytes carried in a VARIABLE value ---
 Write-Host "[Arm 2] control bytes inside a format variable" -ForegroundColor Yellow
 & $PSMUX set-option -g '@i647t' "a${TAB}b" 2>&1 | Out-Null
 & $PSMUX set-option -g '@i647e' "a${ESC}b" 2>&1 | Out-Null
-Assert-Hex "#{@i647t} through display-message" ((& $PSMUX display-message -t $pane -p '#{@i647t}') -join '') '61-09-62'
-Assert-Hex "#{@i647e} through display-message" ((& $PSMUX display-message -t $pane -p '#{@i647e}') -join '') '61-5C-30-33-33-62'
+Assert-RawHex "#{@i647t} through display-message" (RawHex @('display-message', '-t', $pane, '-p', '#{@i647t}')) '61-09-62'
+Assert-RawHex "#{@i647e} through display-message" (RawHex @('display-message', '-t', $pane, '-p', '#{@i647e}')) '61-1B-62'
 
 # --- Arm 3: a window renamed to contain a control byte ---
 Write-Host "[Arm 3] a window name can never hold a raw control byte (tmux clean_name)" -ForegroundColor Yellow
@@ -187,8 +213,8 @@ if ($LASTEXITCODE -ne 0) {
     Write-Fail "TUI: attached session did not start"
 } else {
     $tpane = ((& $PSMUX list-panes -t $SESSION -F '#{pane_id}') | Select-Object -First 1).Trim()
-    Assert-Hex "TUI: display-message -p ESC" ((& $PSMUX display-message -t $tpane -p "A${ESC}B") -join '') '41-5C-30-33-33-42'
-    Assert-Hex "TUI: display-message -p TAB kept" ((& $PSMUX display-message -t $tpane -p "A${TAB}B") -join '') '41-09-42'
+    Assert-RawHex "TUI: display-message -p ESC raw" (RawHex @('display-message', '-t', $tpane, '-p', "A${ESC}B")) '41-1B-42'
+    Assert-RawHex "TUI: display-message -p TAB kept" (RawHex @('display-message', '-t', $tpane, '-p', "A${TAB}B")) '41-09-42'
 
     & $PSMUX rename-window -t "${SESSION}:0" "t${TAB}u" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 900

@@ -5239,14 +5239,14 @@ match cmd {
                 }
             }
             if print_stdout {
-                // #647 (WIN-03): tmux prints `display-message -p` through
-                // server_client_print(tc, 0, evb) (cmd-display-message.c:152),
-                // whose parse == 0 arm always visually encodes the result with
-                // VIS_OCTAL|VIS_CSTYLE|VIS_NOSLASH (server-client.c:3089-3091).
-                // ESC, CR, BEL and friends become printable escapes; a tab or
-                // newline is left alone, because VIS_TAB and VIS_NL are not in
-                // that flag set.
-                let text = crate::util::visual_escape_message(&text);
+                // #1151: the result is printed verbatim, as list-panes -F
+                // prints it. tmux 3.4 and 3.5 visually encoded every command's
+                // output (cmdq_print -> server_client_print(c, 0, evb)); tmux
+                // 3.6 dropped that for all of them (5fd45b38 "Do not strvis
+                // output to terminal from commands.": cmdq_print_data now
+                // passes parse = 1). #647 matched the 3.4 encoding here only.
+                // Names stay clean: clean_name still runs when a window or
+                // session name is set.
                 if persistent {
                     let _ = tx.send(CtrlReq::ShowTextPopup("display-message".to_string(), text));
                 } else {
@@ -7988,8 +7988,10 @@ fn dispatch_control_command(
                 let _ = tx.send(CtrlReq::DisplayMessage(rtx, fmt, target_pane_idx, !print_mode, None, client, flags));
             }
             if let Ok(text) = rrx.recv_timeout(Duration::from_secs(5)) {
-                // Same visual encoding as the one-shot route above (#647).
-                let shown = if print_mode { crate::util::visual_escape_message(&text) } else { String::new() };
+                // Verbatim, as the one-shot route above (#1151): tmux 3.8
+                // writes a control client's `display -p` result with
+                // control_write(c, "%s", msg), unencoded.
+                let shown = if print_mode { text.clone() } else { String::new() };
                 let reply = match &verbose_template {
                     Some(template) => format!("{}{}", crate::util::display_verbose_trace(template, &text), shown),
                     None if print_mode => shown,
