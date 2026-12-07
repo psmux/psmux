@@ -53,6 +53,13 @@ pub enum ControlNotification {
     WindowAdd { window_id: usize },
     WindowClose { window_id: usize },
     WindowRenamed { window_id: usize, name: String },
+    /// `%unlinked-window-add` / `-close` / `-renamed`: a window of ANOTHER
+    /// session of the server (tmux control-notify.c). Only the shared server
+    /// (#798, src/server/shared) sends them; a per session server has no
+    /// other session.
+    UnlinkedWindowAdd { window_id: usize },
+    UnlinkedWindowClose { window_id: usize },
+    UnlinkedWindowRenamed { window_id: usize, name: String },
     WindowPaneChanged { window_id: usize, pane_id: usize },
     LayoutChange { window_id: usize, layout: String, visible_layout: String, flags: String },
     SessionChanged { session_id: usize, name: String },

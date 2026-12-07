@@ -163,9 +163,18 @@ try {
         # returns None unless a live shared marker and both sessions' pid
         # files name the same server, and with None main.rs takes the old
         # branch unchanged (unit test outside_a_shared_server_the_cli_join_is_left_alone).
+        # 9c732cb9 (round 24): the CLI in a moved pane. main.rs passes its
+        # pane session through shared::cli_pane_session, which returns it
+        # unchanged unless TMUX_PANE is set, a live shared marker exists for
+        # the namespace and the $TMUX pid is that marker's (unit test
+        # outside_a_shared_server_the_pane_session_is_left_alone).
+        # 0e8b2c7f (round 24): %unlinked-window-*. types.rs and control.rs
+        # gain three ControlNotification variants and their wire lines; only
+        # src/server/shared builds them (unit test
+        # the_unlinked_lines_are_tmux_wire_lines).
         $allowed = @('780c995a src/commands.rs', '21c6f5b6 src/commands.rs', 'f4e450dd src/commands.rs', '295264a5 src/commands.rs',
             'e97a275e src/commands.rs', 'e97a275e src/server/connection.rs', 'e97a275e src/main.rs', '4c83608d src/config.rs',
-            'd4f36563 src/commands.rs', '86e1a2dc src/main.rs')
+            'd4f36563 src/commands.rs', '86e1a2dc src/main.rs', '9c732cb9 src/main.rs', '0e8b2c7f src/types.rs', '0e8b2c7f src/control.rs')
         $outside = @()
         foreach ($c in $commits) {
             $outside += @(git -C $repo diff-tree --no-commit-id --name-only -r $c -- src ':!src/server/shared' | ForEach-Object { "$($c.Substring(0, 8)) $_" } | Where-Object { $allowed -notcontains $_ })

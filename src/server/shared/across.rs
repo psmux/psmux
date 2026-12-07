@@ -596,7 +596,9 @@ pub(super) fn move_across(
 
     // Take the window out of away and lend it to home.
     let mut taken: Option<(Window, Taken)> = None;
+    let mut parked: Option<Parked> = None;
     run_in(sessions, groups, away, ids, bufs, ns, false, |app, _lp| {
+        parked = park_if_current(app, pos);
         taken = take(app, pos);
         Ok(Flow::Continue)
     });
@@ -645,6 +647,9 @@ pub(super) fn move_across(
             Some(w) => put_back(app, &taken, w, matches!(kind, Kind::SwapWindow) && detach),
             None => left = settle_loss(app, &taken, renumber),
         }
+        if left {
+            settle_parked(app, parked.take());
+        }
         if lost {
             fire(app, "window-unlinked");
         }
@@ -654,6 +659,13 @@ pub(super) fn move_across(
         refresh(app, lp);
         Ok(Flow::Continue)
     });
+    // A pane's pipe and a parked clock mode are kept per session, beside
+    // the windows; they go with the panes that changed session (round 24),
+    // before a session left with no window ends and drops its state.
+    carry_pane_state(sessions, groups, away, home);
+    if let Some(s) = sessions.get_mut(&groups.holder_of(home)) {
+        adopt_parked_clock(&mut s.app);
+    }
     if flow == Some(Flow::EndSession) && !ended.iter().any(|(e, _)| *e == away) {
         // tmux: the session's last window went, so the session goes.
         ended.push((away, "exit-empty"));
@@ -661,6 +673,131 @@ pub(super) fn move_across(
     None
 }
 
+/// What psmux keeps for a pane in its session's `AppState` rather than on
+/// the pane: its `pipe-pane` (`pipe_panes`) and a clock mode parked while
+/// another pane has focus (`clock_panes`). tmux keeps both on the pane
+/// (`wp->pipe_fd`, `wp->modes`), so they follow it to another session. A
+/// parked copy mode is the pane's own `copy_state` and moves with it already.
+/// Moves every entry whose pane `a` no longer shows and `b` does, and back.
+pub(crate) fn carry_pane_state(sessions: &mut BTreeMap<usize, Session>, groups: &Groups, a: usize, b: usize) {
+    if a == b {
+        return;
+    }
+    // A group's windows sit with its holder between requests.
+    let shows = |sessions: &BTreeMap<usize, Session>, sid: usize, pane: usize| {
+        sessions
+            .get(&groups.holder_of(sid))
+            .is_some_and(|s| crate::tree::find_pane_by_id_global(&s.app, pane).is_some())
+    };
+    for (from, to) in [(a, b), (b, a)] {
+        let Some(src) = sessions.get(&from) else { continue };
+        let mut gone: Vec<usize> = src.app.pipe_panes.iter().map(|p| p.pane_id).chain(src.app.clock_panes.iter().copied()).collect();
+        gone.sort_unstable();
+        gone.dedup();
+        gone.retain(|id| !shows(sessions, from, *id) && shows(sessions, to, *id));
+        if gone.is_empty() || !sessions.contains_key(&to) {
+            continue;
+        }
+        let Some(mut src) = sessions.remove(&from) else { continue };
+        if let Some(dst) = sessions.get_mut(&to) {
+            carry_entries(&mut src.app, &mut dst.app, &gone);
+        }
+        sessions.insert(from, src);
+    }
+}
+
+/// The focused pane's mode, parked on it before its window leaves the
+/// session for a lend (round 24). psmux keeps the focused pane's copy or
+/// clock mode in `AppState` (`app.mode`), not on the pane, so a window taken
+/// away with its focused pane in copy mode left that mode behind, on
+/// whichever pane got the focus next.
+pub(crate) struct Parked {
+    pane: usize,
+    copy: bool,
+    clock: bool,
+}
+
+/// Before `take(app, pos)`: when `pos` is the current window and its focused
+/// pane is in copy or clock mode, park the mode on the pane (its
+/// `copy_state`, or `clock_panes`), as a focus change does
+/// (`copy_mode::switch_focus_keeping_modes`). None when nothing was parked.
+pub(crate) fn park_if_current(app: &mut AppState, pos: usize) -> Option<Parked> {
+    if pos != app.active_idx {
+        return None;
+    }
+    let pane = crate::copy_mode::active_pane_id(app)?;
+    let copy = app.mode.in_copy();
+    let clock = matches!(app.mode, crate::types::Mode::ClockMode);
+    if !copy && !clock {
+        return None;
+    }
+    if copy {
+        crate::copy_mode::save_copy_state_to_pane(app);
+    }
+    if clock {
+        if !app.clock_panes.contains(&pane) {
+            app.clock_panes.push(pane);
+        }
+        app.mode = crate::types::Mode::Passthrough;
+    }
+    Some(Parked { pane, copy, clock })
+}
+
+/// After the window came back or was settled: when the same pane still has
+/// the focus, the mode goes back to being its live one, exactly as before;
+/// otherwise the pane that has the focus now takes its own mode (or none).
+pub(crate) fn settle_parked(app: &mut AppState, parked: Option<Parked>) {
+    let Some(p) = parked else { return };
+    if crate::copy_mode::active_pane_id(app) == Some(p.pane) {
+        if p.copy {
+            if let Some(pane) = crate::tree::find_pane_mut_by_id_global(app, p.pane) {
+                pane.copy_state = None;
+            }
+        }
+        if p.clock {
+            app.clock_panes.retain(|id| *id != p.pane);
+            app.mode = crate::types::Mode::ClockMode;
+        }
+        return;
+    }
+    crate::copy_mode::retarget_mode_to_active_pane(app, Some(p.pane));
+}
+
+/// The focused pane of `app` takes back a clock mode parked for it (a pane
+/// in clock mode that moved in and got the focus), as copy_mode.rs
+/// adopt_clock does on a focus change.
+fn adopt_parked_clock(app: &mut AppState) {
+    let Some(id) = crate::copy_mode::active_pane_id(app) else { return };
+    if matches!(app.mode, crate::types::Mode::Passthrough) {
+        if let Some(i) = app.clock_panes.iter().position(|p| *p == id) {
+            app.clock_panes.swap_remove(i);
+            app.mode = crate::types::Mode::ClockMode;
+        }
+    }
+}
+
+/// Move the `pipe_panes` and `clock_panes` entries of the panes `ids` from
+/// one session's state to another's.
+pub(crate) fn carry_entries(from: &mut AppState, to: &mut AppState, ids: &[usize]) {
+    let (moving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut from.pipe_panes)
+        .into_iter()
+        .partition(|p| ids.contains(&p.pane_id));
+    from.pipe_panes = staying;
+    to.pipe_panes.extend(moving);
+    for id in ids {
+        if let Some(i) = from.clock_panes.iter().position(|c| c == id) {
+            from.clock_panes.remove(i);
+            if !to.clock_panes.contains(id) {
+                to.clock_panes.push(*id);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_shared_cross_moves.rs"]
 mod tests_issue798_shared_cross_moves;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_moved_pane_state.rs"]
+mod tests_issue798_moved_pane_state;

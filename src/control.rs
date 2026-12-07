@@ -234,6 +234,15 @@ pub fn format_notification(notif: &ControlNotification) -> String {
         ControlNotification::WindowRenamed { window_id, name } => {
             format!("%window-renamed @{} {}", window_id, name)
         }
+        ControlNotification::UnlinkedWindowAdd { window_id } => {
+            format!("%unlinked-window-add @{}", window_id)
+        }
+        ControlNotification::UnlinkedWindowClose { window_id } => {
+            format!("%unlinked-window-close @{}", window_id)
+        }
+        ControlNotification::UnlinkedWindowRenamed { window_id, name } => {
+            format!("%unlinked-window-renamed @{} {}", window_id, name)
+        }
         ControlNotification::WindowPaneChanged { window_id, pane_id } => {
             format!("%window-pane-changed @{} %{}", window_id, pane_id)
         }
