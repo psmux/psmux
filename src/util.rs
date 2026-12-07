@@ -303,6 +303,22 @@ pub(crate) fn kill_pty_child(child: &mut dyn portable_pty::Child) {
     panic!("a test pty child did not report exit within 5s of kill()");
 }
 
+/// The directory a new SESSION starts in for `new-session -c <dir>` (or the
+/// client's own folder when there is no `-c`): `dir` itself when it is a
+/// directory, otherwise the same home fallback `new-window`, `split-window`
+/// and `respawn-pane` get from [`usable_start_dir`] (#1152). tmux does the
+/// same for every command (spawn.c: chdir to the requested directory, else
+/// home, else `/`), and accepts the missing directory at exit 0.
+///
+/// An existing directory is taken as it is, UNC paths included, which is what
+/// the server did before; only a directory that does not exist changes.
+pub fn session_start_dir(dir: &str) -> Option<std::path::PathBuf> {
+    if !dir.is_empty() && std::path::Path::new(dir).is_dir() {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    usable_start_dir(dir)
+}
+
 /// Resolve a `-c` start-dir to one a freshly spawned pane shell can actually
 /// enter, falling back to the user's home directory when it cannot.
 ///
@@ -1712,3 +1728,7 @@ mod test_issue750_prompt_emoji_width;
 #[cfg(test)]
 #[path = "../tests-rs/test_forward_split_word.rs"]
 mod tests_forward_split_word;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1152_session_start_dir.rs"]
+mod tests_issue1152_session_start_dir;
