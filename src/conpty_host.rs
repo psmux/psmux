@@ -45,9 +45,17 @@ pub const MIN_VERSION: (u16, u16) = (1, 22);
 /// The subject a valid signature must name.
 pub const MICROSOFT_SIGNER: &str = "Microsoft Corporation";
 
-/// Where node-pty keeps its conpty.dll + OpenConsole.exe inside an Electron
-/// app's `resources\app`.
-const NODE_PTY_CONPTY: &[&str] = &["resources", "app", "node_modules", "node-pty", "build", "Release", "conpty"];
+/// The folders under an Electron app's `resources\app` that can hold
+/// node-pty. Electron apps pack `node_modules` into `node_modules.asar` and
+/// put what has to stay a real file on disk (native modules, DLLs, EXEs)
+/// beside it in `node_modules.asar.unpacked`, which is where VS Code 1.149
+/// keeps node-pty; its plain `node_modules` holds a few other packages only.
+/// An app that does not pack keeps node-pty in `node_modules`.
+const NODE_MODULES_DIRS: &[&str] = &["node_modules.asar.unpacked", "node_modules"];
+
+/// Where node-pty keeps its conpty.dll + OpenConsole.exe inside one of
+/// [`NODE_MODULES_DIRS`].
+const NODE_PTY_CONPTY: &[&str] = &["node-pty", "build", "Release", "conpty"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Setting {
@@ -113,15 +121,22 @@ pub fn app_dirs(roots: &Roots) -> Vec<(&'static str, PathBuf)> {
     out
 }
 
-fn node_pty_dir(app_resources_parent: &Path) -> PathBuf {
-    NODE_PTY_CONPTY.iter().fold(app_resources_parent.to_path_buf(), |p, c| p.join(c))
+/// The pair folders node-pty can have under `app_resources_parent`, one per
+/// entry of [`NODE_MODULES_DIRS`].
+fn node_pty_dirs(app_resources_parent: &Path) -> Vec<PathBuf> {
+    let app = app_resources_parent.join("resources").join("app");
+    NODE_MODULES_DIRS
+        .iter()
+        .map(|m| NODE_PTY_CONPTY.iter().fold(app.join(m), |p, c| p.join(c)))
+        .collect()
 }
 
 /// The candidate pair directories under the existing app folders: the classic
 /// layout `<app>\resources\app\...` and the versioned one newer VS Code builds
 /// use, `<app>\<commit>\resources\app\...` (several can sit side by side for a
-/// moment during an update). Only directories that hold both files are
-/// returned; checking them is [`evaluate_pair`]'s job.
+/// moment during an update), each with node-pty in `node_modules.asar.unpacked`
+/// or `node_modules`. Only directories that hold both files are returned;
+/// checking them is [`evaluate_pair`]'s job.
 pub fn candidate_dirs(roots: &Roots) -> Vec<(&'static str, PathBuf)> {
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut push = |label: &'static str, d: PathBuf| {
@@ -133,14 +148,18 @@ pub fn candidate_dirs(roots: &Roots) -> Vec<(&'static str, PathBuf)> {
         if !app.is_dir() {
             continue;
         }
-        push(label, node_pty_dir(&app));
+        for d in node_pty_dirs(&app) {
+            push(label, d);
+        }
         let mut subs: Vec<PathBuf> = match std::fs::read_dir(&app) {
             Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect(),
             Err(_) => Vec::new(),
         };
         subs.sort();
         for sub in subs {
-            push(label, node_pty_dir(&sub));
+            for d in node_pty_dirs(&sub) {
+                push(label, d);
+            }
         }
     }
     out

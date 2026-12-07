@@ -294,7 +294,9 @@ in a Windows 11 VM, pwsh in a psmux pane echoes a keystroke in about 17.7 ms on 
 about 3.8 ms under `auto`; cmd.exe, which does not hide the cursor, is fast on both.
 
 What `auto` looks for: the `conpty.dll` and `OpenConsole.exe` that VS Code, VS Code Insiders and
-Cursor carry in `resources\app\node_modules\node-pty\build\Release\conpty`, per user under
+Cursor carry in `resources\app\node_modules.asar.unpacked\node-pty\build\Release\conpty` (where
+VS Code keeps it: Electron packs `node_modules` into `node_modules.asar` and leaves the DLLs and
+EXEs beside it) or `resources\app\node_modules\node-pty\build\Release\conpty`, per user under
 `%LOCALAPPDATA%\Programs` and per machine under `Program Files`, including the versioned
 `<app>\<commit>\resources\...` layout newer VS Code builds use. When several pass, the newest
 wins. Windows Terminal is not a source: its package has an `OpenConsole.exe` but builds the

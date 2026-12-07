@@ -61,6 +61,19 @@ fn conpty_under(app: &Path) -> PathBuf {
     app.join("resources").join("app").join("node_modules").join("node-pty").join("build").join("Release").join("conpty")
 }
 
+/// Where VS Code keeps the pair: Electron packs `node_modules` into
+/// `node_modules.asar` and leaves node-pty's files in
+/// `node_modules.asar.unpacked`.
+fn conpty_unpacked_under(app: &Path) -> PathBuf {
+    app.join("resources")
+        .join("app")
+        .join("node_modules.asar.unpacked")
+        .join("node-pty")
+        .join("build")
+        .join("Release")
+        .join("conpty")
+}
+
 fn roots_at(base: &Path) -> Roots {
     Roots {
         local_app_data: Some(base.join("LocalAppData")),
@@ -136,6 +149,50 @@ fn candidates_classic_and_versioned_layouts() {
     assert!(dirs.contains(&&conpty_under(&user.join("0aaa000000"))));
     assert!(dirs.contains(&&conpty_under(&machine)));
     assert!(c.iter().any(|(l, _)| *l == "VS Code Insiders"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// VS Code 1.149 has node-pty only in `node_modules.asar.unpacked`; its plain
+/// `node_modules` holds other packages. Both the versioned and the classic
+/// layout are found there, next to a pair still in `node_modules`.
+#[test]
+fn candidates_asar_unpacked_layout() {
+    let base = scratch("unpacked");
+    let user = base.join("LocalAppData").join("Programs").join("Microsoft VS Code");
+    let commit = user.join("fd90a6deb0");
+    write_pair(&conpty_unpacked_under(&commit), GOOD_125, GOOD_125);
+    std::fs::create_dir_all(commit.join("resources").join("app").join("node_modules").join("zod")).unwrap();
+    std::fs::write(commit.join("resources").join("app").join("node_modules.asar"), "packed").unwrap();
+    let machine = base.join("ProgramFiles").join("Microsoft VS Code Insiders");
+    write_pair(&conpty_unpacked_under(&machine), GOOD_124, GOOD_124);
+    let cursor = base.join("LocalAppData").join("Programs").join("cursor");
+    write_pair(&conpty_under(&cursor), GOOD_124, GOOD_124);
+
+    let c = candidate_dirs(&roots_at(&base));
+    let dirs: Vec<&PathBuf> = c.iter().map(|(_, d)| d).collect();
+    assert_eq!(dirs.len(), 3, "{:?}", dirs);
+    assert!(dirs.contains(&&conpty_unpacked_under(&commit)));
+    assert!(dirs.contains(&&conpty_unpacked_under(&machine)));
+    assert!(dirs.contains(&&conpty_under(&cursor)));
+
+    let fake = FakeInspect::new();
+    let r = resolve(&Setting::Auto, None, &roots_at(&base), &fake, MIN_VERSION);
+    assert_eq!(r.dir, Some(conpty_unpacked_under(&commit)));
+    assert_eq!(r.version, Some((1, 25, 2603, 3002)));
+    assert!(r.reason.starts_with("auto picked VS Code OpenConsole 1.25.2603.3002 at "), "{}", r.reason);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An app folder with the pair in both places lists each folder once.
+#[test]
+fn candidates_both_node_modules_dirs() {
+    let base = scratch("bothdirs");
+    let app = base.join("ProgramFiles").join("Microsoft VS Code");
+    write_pair(&conpty_unpacked_under(&app), GOOD_125, GOOD_125);
+    write_pair(&conpty_under(&app), GOOD_124, GOOD_124);
+    let c = candidate_dirs(&roots_at(&base));
+    let dirs: Vec<&PathBuf> = c.iter().map(|(_, d)| d).collect();
+    assert_eq!(dirs, vec![&conpty_unpacked_under(&app), &conpty_under(&app)]);
     let _ = std::fs::remove_dir_all(&base);
 }
 
