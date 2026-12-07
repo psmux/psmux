@@ -1619,7 +1619,11 @@ pub fn display_verbose_trace(template: &str, result: &str) -> String {
     format!("# expanding format: {}\n# result is: {}\n", template, result)
 }
 
-/// Encode a string the way tmux encodes the stdout of `display-message -p`.
+/// Encode a string the way tmux 3.4 and 3.5 encoded the stdout of
+/// `display-message -p`. Since #1151 psmux prints `display-message -p`
+/// verbatim, as tmux 3.6 and later do (5fd45b38 "Do not strvis output to
+/// terminal from commands."); this encoder is still used to show a bad name
+/// inside an error message.
 ///
 /// `display-message` prints through `server_client_print(tc, 0, evb)`
 /// (cmd-display-message.c:152), and the `parse == 0` arm always runs

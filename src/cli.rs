@@ -423,9 +423,7 @@ pub fn display_reply_error(reply: &str, template: &str, literal: bool) -> Option
     if !SERVER_ERRORS.iter().any(|p| message.starts_with(p)) {
         return None;
     }
-    if (literal || !template.contains('#'))
-        && line == crate::util::visual_escape_message(template)
-    {
+    if (literal || !template.contains('#')) && line == template {
         return None;
     }
     Some(message.to_string())
@@ -2610,3 +2608,7 @@ mod tests_switch_client_best_client;
 #[cfg(test)]
 #[path = "../tests-rs/test_empty_pane_target.rs"]
 mod tests_empty_pane_target;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1151_display_print_raw.rs"]
+mod tests_issue1151_display_print_raw;
