@@ -3397,7 +3397,11 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // Always read the reply: an index in use or a window the -t
                 // cannot find is tmux's error on stderr at exit 1, where the
                 // old fire and forget send exited 0 having done nothing.
-                let resp = send_control_with_response(cmd_line)?;
+                // The reply comes once the window exists, however long the
+                // spawn takes (tmux's client waits too); the server bounds it
+                // (connection.rs SPAWN_REPLY_WAIT). A 3 s read bound here cut
+                // a slow spawn's -P output to nothing.
+                let resp = crate::session::send_control_with_response_wait(cmd_line)?;
                 if let Some(msg) = resp.trim_start().strip_prefix("ERROR: ") {
                     eprintln!("psmux: {}", msg.trim_end());
                     std::process::exit(1);
@@ -3530,8 +3534,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     cmd_line.push_str(&format!(" {}", crate::util::quote_arg(&cmd_arg)));
                 }
                 cmd_line.push('\n');
+                // Waits for the pane like new-window above (SPAWN_REPLY_WAIT).
                 if print_info {
-                    let resp = send_control_with_response(cmd_line)?;
+                    let resp = crate::session::send_control_with_response_wait(cmd_line)?;
                     // #559: an ERROR reply must never masquerade as the new
                     // pane id. `-P -F '#{pane_id}'` is the documented way for
                     // scripts to capture the created pane; printing the error
@@ -3546,7 +3551,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     }
                     print!("{}", resp);
                 } else {
-                    let resp = send_control_with_response(cmd_line)?;
+                    let resp = crate::session::send_control_with_response_wait(cmd_line)?;
                     if !resp.is_empty() {
                         eprint!("{}", crate::cli::split_window_error_text(&resp));
                         std::process::exit(1);
