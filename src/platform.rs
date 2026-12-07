@@ -2850,6 +2850,37 @@ pub mod mouse_inject {
         ));
     }
 
+    /// What one Ctrl+C press needs on a pane console, decided from the
+    /// console input mode and whether the foreground is a shell.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CtrlCPlan {
+        /// ENABLE_PROCESSED_INPUT is on: conhost turns the raw 0x03 into the
+        /// CTRL_C_EVENT itself, the way the tty line discipline turns it into
+        /// SIGINT under tmux.  No broadcast, or the program sees two (#1156).
+        ByteSignals,
+        /// Raw mode with a live non shell app (vim, Copilot CLI): it reads
+        /// the 0x03 as a key and decides; a signal would kill it.
+        ByteOnly,
+        /// Raw mode at a shell prompt (PSReadLine): the byte alone is just a
+        /// key, so raise the signal with PROCESSED_INPUT on for its duration.
+        BroadcastRawShell,
+    }
+
+    pub fn ctrl_c_broadcast_plan(console_mode: u32, fg_is_shell: bool) -> CtrlCPlan {
+        const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+        if console_mode & ENABLE_PROCESSED_INPUT != 0 {
+            CtrlCPlan::ByteSignals
+        } else if fg_is_shell {
+            CtrlCPlan::BroadcastRawShell
+        } else {
+            CtrlCPlan::ByteOnly
+        }
+    }
+
+    #[cfg(test)]
+    #[path = "../../../tests-rs/test_issue1156_ctrl_c_once.rs"]
+    mod tests_issue1156_ctrl_c_once;
+
     /// Send a CTRL_C_EVENT to all processes on the child's console.
     ///
     /// TUI applications (pstop, btop, etc.) often disable ENABLE_PROCESSED_INPUT
@@ -2874,6 +2905,16 @@ pub mod mouse_inject {
     /// (Call sites write the raw 0x03 either just before or just after invoking
     /// this function; the skip behavior is correct regardless of that ordering.)
     /// See `process_info::foreground_is_shell`.
+    ///
+    /// Issue #1156: when the pane console ALREADY has ENABLE_PROCESSED_INPUT
+    /// set, the raw 0x03 the call site writes is itself turned into a
+    /// console wide CTRL_C_EVENT by conhost, exactly like a key press in a
+    /// real console window.  Broadcasting another one on top made every
+    /// cooked program (python, node, .NET, ping) see TWO interrupts per
+    /// Ctrl+C, and programs that treat the second one as "force quit" died.
+    /// So the broadcast now fires only when it is the thing that turns the
+    /// press into a signal, i.e. when PROCESSED_INPUT is off (see
+    /// `ctrl_c_broadcast_plan`).
     pub fn send_ctrl_c_event(child_pid: u32, reattach: bool) -> bool {
         const CTRL_C_EVENT: u32 = 0;
         const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
@@ -3239,8 +3280,19 @@ pub mod mouse_inject {
                 let mut mode: u32 = 0;
                 if GetConsoleMode(handle as *mut c_void, &mut mode) != 0 {
                     log(&format!("console mode=0x{:04X} PROCESSED_INPUT={} fg_is_shell={}", mode, mode & ENABLE_PROCESSED_INPUT != 0, fg_is_shell));
-                    if mode & ENABLE_PROCESSED_INPUT == 0 {
-                        if !fg_is_shell {
+                    match ctrl_c_broadcast_plan(mode, fg_is_shell) {
+                        CtrlCPlan::ByteSignals => {
+                            // Issue #1156: conhost converts the raw 0x03 the
+                            // call site writes into the one CTRL_C_EVENT this
+                            // press is worth.  A broadcast here would be the
+                            // second SIGINT.
+                            log(&format!("PROCESSED_INPUT already on for pid={}: the raw 0x03 raises the CTRL_C_EVENT, skip the broadcast", child_pid));
+                            CloseHandle(handle);
+                            detach_console();
+                            if had_console { reattach_parent_console(); }
+                            return true;
+                        }
+                        CtrlCPlan::ByteOnly => {
                             // Live raw-mode TUI (Copilot CLI, vim, ...): it
                             // cleared ENABLE_PROCESSED_INPUT to read raw 0x03
                             // itself and decide copy-vs-interrupt.  The call
@@ -3255,16 +3307,16 @@ pub mod mouse_inject {
                             if had_console { reattach_parent_console(); }
                             return false;
                         }
-                        // Raw-mode shell prompt (e.g. PSReadLine).  Flip
-                        // PROCESSED_INPUT on *only* for the duration of the
-                        // signal, then restore the original raw mode below so the
-                        // NEXT Ctrl+C is still delivered to the shell as a key
-                        // event.  Keep the handle open until the restore.
-                        log(&format!("re-enabling ENABLE_PROCESSED_INPUT (temporary) for pid={}", child_pid));
-                        SetConsoleMode(handle as *mut c_void, mode | ENABLE_PROCESSED_INPUT);
-                        restore_mode = Some((handle, mode));
-                    } else {
-                        CloseHandle(handle);
+                        CtrlCPlan::BroadcastRawShell => {
+                            // Raw-mode shell prompt (e.g. PSReadLine).  Flip
+                            // PROCESSED_INPUT on *only* for the duration of the
+                            // signal, then restore the original raw mode below so the
+                            // NEXT Ctrl+C is still delivered to the shell as a key
+                            // event.  Keep the handle open until the restore.
+                            log(&format!("re-enabling ENABLE_PROCESSED_INPUT (temporary) for pid={}", child_pid));
+                            SetConsoleMode(handle as *mut c_void, mode | ENABLE_PROCESSED_INPUT);
+                            restore_mode = Some((handle, mode));
+                        }
                     }
                 } else {
                     CloseHandle(handle);
