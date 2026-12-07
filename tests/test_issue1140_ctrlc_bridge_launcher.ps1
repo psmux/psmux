@@ -130,7 +130,7 @@ function Start-Bridge([string]$shape) {
 }
 
 # One run: a pane whose shell sits in Start-Sleep with no child, the bridge in
-# its shape, C-c, then whether the shell took the next line. Returns
+# its shape, C-c, then whether the prompt came back. Returns
 # "interrupted", "ran on" or a setup failure text.
 function Run-Case([string]$shape, [int]$i) {
     $ns = "cbl" + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -151,8 +151,14 @@ function Run-Case([string]$shape, [int]$i) {
             if ($age -ge ($BootWindowSec - 2)) { return ("the bridge was {0:N1} s old at the press" -f $age) }
             if (-not (Get-Process -Id $bridge.ProcessId -EA SilentlyContinue)) { return "the bridge was gone at the press" }
         }
-        & $PSMUX -L $ns send-keys -t d "Write-Output ('CBL'+'NEXT$i')" Enter
-        if (WaitFor $ns "(?m)^CBLNEXT$i\s*$" 6000) { return "interrupted" }
+        # Interrupted = the prompt is back after the marker.  Typing the next
+        # line at once and waiting for it to run is not proof either way: a
+        # Ctrl+C that reaches pwsh as ONE event (issue #1156, and what a
+        # native console sends) races that typeahead, and pwsh drops it when
+        # the interrupt lands after it (measured on master with
+        # `send-keys -l` 0x03: Start-Sleep cancelled, prompt back, the typed
+        # line gone, 1 run in 25).
+        if (WaitFor $ns "(?s)\nCBLSLEEP$i\s*\n.*>\s*$" 6000) { return "interrupted" }
         & $PSMUX -L $ns has-session -t d 2>$null
         if ($LASTEXITCODE -ne 0) { return "server gone" }
         return "ran on"
