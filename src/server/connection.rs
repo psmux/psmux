@@ -59,7 +59,7 @@ fn run_cli_new_session(args: &[&str], config_session: bool) -> String {
         cmd.arg("-L").arg(ns);
     }
     cmd.arg("new-session").args(args);
-    for var in ["PSMUX_TARGET_SESSION", "PSMUX_TARGET_FULL", crate::session::ROUTE_WARM_ENV, "TMUX"] {
+    for var in ["PSMUX_TARGET_SESSION", "PSMUX_TARGET_FULL", crate::session::ROUTE_WARM_ENV, crate::session::ROUTE_WARM_PIN_ENV, "TMUX"] {
         cmd.env_remove(var);
     }
     if config_session {
@@ -4975,6 +4975,18 @@ match cmd {
             let _ = tx.send(CtrlReq::RenameSession(name.to_string()));
         }
     }
+    "claim-prepare" => {
+        // Internal (#1147): `start-server` readies its standby before the
+        // command list runs. Usage: claim-prepare [-E <env hex>]
+        let parsed = crate::util::parse_claim_args_full(&args);
+        let env_bytes = parsed.env_inline.as_deref().and_then(crate::client_env::hex_decode);
+        let (rtx, rrx) = mpsc::channel::<String>();
+        let _ = tx.send(CtrlReq::ClaimPrepare(env_bytes, rtx));
+        if let Ok(resp) = rrx.recv_timeout(std::time::Duration::from_secs(5)) {
+            let _ = write!(write_stream, "{}", resp);
+            let _ = write_stream.flush();
+        }
+    }
     "claim-session" => {
         // Warm-server claim: rename + synchronous response so CLI knows it's done.
         // Usage: claim-session <name> [<client-cwd>] [-p <priority>] [-e <env-file>] [-n <window-name>]
@@ -4992,7 +5004,7 @@ match cmd {
             let client_cwd = non_flag.get(1).cloned();
             let (rtx, rrx) = mpsc::channel::<String>();
             let env_bytes = parsed.env_inline.as_deref().and_then(crate::client_env::hex_decode);
-            let _ = tx.send(CtrlReq::ClaimSession(name, client_cwd, client_priority, parsed.env_file, parsed.window_name, env_bytes, rtx));
+            let _ = tx.send(CtrlReq::ClaimSession(name, client_cwd, client_priority, parsed.env_file, parsed.window_name, env_bytes, (parsed.width, parsed.height), rtx));
             if let Ok(resp) = rrx.recv_timeout(std::time::Duration::from_secs(5)) {
                 let _ = write!(write_stream, "{}", resp);
                 let _ = write_stream.flush();

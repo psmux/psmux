@@ -2400,6 +2400,12 @@ pub struct AppState {
     /// is server wide there (config::made_session_runs). Without it a config
     /// with `new-session -d` would start servers without end.
     pub config_made_session: bool,
+    /// Set by `claim-prepare` (#1147): this standby has already adopted the
+    /// environment and loaded the config that a claim would, before a
+    /// `start-server` command list ran on it. Holds what the claim needs
+    /// from that step: the spawn inputs the standby booted with, and whether
+    /// the adopted environment changed anything / PATH.
+    pub claim_prepared: Option<((String, bool, bool, bool, bool), bool, bool)>,
     /// set-clipboard: "on", "off", "external" (default "external", as tmux)
     pub set_clipboard: String,
     /// One-shot clipboard text to be sent to the client via OSC 52 (set by yank, consumed by dump-state).
@@ -3756,6 +3762,7 @@ impl AppState {
             source_defer: None,
             startup_source_lines: Vec::new(),
             config_made_session: false,
+            claim_prepared: None,
             set_clipboard: "external".to_string(),
             clipboard_osc52: None,
             bell_forward: false,
@@ -4366,7 +4373,11 @@ pub enum CtrlReq {
     /// cold one. A follow up `rename-window` was observably not equivalent: it
     /// left the session visible under the standby's pool name, and lost the
     /// name entirely whenever that second request did not land.
-    ClaimSession(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, mpsc::Sender<String>),
+    ClaimSession(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, (Option<u16>, Option<u16>), mpsc::Sender<String>),
+    /// `claim-prepare`: a `start-server` with a command list loads the
+    /// config on its standby before the list runs, as tmux's server does at
+    /// start, so the claim that follows keeps what the list set (#1147).
+    ClaimPrepare(Option<Vec<u8>>, mpsc::Sender<String>),
     SwapPane(String),
     /// swap-pane `-s <src>` `-t <dst>`: swap the two panes named by the RAW
     /// target specs (issues #442 and #689).  `src` of None is tmux's default
