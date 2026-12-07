@@ -42,6 +42,10 @@ if (-not $env:PSMUX_DATA_DIR) {
 }
 $work = Join-Path $env:TEMP "psmux_asar_$rand"
 New-Item -ItemType Directory -Force $work | Out-Null
+# %TEMP% can hold an 8.3 short name (C:\Users\LONGUS~1\...) while Windows
+# reports a process's ExecutablePath in long form, so plant the pair under the
+# long path or the pane host comparison below fails on such an account.
+$work = (Get-Item $work).FullName
 $script:Namespaces = New-Object System.Collections.Generic.List[string]
 
 $unpacked = "resources\app\node_modules.asar.unpacked\node-pty\build\Release\conpty"
