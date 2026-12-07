@@ -3200,7 +3200,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     // open in the session start directory, while preserving the warm-pane fast
     // path (warm panes are replenished in this same directory).
     // A -c directory that does not exist falls back to home, as new-window,
-    // split-window and tmux do (#1152); set_current_dir on it used to fail
+    // split-window and tmux do (#1152); changing into it used to fail
     // quietly and leave the session in the caller's folder.
     if let Some(dir) = start_dir.as_deref().and_then(crate::util::session_start_dir) {
         env::set_current_dir(dir).ok();
