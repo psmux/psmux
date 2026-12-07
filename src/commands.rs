@@ -3984,7 +3984,8 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                                                             p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);
                                                         }
                                                         if let Some(pid) = p.child_pid {
-                                                            crate::platform::mouse_inject::send_ctrl_c_event(pid, false);
+                                                            // The byte is written by the caller later: no wait (#1156).
+                                                            drop(crate::platform::mouse_inject::send_ctrl_c_event(pid, false));
                                                         }
                                                     }
                                                 }

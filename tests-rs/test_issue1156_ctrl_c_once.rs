@@ -36,6 +36,40 @@ fn raw_tui_gets_only_the_byte() {
     assert_eq!(ctrl_c_broadcast_plan(0, false), CtrlCPlan::ByteOnly);
 }
 
+// A cooked pane gets no broadcast up front; psmux waits for the event conhost
+// raises from the byte and broadcasts only if it never comes, so a held or
+// lost byte still interrupts.
+#[test]
+fn event_from_the_byte_means_no_fallback() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use std::sync::Arc;
+    let seen = Arc::new(AtomicU64::new(7));
+    let s2 = seen.clone();
+    let t = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(10)); s2.fetch_add(1, SeqCst); });
+    let t0 = std::time::Instant::now();
+    assert!(wait_for_conhost_ctrl_c(&seen, 7, Duration::from_secs(5)), "the event arrived, no broadcast");
+    assert!(t0.elapsed() < Duration::from_secs(2), "returns as soon as the event is counted");
+    t.join().unwrap();
+}
+
+#[test]
+fn no_event_from_the_byte_means_fallback_broadcast() {
+    use std::sync::atomic::AtomicU64;
+    let seen = AtomicU64::new(3);
+    let t0 = std::time::Instant::now();
+    assert!(!wait_for_conhost_ctrl_c(&seen, 3, Duration::from_millis(30)), "no event: broadcast");
+    assert!(t0.elapsed() >= Duration::from_millis(30));
+}
+
+#[test]
+fn event_counted_before_the_wait_starts_is_not_mistaken_for_this_press() {
+    // seen_before is sampled when the press is planned; an older event that
+    // already moved the counter must not satisfy a later press.
+    use std::sync::atomic::AtomicU64;
+    let seen = AtomicU64::new(5);
+    assert!(!wait_for_conhost_ctrl_c(&seen, 5, Duration::from_millis(5)));
+}
+
 #[test]
 fn every_mode_yields_at_most_one_signal_source() {
     // Exactly one of {conhost conversion, psmux broadcast} may raise the

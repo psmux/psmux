@@ -1027,6 +1027,12 @@ pub(crate) fn dispatch(
                                                 // console-wide CTRL_C_EVENT that aborts a
                                                 // booting WSL launch (#579).
                                                 if ctrl == 0x03 {
+                                                    // Issue #1156: in plain pane input the router may hand
+                                                    // back a press that waits for conhost's own CTRL_C_EVENT
+                                                    // from the byte (it holds the console lock meanwhile, so
+                                                    // only that mode, where writing the byte takes no lock).
+                                                    let verify = matches!(app.mode, Mode::Passthrough);
+                                                    let mut press = None;
                                                     if let Some(win) = app.windows.get_mut(app.active_idx) {
                                                         // The console signal bypasses the pane
                                                         // writer, so it needs the input-off gate
@@ -1036,11 +1042,13 @@ pub(crate) fn dispatch(
                                                                 p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);
                                                             }
                                                             if let Some(pid) = p.child_pid {
-                                                                crate::platform::mouse_inject::send_ctrl_c_event(pid, false);
+                                                                let pr = crate::platform::mouse_inject::send_ctrl_c_event(pid, false);
+                                                                if verify { press = Some(pr); }
                                                             }
                                                         }
                                                     }
                                                     send_text_to_active(&mut app, &String::from(ctrl as char))?;
+                                                    if let Some(press) = press { press.byte_written(); }
                                                 } else if !crate::input::active_pane_host_parses_win32_input(&mut app) {
                                                     // Issue #845: this pane's console host
                                                     // predates win32 input mode (it never
