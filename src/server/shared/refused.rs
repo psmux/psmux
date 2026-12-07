@@ -35,6 +35,7 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::RunCommand(..) => "run-command",
         // Not the user's doing: internal or bookkeeping requests.
         CtrlReq::ClaimSession(..)
+        | CtrlReq::ClaimPrepare(..)
         | CtrlReq::SourceJobDone { .. }
         | CtrlReq::SourceReplay(..)
         | CtrlReq::InFile(..)

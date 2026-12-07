@@ -1335,6 +1335,23 @@ fn surface_config_warnings(since_epoch: u64, detached: bool) {
         eprintln!("psmux:   {}", w);
     }
 }
+/// Send `claim-prepare` to the standby `warm_base` (#1147): it adopts this
+/// process's environment and loads the config now, before a `start-server`
+/// command list runs on it, as tmux's server does when it starts. Best
+/// effort: a standby that does not answer is claimed as before.
+fn prepare_standby_for_list(warm_base: &str) {
+    let Some(port) = std::fs::read_to_string(crate::paths::port_file(warm_base))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+    else {
+        return;
+    };
+    let Some(key) = crate::session::read_session_key(warm_base).ok().filter(|k| !k.is_empty()) else {
+        return;
+    };
+    let line = format!("claim-prepare -E {}\n", crate::client_env::own_environment_hex());
+    let _ = crate::session::send_auth_cmd_response(&format!("127.0.0.1:{}", port), &key, line.as_bytes());
+}
 /// Make sure namespace `ns` has its `__warm__` standby (`warm_base`) running,
 /// spawning one if not. With `wait`, return only once it answers commands,
 /// because `start-server` is about to hand it its queued commands (#734).
@@ -1904,7 +1921,20 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
         // standby that start-server brought up, so it reaches that server
         // even before anything has made it the namespace's held one.
         let route_warm = env::var(crate::session::ROUTE_WARM_ENV).ok();
-        if let Some(name) = pane_session.or_else(|| {
+        // ... and when that list goes on to make a session, it reaches that
+        // standby before anything else, the calling pane's session or the
+        // namespace's latest included: the session is built there (#1147).
+        let pinned = crate::session::pinned_standby_route(
+            l_socket_name.as_deref(),
+            &psmux_dir,
+            route_warm.as_deref(),
+            env::var_os(crate::session::ROUTE_WARM_PIN_ENV).is_some(),
+        );
+        if pinned.is_some() {
+            target_from_context = false;
+        }
+        let pane_session = if pinned.is_some() { None } else { pane_session };
+        if let Some(name) = pinned.or(pane_session).or_else(|| {
             crate::session::resolve_routing_target_with(
                 l_socket_name.as_deref(),
                 None,
@@ -2907,11 +2937,19 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                                     // standby that predates it ignores the value as a third
                                     // positional; a current one never opens the -e file (see
                                     // client_env::own_environment_hex).
+                                    // A held claim (#1149) carries `-x`/`-y`: the session
+                                    // takes them as its size, as a cold spawn
+                                    // does, so later windows are made at it.
+                                    let mut size_flag = String::new();
+                                    if held_claim {
+                                        if let Some(w) = init_width { size_flag.push_str(&format!(" -x {}", w)); }
+                                        if let Some(h) = init_height { size_flag.push_str(&format!(" -y {}", h)); }
+                                    }
                                     let inline_flag = format!(" -E {}", crate::client_env::own_environment_hex());
                                     let claim_cmd = if let Some(ref cwd) = client_cwd {
-                                        format!("claim-session {} {} -p {}{}{}{}\n", crate::util::quote_arg(&name), crate::util::quote_arg(cwd), crate::util::quote_arg(&claim_prio), env_flag, name_flag, inline_flag)
+                                        format!("claim-session {} {} -p {}{}{}{}{}\n", crate::util::quote_arg(&name), crate::util::quote_arg(cwd), crate::util::quote_arg(&claim_prio), env_flag, name_flag, size_flag, inline_flag)
                                     } else {
-                                        format!("claim-session {} -p {}{}{}{}\n", crate::util::quote_arg(&name), crate::util::quote_arg(&claim_prio), env_flag, name_flag, inline_flag)
+                                        format!("claim-session {} -p {}{}{}{}{}\n", crate::util::quote_arg(&name), crate::util::quote_arg(&claim_prio), env_flag, name_flag, size_flag, inline_flag)
                                     };
                                     match crate::session::send_auth_cmd_response(
                                         &warm_addr, &warm_key,
@@ -6427,6 +6465,17 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 if queued.is_empty() {
                     return Ok(());
                 }
+                // #1147: tmux loads the config when its server starts, then
+                // runs the list. The standby loads it again when it is
+                // claimed, over a reset of key tables and hooks, which wiped
+                // what the list set before its `new-session`; have it do that
+                // step now, before the list, so the claim leaves the list's
+                // work alone.
+                prepare_standby_for_list(&warm_base);
+                // Commands before a `new-session` in this list are for the
+                // standby it will claim, whatever other session the namespace
+                // or the calling pane has: they build that session.
+                let list_makes_session = queued.iter().any(|c| matches!(c.first().map(|s| s.as_str()), Some("new-session" | "new")));
                 let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
                 let globals: Vec<String> = command_index
                     .map(|i| args[1..i].to_vec())
@@ -6440,8 +6489,12 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     child.args(&globals).args(&command);
                     if route_to_standby {
                         child.env(crate::session::ROUTE_WARM_ENV, &warm_base);
+                        if list_makes_session {
+                            child.env(crate::session::ROUTE_WARM_PIN_ENV, "1");
+                        }
                     } else {
                         child.env_remove(crate::session::ROUTE_WARM_ENV);
+                        child.env_remove(crate::session::ROUTE_WARM_PIN_ENV);
                     }
                     let status = child.status()?;
                     if matches!(command[0].as_str(), "new-session" | "new") {

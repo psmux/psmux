@@ -717,6 +717,11 @@ pub struct ClaimArgs {
     /// that predates this flag; it parses `-E` as an unknown flag and its value
     /// as a third positional, which it ignores.
     pub env_inline: Option<String>,
+    /// `-x` / `-y`: the `new-session -x W -y H` size of a held claim
+    /// (#1149). The claimed session takes it as its default size, as a cold
+    /// spawn does with `server --init-size`, so later windows are made at it.
+    pub width: Option<u16>,
+    pub height: Option<u16>,
 }
 
 /// Split a `claim-session` line into its positionals and its flags.
@@ -748,6 +753,12 @@ pub fn parse_claim_args_full(args: &[&str]) -> ClaimArgs {
         }
         if a == "-E" {
             parsed.env_inline = args.get(i + 1).map(|s| (*s).to_string());
+            i += 2;
+            continue;
+        }
+        if a == "-x" || a == "-y" {
+            let v = args.get(i + 1).and_then(|s| s.parse::<u16>().ok()).filter(|v| *v > 0);
+            if a == "-x" { parsed.width = v; } else { parsed.height = v; }
             i += 2;
             continue;
         }
