@@ -2,11 +2,19 @@
 //!
 //! Every expectation here was measured against tmux 3.4 running under WSL with
 //! `LANG=C.UTF-8`, and cross checked against the tmux sources in
-//! C:\Users\godwin\Documents\workspace\tmux.
+//! C:\Users\user9098\Documents\workspace\tmux.
+//!
+//! UPDATE for #1151: tmux 3.6 (commit 5fd45b38 "Do not strvis output to
+//! terminal from commands.") stopped encoding `display-message -p` too, so
+//! psmux now prints its result verbatim like every `-F` command; see
+//! test_issue1151_display_print_raw.rs. `visual_escape_message` below is
+//! kept and tested as the encoder (it still renders a bad name inside error
+//! messages), but it no longer feeds `display-message -p`. Mechanism 1 below
+//! describes tmux 3.4 and 3.5 only.
 //!
 //! Two separate tmux mechanisms are involved and psmux had neither:
 //!
-//!   1. `display-message -p` prints through `server_client_print(tc, 0, evb)`
+//!   1. (tmux 3.4 and 3.5 only) `display-message -p` prints through `server_client_print(tc, 0, evb)`
 //!      (cmd-display-message.c:152). The `parse == 0` arm always encodes the
 //!      result with `utf8_stravisx(&msg, data, size,
 //!      VIS_OCTAL|VIS_CSTYLE|VIS_NOSLASH)` (server-client.c:3089-3091), so ESC,
@@ -37,7 +45,8 @@ fn hex(s: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// display-message -p: VIS_OCTAL | VIS_CSTYLE | VIS_NOSLASH
+// visual_escape_message: VIS_OCTAL | VIS_CSTYLE | VIS_NOSLASH (the tmux 3.4
+// display-message -p encoding; no longer applied to display -p, see #1151)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -162,7 +171,7 @@ fn a_windows_path_name_is_left_alone() {
     // name is very often a path, and doubling every separator would corrupt
     // the common case while doing nothing for #647, which is about control
     // bytes. Everything else in clean_name matches tmux exactly.
-    assert_eq!(clean_name("C:\\Users\\godwin"), "C:\\Users\\godwin");
+    assert_eq!(clean_name("C:\\Users\\user3621"), "C:\\Users\\user3621");
 }
 
 #[test]

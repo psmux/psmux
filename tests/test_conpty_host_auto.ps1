@@ -45,7 +45,13 @@ $script:Namespaces = New-Object System.Collections.Generic.List[string]
 
 # ── fixture ──────────────────────────────────────────────────────────────────
 
-$rel = "resources\app\node_modules\node-pty\build\Release\conpty"
+# VS Code keeps node-pty in node_modules.asar.unpacked (Electron packs
+# node_modules into node_modules.asar and leaves the DLLs and EXEs beside it);
+# an app that does not pack keeps it in node_modules. The pair is planted
+# where VS Code has it.
+$rels = @("resources\app\node_modules.asar.unpacked\node-pty\build\Release\conpty",
+          "resources\app\node_modules\node-pty\build\Release\conpty")
+$rel = $rels[0]
 function Find-VSCodePairs {
     $out = @()
     $apps = @()
@@ -55,7 +61,8 @@ function Find-VSCodePairs {
     }
     foreach ($a in $apps) {
         if (-not (Test-Path $a)) { continue }
-        foreach ($d in @((Join-Path $a $rel)) + @(Get-ChildItem $a -Directory -EA SilentlyContinue | ForEach-Object { Join-Path $_.FullName $rel })) {
+        $bases = @($a) + @(Get-ChildItem $a -Directory -EA SilentlyContinue | ForEach-Object FullName)
+        foreach ($d in @(foreach ($b in $bases) { foreach ($r in $rels) { Join-Path $b $r } })) {
             if ((Test-Path (Join-Path $d 'conpty.dll')) -and (Test-Path (Join-Path $d 'OpenConsole.exe'))) { $out += $d }
         }
     }

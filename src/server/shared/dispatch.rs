@@ -4312,6 +4312,15 @@ pub(crate) fn dispatch(
             let name = app.session_name.clone();
             control::emit_notification(&app, crate::types::ControlNotification::SessionRenamed { name });
         }
+        // copied from run_server (server/mod.rs at d2e34857, the
+        // after-rename-window arm), #798 round 24: a -CC client of the
+        // session hears %window-renamed, as in the default mode; the other
+        // sessions' clients hear %unlinked-window-renamed (server.rs).
+        if hook_event == Some("after-rename-window") && !app.control_clients.is_empty() && !app.windows.is_empty() {
+            let active_win = &app.windows[app.active_idx.min(app.windows.len() - 1)];
+            let (window_id, name) = (active_win.id, active_win.name.clone());
+            control::emit_notification(&app, crate::types::ControlNotification::WindowRenamed { window_id, name });
+        }
         temp_target::restore_temp_focus(&mut app, &mut temp_focus_restore);
         control::sync_window_changes(&mut app);
         if mutates_state {

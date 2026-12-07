@@ -1293,6 +1293,89 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    sessions that are not grouped) need the window in two `AppState`s at once,
    which is stage 3's window slab; a session of another namespace is another
    server and stays unreachable, as in tmux.
+6. Round 24, what a moved pane carries (`across.rs`, `server.rs`, `mod.rs`):
+   * A psmux command typed in a pane that moved to another session, with no
+     `-t`, goes to the session that holds the pane now. The CLI took the
+     session from `$TMUX` (the port of the session the pane started in);
+     tmux takes the current pane from `TMUX_PANE` (cmd-find.c). In a pane of
+     a namespace's live shared server (the `$TMUX` pid is the marker's) the
+     CLI asks the server's control listener `pane-session N` and goes to the
+     session that answers (`shared::cli_pane_session`, called from main.rs;
+     it returns the CLI's own answer unchanged without a live shared marker,
+     so a per session server's panes route as before). When the pane's
+     first session has ended it no longer falls to the newest session.
+     The window and pane a command with no `-t` acts on are still the
+     session's current ones, in both modes (tmux would take the pane named
+     by TMUX_PANE; the default mode differs from tmux the same way).
+   * `pipe-pane` and a parked clock mode are kept per session
+     (`pipe_panes`, `clock_panes`); they now go with the pane
+     (`carry_pane_state`), so `pipe-pane -t %N` from the new session closes
+     the pipe and a pipe outlives the session the pane left. A focused pane's
+     copy or clock mode is parked on the pane before its window is taken
+     (`park_if_current`) and settled after, so it goes with the pane and does
+     not stay behind on the next pane of the source session.
+   * `-CC` clients hear `%unlinked-window-add`, `%unlinked-window-close` and
+     `%unlinked-window-renamed` for windows of the other sessions of the
+     server (control-notify.c), from a diff of the server's windows after
+     each loop pass; nothing is walked while no session has a control
+     client. A window that moves between two other sessions is still not
+     one of theirs and is not announced. `%window-renamed` for a session's
+     own window is now sent in shared mode too (copied from run_server).
+     The three new `ControlNotification` variants are built only here.
+   Tests: `tests-rs/test_issue798_moved_pane_state.rs`,
+   `tests/test_issue798_moved_pane_state.ps1`.
+7. Not done, design only: link-window and unlink-window between two
+   sessions (stage 3). See "link-window, the plan" below.
+
+### link-window, the plan (round 24, not implemented)
+
+What it needs. One `Window` (its pane tree, ConPTYs, layout, options, name)
+shown by two or more sessions that are not grouped, each with its own index,
+current and last window, and `window_linked_sessions` counting them. Today a
+`Window` value lives in exactly one `AppState.windows`; 653 sites index that
+Vec, and the per session state that refers to a window (active_idx,
+last_window_idx, window_indices, pane MRU, zoom, marked pane, control
+snapshots) assumes it owns it.
+
+Why not copy or lend. A copy forks the panes (two parsers for one ConPTY).
+The lend used for moves holds a window in one session at a time; a linked
+window must be drawable and addressable from both at once (both clients
+attached), so a lend would flip every frame.
+
+Risk. High: this is the only stage that changes how a window is stored.
+A mistake shows up as a pane drawn in the wrong session, a window killed in
+both when unlinked from one, or a dangling id after kill-session. All of it
+must stay behind the switch: the per session server keeps its own
+`AppState.windows` Vec untouched.
+
+How it stays behind the switch. Only the shared server uses the new storage.
+The shared module already copies the arms it runs (dispatch.rs), so the slab
+lives in `src/server/shared/` and the copied arms read windows through it;
+`run_server` and every default path keep the Vec. The router refuses
+link-window until the last step lands, as now.
+
+Proposed small steps, each its own PR with FAIL on master, PASS on the
+branch and the mode switch signature equal to master's:
+1. A server window table in the shared loop (`BTreeMap<window id, Window>`)
+   with the sessions still holding their windows; it only mirrors names and
+   ids (read only), checked against the sessions after every pass in debug
+   builds. No behaviour change.
+2. Winlinks: a session of the shared server keeps `(index, window id)` and
+   `run_in` builds the session's `app.windows` from the table before a
+   request and gives them back after, the way a group lend does now. Moves
+   (round 23) become relinks in the table. Behaviour unchanged; the existing
+   shared suites are the gate.
+3. link-window inside one shared server: a second winlink to the same id;
+   `window_linked`, `window_linked_sessions` and `#{window_linked_sessions_list}`
+   real; `%window-add` / `%unlinked-window-add` from the diff already in place.
+   Frames: a client of either session draws the same window.
+4. unlink-window (`-k` kills when it was the last link, tmux's
+   "window only linked to one session" refusal otherwise), kill-window of a
+   linked window (closes it everywhere), kill-session (drops its links only).
+5. Hooks and notifications: window-linked / window-unlinked with tmux's
+   order, `%window-close` per session, size: the smallest of the clients
+   showing it (tmux `window-size`).
+Each step leaves the default build byte for byte as it was.
 
 The original stage 0a text, for the record:
 
