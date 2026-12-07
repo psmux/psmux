@@ -3600,13 +3600,15 @@ pub fn forward_key_to_active(app: &mut AppState, key: KeyEvent) -> io::Result<()
                                 // console-wide CTRL_C_EVENT (which aborts a booting WSL
                                 // launch, issue #579). Writing first loses that race.
                                 #[cfg(windows)]
-                                if is_ctrl_c {
-                                    if let Some(pid) = p.child_pid {
-                                        crate::platform::mouse_inject::send_ctrl_c_event(pid, false);
-                                    }
-                                }
+                                let press = if is_ctrl_c {
+                                    p.child_pid.map(|pid| crate::platform::mouse_inject::send_ctrl_c_event(pid, false))
+                                } else { None };
                                 let _ = p.writer.write_all(&[raw]);
                                 let _ = p.writer.flush();
+                                // Issue #1156: confirm conhost raised the one
+                                // CTRL_C_EVENT from the byte, or raise it.
+                                #[cfg(windows)]
+                                if let Some(press) = press { press.byte_written(); }
                                 #[cfg(windows)]
                                 if !is_ctrl_c {
                                     if let Some(pid) = p.child_pid {
@@ -3630,13 +3632,13 @@ pub fn forward_key_to_active(app: &mut AppState, key: KeyEvent) -> io::Result<()
                             // Same ordering as the sync arm above: router (and its
                             // possible PROCESSED_INPUT strip) before the byte (#579).
                             #[cfg(windows)]
-                            if is_ctrl_c {
-                                if let Some(pid) = active.child_pid {
-                                    crate::platform::mouse_inject::send_ctrl_c_event(pid, false);
-                                }
-                            }
+                            let press = if is_ctrl_c {
+                                active.child_pid.map(|pid| crate::platform::mouse_inject::send_ctrl_c_event(pid, false))
+                            } else { None };
                             let _ = active.writer.write_all(&[ctrl_char]);
                             let _ = active.writer.flush();
+                            #[cfg(windows)]
+                            if let Some(press) = press { press.byte_written(); }
                             #[cfg(windows)]
                             if !is_ctrl_c {
                                 if let Some(pid) = active.child_pid {
@@ -5060,11 +5062,9 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                 // into a console-wide CTRL_C_EVENT that aborts a booting WSL
                 // launch (#579). Writing first loses that race.
                 #[cfg(windows)]
-                if c.eq_ignore_ascii_case(&'c') {
-                    if let Some(pid) = p.child_pid {
-                        crate::platform::mouse_inject::send_ctrl_c_event(pid, false);
-                    }
-                }
+                let press = if c.eq_ignore_ascii_case(&'c') {
+                    p.child_pid.map(|pid| crate::platform::mouse_inject::send_ctrl_c_event(pid, false))
+                } else { None };
                 // Through write_pane_input, never straight to the writer: C-[
                 // is 0x1b, a lone ESC, and on a ConPTY that a win32 record
                 // has latched (any arrow or function key into nvim does) a
@@ -5072,6 +5072,10 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                 // so C-[ vanished and took the Backspace after it along
                 // (issue #860, the #588 repair this arm used to skip).
                 write_pane_input(p, &[ctrl_char]);
+                // Issue #1156: 0x03 is a plain writer write here (no record,
+                // no console lock), so the press can wait for its signal.
+                #[cfg(windows)]
+                if let Some(press) = press { press.byte_written(); }
             }
             s if (s.starts_with("M-") || s.starts_with("m-")) && s.len() == 3 => {
                 let c = s.chars().nth(2).unwrap_or('a');

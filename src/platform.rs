@@ -1881,6 +1881,11 @@ pub mod mouse_inject {
     /// psmux process that is briefly attached to it.  Close, logoff and
     /// shutdown keep their default handling.
     pub(crate) unsafe extern "system" fn survive_ctrl_c_while_attached(ctrl_type: u32) -> i32 {
+        if ctrl_type == 0 {
+            // Issue #1156: `CtrlCPress::byte_written` watches this to learn
+            // that conhost raised the CTRL_C_EVENT from the 0x03 it wrote.
+            CTRL_C_SEEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         match ctrl_type {
             0 | 1 => 1, // CTRL_C_EVENT | CTRL_BREAK_EVENT: handled, keep running
             _ => 0,
@@ -2850,6 +2855,129 @@ pub mod mouse_inject {
         ));
     }
 
+    /// CTRL_C_EVENTs this process has received while attached to a pane
+    /// console (counted by `survive_ctrl_c_while_attached`).
+    pub(crate) static CTRL_C_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How long `CtrlCPress::byte_written` waits for conhost to raise the
+    /// CTRL_C_EVENT from the 0x03 before it broadcasts one itself.
+    pub const CTRL_C_VERIFY: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// The result of `send_ctrl_c_event`.  When the pane console converts the
+    /// 0x03 itself (issue #1156) this process is still attached to that
+    /// console and holds the console lock: write the byte, then call
+    /// `byte_written`, which confirms the signal arrived or raises it.
+    /// Dropping it without that call just detaches (for a call site that
+    /// writes the byte somewhere else, later).
+    #[must_use = "write the 0x03, then call byte_written()"]
+    pub struct CtrlCPress {
+        pending: Option<PendingCtrlC>,
+    }
+
+    struct PendingCtrlC {
+        _lock: std::sync::RwLockWriteGuard<'static, ()>,
+        had_console: bool,
+        child_pid: u32,
+        seen_before: u64,
+    }
+
+    impl CtrlCPress {
+        fn done() -> Self {
+            CtrlCPress { pending: None }
+        }
+
+        /// The call site has written the 0x03 to the pane.  Wait up to
+        /// `CTRL_C_VERIFY` for the CTRL_C_EVENT conhost raises from it; if
+        /// none comes (the byte was held or lost on the way), broadcast one,
+        /// so the press interrupts exactly once either way.
+        pub fn byte_written(mut self) {
+            let Some(p) = self.pending.take() else { return };
+            let t0 = std::time::Instant::now();
+            let arrived = wait_for_conhost_ctrl_c(&CTRL_C_SEEN, p.seen_before, CTRL_C_VERIFY);
+            unsafe {
+                if arrived {
+                    debug_log(&format!("ctrl_c: conhost raised CTRL_C_EVENT from the 0x03 after {} us (pid={})", t0.elapsed().as_micros(), p.child_pid));
+                } else {
+                    #[link(name = "kernel32")]
+                    extern "system" {
+                        fn GenerateConsoleCtrlEvent(ctrl_event: u32, process_group_id: u32) -> i32;
+                    }
+                    set_ctrl_c_ignore(true);
+                    let ok = GenerateConsoleCtrlEvent(0, 0);
+                    debug_log(&format!("ctrl_c: no CTRL_C_EVENT {} ms after the 0x03 (pid={}): FALLBACK broadcast ok={}", CTRL_C_VERIFY.as_millis(), p.child_pid, ok));
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                detach_console();
+                if !arrived { set_ctrl_c_ignore(false); }
+                if p.had_console { reattach_parent_console(); }
+            }
+        }
+    }
+
+    impl Drop for CtrlCPress {
+        fn drop(&mut self) {
+            if let Some(p) = self.pending.take() {
+                unsafe {
+                    detach_console();
+                    if p.had_console { reattach_parent_console(); }
+                }
+            }
+        }
+    }
+
+    /// True once `seen` moves past `before` (the survive handler counted the
+    /// CTRL_C_EVENT conhost raised from the 0x03), false when `limit` passes
+    /// first and the caller must broadcast instead.
+    pub(crate) fn wait_for_conhost_ctrl_c(seen: &std::sync::atomic::AtomicU64, before: u64, limit: Duration) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let t0 = std::time::Instant::now();
+        loop {
+            if seen.load(SeqCst) != before { return true; }
+            if t0.elapsed() >= limit { return false; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    unsafe fn set_ctrl_c_ignore(ignore: bool) {
+        type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<HandlerRoutine>, add: i32) -> i32;
+        }
+        SetConsoleCtrlHandler(None, if ignore { 1 } else { 0 });
+    }
+
+    /// What one Ctrl+C press needs on a pane console, decided from the
+    /// console input mode and whether the foreground is a shell.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CtrlCPlan {
+        /// ENABLE_PROCESSED_INPUT is on: conhost turns the raw 0x03 into the
+        /// CTRL_C_EVENT itself, the way the tty line discipline turns it into
+        /// SIGINT under tmux.  No broadcast, or the program sees two (#1156).
+        ByteSignals,
+        /// Raw mode with a live non shell app (vim, Copilot CLI): it reads
+        /// the 0x03 as a key and decides; a signal would kill it.
+        ByteOnly,
+        /// Raw mode at a shell prompt (PSReadLine): the byte alone is just a
+        /// key, so raise the signal with PROCESSED_INPUT on for its duration.
+        BroadcastRawShell,
+    }
+
+    pub fn ctrl_c_broadcast_plan(console_mode: u32, fg_is_shell: bool) -> CtrlCPlan {
+        const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+        if console_mode & ENABLE_PROCESSED_INPUT != 0 {
+            CtrlCPlan::ByteSignals
+        } else if fg_is_shell {
+            CtrlCPlan::BroadcastRawShell
+        } else {
+            CtrlCPlan::ByteOnly
+        }
+    }
+
+    #[cfg(test)]
+    #[path = "../../../tests-rs/test_issue1156_ctrl_c_once.rs"]
+    mod tests_issue1156_ctrl_c_once;
+
     /// Send a CTRL_C_EVENT to all processes on the child's console.
     ///
     /// TUI applications (pstop, btop, etc.) often disable ENABLE_PROCESSED_INPUT
@@ -2874,7 +3002,17 @@ pub mod mouse_inject {
     /// (Call sites write the raw 0x03 either just before or just after invoking
     /// this function; the skip behavior is correct regardless of that ordering.)
     /// See `process_info::foreground_is_shell`.
-    pub fn send_ctrl_c_event(child_pid: u32, reattach: bool) -> bool {
+    ///
+    /// Issue #1156: when the pane console ALREADY has ENABLE_PROCESSED_INPUT
+    /// set, the raw 0x03 the call site writes is itself turned into a
+    /// console wide CTRL_C_EVENT by conhost, exactly like a key press in a
+    /// real console window.  Broadcasting another one on top made every
+    /// cooked program (python, node, .NET, ping) see TWO interrupts per
+    /// Ctrl+C, and programs that treat the second one as "force quit" died.
+    /// So the broadcast now fires only when it is the thing that turns the
+    /// press into a signal, i.e. when PROCESSED_INPUT is off (see
+    /// `ctrl_c_broadcast_plan`).
+    pub fn send_ctrl_c_event(child_pid: u32, reattach: bool) -> CtrlCPress {
         const CTRL_C_EVENT: u32 = 0;
         const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
 
@@ -3081,7 +3219,7 @@ pub mod mouse_inject {
             if let Some((bridge_pid, age)) = recent.unattributed {
                 log(&format!("childless foreground fallback with a just-started system bridge (pid={} bridge={} age={}ms): deliver raw 0x03 only, skip CTRL_C_EVENT", child_pid, bridge_pid, age.as_millis()));
                 strip_processed_input(child_pid, &log);
-                return false;
+                return CtrlCPress::done();
             }
             match recent.launched {
                 Some((bridge_pid, launcher_pid, age)) => log(&format!("childless foreground fallback, the bridge started within {}s (bridge={} age={}ms) was started by live pid {}, not by this pane: CTRL_C_EVENT broadcast allowed (pid={})", crate::platform::process_info::BRIDGE_BOOT_WINDOW.as_secs(), bridge_pid, age.as_millis(), launcher_pid, child_pid)),
@@ -3089,7 +3227,7 @@ pub mod mouse_inject {
             }
         }
 
-        let _console_guard = portable_pty::console_state_lock();
+        let console_guard = portable_pty::console_state_lock();
         unsafe {
             let had_console = reattach && GetConsoleWindow() != 0;
 
@@ -3097,7 +3235,7 @@ pub mod mouse_inject {
 
             if !free_and_attach(child_pid, "ctrl_c") {
                 if had_console { reattach_parent_console(); }
-                return false;
+                return CtrlCPress::done();
             }
 
             // Issue #579: GenerateConsoleCtrlEvent(_, 0) broadcasts to EVERY
@@ -3163,7 +3301,7 @@ pub mod mouse_inject {
                 }
                 detach_console();
                 if had_console { reattach_parent_console(); }
-                return false;
+                return CtrlCPress::done();
             }
 
             // Issue #638: the broadcast must be able to REACH the process that
@@ -3203,7 +3341,7 @@ pub mod mouse_inject {
                 ));
                 detach_console();
                 if had_console { reattach_parent_console(); }
-                return false;
+                return CtrlCPress::done();
             }
 
             // Open the console input buffer to check / fix ENABLE_PROCESSED_INPUT
@@ -3239,8 +3377,35 @@ pub mod mouse_inject {
                 let mut mode: u32 = 0;
                 if GetConsoleMode(handle as *mut c_void, &mut mode) != 0 {
                     log(&format!("console mode=0x{:04X} PROCESSED_INPUT={} fg_is_shell={}", mode, mode & ENABLE_PROCESSED_INPUT != 0, fg_is_shell));
-                    if mode & ENABLE_PROCESSED_INPUT == 0 {
-                        if !fg_is_shell {
+                    match ctrl_c_broadcast_plan(mode, fg_is_shell) {
+                        CtrlCPlan::ByteSignals => {
+                            // Issue #1156: conhost converts the raw 0x03 the
+                            // call site writes into the one CTRL_C_EVENT this
+                            // press is worth.  A broadcast here would be the
+                            // second SIGINT.
+                            //
+                            // The byte travels through the ConPTY input pipe,
+                            // though, and a press must never be lost on the
+                            // way (a pwsh interrupt that never came was seen
+                            // about 2 in 300 in busy sweeps).  So stay
+                            // attached, keep the console lock, and let the
+                            // call site write the byte: `CtrlCPress::byte_written`
+                            // then waits for the CTRL_C_EVENT conhost raises
+                            // from it (this process is on the console and its
+                            // handler counts it) and broadcasts one itself
+                            // only when none came.
+                            log(&format!("PROCESSED_INPUT already on for pid={}: the raw 0x03 raises the CTRL_C_EVENT, broadcast only if it does not arrive", child_pid));
+                            CloseHandle(handle);
+                            return CtrlCPress {
+                                pending: Some(PendingCtrlC {
+                                    _lock: console_guard,
+                                    had_console,
+                                    child_pid,
+                                    seen_before: CTRL_C_SEEN.load(std::sync::atomic::Ordering::SeqCst),
+                                }),
+                            };
+                        }
+                        CtrlCPlan::ByteOnly => {
                             // Live raw-mode TUI (Copilot CLI, vim, ...): it
                             // cleared ENABLE_PROCESSED_INPUT to read raw 0x03
                             // itself and decide copy-vs-interrupt.  The call
@@ -3253,18 +3418,18 @@ pub mod mouse_inject {
                             CloseHandle(handle);
                             detach_console();
                             if had_console { reattach_parent_console(); }
-                            return false;
+                            return CtrlCPress::done();
                         }
-                        // Raw-mode shell prompt (e.g. PSReadLine).  Flip
-                        // PROCESSED_INPUT on *only* for the duration of the
-                        // signal, then restore the original raw mode below so the
-                        // NEXT Ctrl+C is still delivered to the shell as a key
-                        // event.  Keep the handle open until the restore.
-                        log(&format!("re-enabling ENABLE_PROCESSED_INPUT (temporary) for pid={}", child_pid));
-                        SetConsoleMode(handle as *mut c_void, mode | ENABLE_PROCESSED_INPUT);
-                        restore_mode = Some((handle, mode));
-                    } else {
-                        CloseHandle(handle);
+                        CtrlCPlan::BroadcastRawShell => {
+                            // Raw-mode shell prompt (e.g. PSReadLine).  Flip
+                            // PROCESSED_INPUT on *only* for the duration of the
+                            // signal, then restore the original raw mode below so the
+                            // NEXT Ctrl+C is still delivered to the shell as a key
+                            // event.  Keep the handle open until the restore.
+                            log(&format!("re-enabling ENABLE_PROCESSED_INPUT (temporary) for pid={}", child_pid));
+                            SetConsoleMode(handle as *mut c_void, mode | ENABLE_PROCESSED_INPUT);
+                            restore_mode = Some((handle, mode));
+                        }
                     }
                 } else {
                     CloseHandle(handle);
@@ -3312,7 +3477,8 @@ pub mod mouse_inject {
                 reattach_parent_console();
             }
 
-            ok != 0
+            let _ = ok;
+            CtrlCPress::done()
         }
     }
 
@@ -3730,7 +3896,9 @@ pub mod mouse_inject {
     pub fn send_vt_sequence(_pid: u32, _sequence: &[u8]) -> bool { false }
     pub fn query_vti_enabled(_pid: u32) -> Option<bool> { None }
     pub fn ensure_vti_enabled(_pid: u32) -> bool { false }
-    pub fn send_ctrl_c_event(_pid: u32, _reattach: bool) -> bool { false }
+    pub struct CtrlCPress;
+    impl CtrlCPress { pub fn byte_written(self) {} }
+    pub fn send_ctrl_c_event(_pid: u32, _reattach: bool) -> CtrlCPress { CtrlCPress }
     pub fn send_ctrl_break_event(_pid: u32, _reattach: bool) -> bool { false }
     pub fn query_mouse_input_enabled(_pid: u32) -> Option<bool> { None }
     pub fn query_console_input_mode(_pid: u32) -> Option<u32> { None }
