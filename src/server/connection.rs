@@ -833,6 +833,29 @@ fn validate_target(
     }
 }
 
+/// How long a connection waits for the server loop to answer `new-window`
+/// or `split-window`, the commands that start a process. tmux's client waits
+/// for its command however long it takes. This wait was 2 s, and a spawn
+/// that took longer (a loaded machine, a slow `before-new-window` hook)
+/// closed the connection with NO output and exit 0 while the window was
+/// still created: `new-window -P -F '#{window_name}'` printed nothing. The
+/// loop answers every such request, and a dropped request disconnects the
+/// channel at once, so a longer wait only matters when the loop is really
+/// that slow; it costs nothing when the reply comes.
+pub(crate) const SPAWN_REPLY_WAIT: Duration = Duration::from_secs(60);
+
+/// Wait up to `wait` for a spawning command's reply. `Err(Some(msg))`: the
+/// loop did not answer in time, tell the caller (tmux has no such case, but
+/// silence read as success). `Err(None)`: the request was dropped unanswered
+/// (the server is going away), which says nothing as before.
+pub(crate) fn recv_spawn_reply<T>(rrx: &mpsc::Receiver<T>, wait: Duration) -> Result<T, Option<String>> {
+    match rrx.recv_timeout(wait) {
+        Ok(v) => Ok(v),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(Some("no response from server (timed out)".to_string())),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(None),
+    }
+}
+
 /// Rewrite a bare `-t` name of a window or pane command to the `@id` / `%id`
 /// it names on live state (`CtrlReq::ResolveTarget`). `Ok(None)`: nothing to
 /// rewrite. `Err`: tmux's "can't find ..."; the command must not run.
@@ -4180,11 +4203,14 @@ match cmd {
         if print_info {
             let (rtx, rrx) = mpsc::channel::<String>();
             let _ = tx.send(CtrlReq::NewWindowPrint(cmd_str, name, detached, start_dir, format_str, rtx, title, empty, env_sets, placement));
-            if let Ok(text) = rrx.recv_timeout(Duration::from_millis(2000)) {
-                if !text.is_empty() {
-                    let _ = write!(write_stream, "{}\n", text);
-                    let _ = write_stream.flush();
-                }
+            let text = match recv_spawn_reply(&rrx, SPAWN_REPLY_WAIT) {
+                Ok(text) => text,
+                Err(Some(e)) => format!("ERROR: {}", e),
+                Err(None) => String::new(),
+            };
+            if !text.is_empty() {
+                let _ = write!(write_stream, "{}\n", text);
+                let _ = write_stream.flush();
             }
             if !persistent && pending_chain.is_empty() { break; }
         } else if persistent {
@@ -4194,7 +4220,11 @@ match cmd {
             // "create window failed: index N in use" and "can't find window".
             let (otx, orx) = mpsc::channel::<Result<(), String>>();
             let _ = tx.send(CtrlReq::NewWindow(cmd_str, name, detached, start_dir, title, empty, env_sets, placement, Some(otx)));
-            if let Ok(Err(e)) = orx.recv_timeout(Duration::from_secs(5)) {
+            let failed = match recv_spawn_reply(&orx, SPAWN_REPLY_WAIT) {
+                Ok(Err(e)) | Err(Some(e)) => Some(e),
+                Ok(Ok(())) | Err(None) => None,
+            };
+            if let Some(e) = failed {
                 let _ = writeln!(write_stream, "ERROR: {}", e);
                 let _ = write_stream.flush();
             }
@@ -4241,17 +4271,22 @@ match cmd {
         if print_info {
             let (rtx, rrx) = mpsc::channel::<String>();
             let _ = tx.send(CtrlReq::SplitWindowPrint(kind, cmd_str, detached, start_dir, split_size, format_str, rtx, title, env_sets, zoom_after_split));
-            if let Ok(text) = rrx.recv_timeout(Duration::from_millis(2000)) {
-                write_split_reply(&mut write_stream, &text, persistent);
+            match recv_spawn_reply(&rrx, SPAWN_REPLY_WAIT) {
+                Ok(text) => write_split_reply(&mut write_stream, &text, persistent),
+                Err(Some(e)) => write_split_reply(&mut write_stream, &format!("ERROR: {}", e), persistent),
+                Err(None) => {}
             }
             if !persistent && pending_chain.is_empty() { break; }
         } else {
             let (rtx, rrx) = mpsc::channel::<String>();
             let _ = tx.send(CtrlReq::SplitWindow(kind, cmd_str, detached, start_dir, split_size, rtx, title, env_sets, zoom_after_split));
-            if let Ok(err_msg) = rrx.recv_timeout(Duration::from_millis(2000)) {
-                if !err_msg.is_empty() {
-                    write_split_reply(&mut write_stream, &err_msg, persistent);
-                }
+            let err_msg = match recv_spawn_reply(&rrx, SPAWN_REPLY_WAIT) {
+                Ok(text) => text,
+                Err(Some(e)) => format!("ERROR: {}", e),
+                Err(None) => String::new(),
+            };
+            if !err_msg.is_empty() {
+                write_split_reply(&mut write_stream, &err_msg, persistent);
             }
         }
     }
@@ -9816,3 +9851,7 @@ mod tests_issue1088_cc_if_shell_blocks;
 #[cfg(test)]
 #[path = "../../tests-rs/test_idle_attached_wakeups.rs"]
 mod tests_idle_attached_wakeups;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_spawn_reply_wait.rs"]
+mod tests_spawn_reply_wait;
