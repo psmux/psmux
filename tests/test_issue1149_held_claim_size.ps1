@@ -50,9 +50,11 @@ function Wait-Session($ns, $name) {
 function Sizes($ns, $s) { @(& $PSMUX -L $ns list-windows -t $s -F '#{window_width}x#{window_height}') }
 
 try {
+    $formIx = 0
     foreach ($form in @('=pi:', 'pi:', 'none')) {
+        $formIx++
         Write-Head "1. start-server ; new-session -d -s pi -x 200 -y 50, then new-window -t $form"
-        $ns = New-Ns ("a" + ($form -replace '[^a-z]', ''))
+        $ns = New-Ns ("a$formIx")
         & $PSMUX -L $ns start-server ';' new-session -d -s pi -x 200 -y 50
         if (-not (Wait-Session $ns pi)) { Write-Fail "session pi never appeared"; continue }
         if ($form -eq 'none') { & $PSMUX -L $ns new-window | Out-Null } else { & $PSMUX -L $ns new-window -t $form | Out-Null }
