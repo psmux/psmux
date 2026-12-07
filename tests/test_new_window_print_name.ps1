@@ -46,7 +46,20 @@ function Invoke-SequentialLeg([string]$Label) {
     for ($r = 0; $r -lt $Rounds; $r++) {
         $ns = "$tag$Label$r"
         & $PSMUX -L $ns new-session -d -s t -x 120 -y 30 2>&1 | Out-Null
-        Start-Sleep -Milliseconds 300
+        # Under load the server can be slow to come up; that is not what this
+        # leg measures, so wait for it (and start it again once) first.
+        $up = $false
+        foreach ($try in 1..2) {
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline) {
+                & $PSMUX -L $ns has-session -t t 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0) { $up = $true; break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($up) { break }
+            & $PSMUX -L $ns new-session -d -s t -x 120 -y 30 2>&1 | Out-Null
+        }
+        if (-not $up) { Write-Host "    round $r : server never came up, round skipped" -ForegroundColor Yellow; continue }
         $printed = @{}
         for ($i = 0; $i -lt $PerRound; $i++) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
