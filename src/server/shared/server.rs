@@ -784,6 +784,8 @@ fn run(ns: Option<String>) -> ! {
     // Session groups (`new-session -t`): which sessions share windows.
     let mut groups = Groups::new();
     let mut had_session = false;
+    // The windows the -CC clients last heard of, for %unlinked-window-*.
+    let mut seen_windows: Option<WindowSeen> = None;
     let started = Instant::now();
     let mut last_client_activity = Instant::now();
 
@@ -1002,6 +1004,7 @@ fn run(ns: Option<String>) -> ! {
                 end_session_guarded(s, sessions.is_empty(), pid);
             }
         }
+        notify_unlinked_windows(&sessions, &groups, &mut seen_windows);
         if sessions.is_empty() {
             // tmux exit-empty: the last session ended. A server nobody gave
             // a session to (start-server) waits a little for one.
@@ -2407,6 +2410,73 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
     let _ = w.write_all(text.as_bytes());
     let _ = w.flush();
     let _ = w.shutdown(std::net::Shutdown::Write);
+}
+
+/// Every window of the server: its id, the sessions that show it (a group's
+/// members all show the holder's windows) and its name.
+pub(crate) type WindowSeen = BTreeMap<usize, (Vec<usize>, String)>;
+
+fn window_seen(sessions: &BTreeMap<usize, Session>, groups: &Groups) -> WindowSeen {
+    let mut out = WindowSeen::new();
+    for sid in sessions.keys() {
+        let Some(h) = sessions.get(&groups.holder_of(*sid)) else { continue };
+        for w in &h.app.windows {
+            out.entry(w.id).or_insert_with(|| (Vec::new(), w.name.clone())).0.push(*sid);
+        }
+    }
+    out
+}
+
+/// What the -CC clients of session `sid` hear about windows of the OTHER
+/// sessions between two looks at the server's windows (tmux
+/// control-notify.c control_window_linked_cb / _unlinked_cb / _renamed_cb):
+/// `%unlinked-window-add` for a new window `sid` does not show,
+/// `%unlinked-window-close` for one that went, `%unlinked-window-renamed`
+/// for a new name. A window `sid` shows is its own session's business
+/// (`control::sync_window_changes`, the rename hook); a window that moved
+/// between two other sessions is still a window `sid` does not show.
+pub(crate) fn unlinked_notifications(before: &WindowSeen, after: &WindowSeen, sid: usize) -> Vec<crate::types::ControlNotification> {
+    use crate::types::ControlNotification as N;
+    let mut out = Vec::new();
+    for (id, (had, _)) in before {
+        if !after.contains_key(id) && !had.contains(&sid) {
+            out.push(N::UnlinkedWindowClose { window_id: *id });
+        }
+    }
+    for (id, (has, name)) in after {
+        if has.contains(&sid) {
+            continue;
+        }
+        match before.get(id) {
+            None => out.push(N::UnlinkedWindowAdd { window_id: *id }),
+            Some((_, old)) if old != name => out.push(N::UnlinkedWindowRenamed { window_id: *id, name: name.clone() }),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// Send the `%unlinked-window-*` lines since the last pass. Nothing is
+/// walked while no session has a control client.
+fn notify_unlinked_windows(sessions: &BTreeMap<usize, Session>, groups: &Groups, seen: &mut Option<WindowSeen>) {
+    if sessions.values().all(|s| s.app.control_clients.is_empty()) {
+        *seen = None;
+        return;
+    }
+    let now = window_seen(sessions, groups);
+    if let Some(before) = seen.as_ref() {
+        if before != &now {
+            for (sid, s) in sessions {
+                if s.app.control_clients.is_empty() {
+                    continue;
+                }
+                for n in unlinked_notifications(before, &now, *sid) {
+                    control::emit_notification(&s.app, n);
+                }
+            }
+        }
+    }
+    *seen = Some(now);
 }
 
 /// The names of the sessions that show pane `%id`: the session whose
