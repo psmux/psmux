@@ -499,7 +499,7 @@ pub const DISPLAY_ALL_VARIABLES: &[&str] = &[
     "pane_at_left", "pane_at_right", "pane_at_top", "pane_bg", "pane_bottom",
     "pane_current_command", "pane_current_path", "pane_dead", "pane_fg", "pane_format",
     "pane_height", "pane_id", "pane_in_mode", "pane_index", "pane_input_off", "pane_last",
-    "pane_left", "pane_marked", "pane_marked_set", "pane_path", "pane_pb_progress", "pane_pb_state", "pane_pid", "pane_pipe",
+    "pane_left", "pane_marked", "pane_marked_set", "pane_path", "pane_pb_progress", "pane_pb_state", "pane_pid", "pane_pipe", "pane_pipe_pid",
     "pane_right", "pane_search_string", "pane_start_command", "pane_start_path",
     "pane_synchronized", "pane_tabs", "pane_title", "pane_top", "pane_tty",
     "pane_unseen_changes", "pane_width", "pid", "scroll_region_lower", "scroll_region_upper",

@@ -2124,7 +2124,24 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
         "pane_input_off" => {
             if target_pane().is_some_and(|p| p.input_off) { "1".into() } else { "0".into() }
         }
-        "pane_pipe" | "pane_unseen_changes" => "0".into(),
+        // Issue #1157 (tmux format.c format_cb_pane_pipe: `wp->pipe_fd != -1`):
+        // 1 while a pipe-pane command is attached to the pane. app.pipe_panes
+        // holds exactly the live pipes: pipe-pane removes the entry when it
+        // stops or toggles off, and service_pipe_panes drops one whose
+        // command has finished, at the top of every server loop iteration.
+        "pane_pipe" => {
+            let piped = target_pane()
+                .is_some_and(|p| app.pipe_panes.iter().any(|pp| pp.pane_id == p.id));
+            if piped { "1".into() } else { "0".into() }
+        }
+        // tmux format_cb_pane_pipe_pid: the pipe command's pid while piped,
+        // empty otherwise. The in-process `cat > file` sink has no process.
+        "pane_pipe_pid" => target_pane()
+            .and_then(|p| app.pipe_panes.iter().find(|pp| pp.pane_id == p.id))
+            .and_then(|pp| pp.process.as_ref())
+            .map(|c| c.id().to_string())
+            .unwrap_or_default(),
+        "pane_unseen_changes" => "0".into(),
         "pane_last" => {
             if let Some(p) = target_pane() {
                 if !app.last_pane_path.is_empty() {
@@ -2938,3 +2955,7 @@ pub(crate) fn strftime_fixed_for_test(
 #[cfg(test)]
 #[path = "../tests-rs/test_strftime_parity.rs"]
 mod tests_strftime_parity;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1157_pane_pipe_format.rs"]
+mod tests_issue1157_pane_pipe_format;
