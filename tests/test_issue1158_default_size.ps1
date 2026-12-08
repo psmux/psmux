@@ -1,4 +1,4 @@
-# Issue #TBD: default-size is never used, and window-size manual, per window
+# Issue #1158: default-size is never used, and window-size manual, per window
 # changes and value checks differ from tmux.
 #
 # tmux 3.8 (7f2a35ad):
