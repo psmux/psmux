@@ -1633,15 +1633,6 @@ fn set_up_session(
         });
     }
 
-    if let (Some(w), Some(h)) = (args.width, args.height) {
-        let area = Rect { x: 0, y: 0, width: w, height: h };
-        app.client_area = area;
-        app.last_window_area = area;
-    } else if args.width.is_some() || args.height.is_some() {
-        let area = Rect { x: 0, y: 0, width: args.width.unwrap_or(80), height: args.height.unwrap_or(24) };
-        app.client_area = area;
-        app.last_window_area = area;
-    }
     crate::util::merge_session_env_into_app(app, &args.env);
     crate::config::populate_default_bindings(app);
     load_config(app);
@@ -1649,6 +1640,14 @@ fn set_up_session(
         let patterns = app.update_environment.values();
         crate::environ::seed_session_from_start_env(&mut app.environment, &mut app.env_scopes, &patterns);
     }
+    // The server wide writes reach this session only once it is made
+    // (replay_globals), but tmux sizes a new session from the global table,
+    // so a `set -g default-size` made earlier counts now. Then the size, as
+    // the per session server takes it (cmd-new-session.c:249-280).
+    if let Some(value) = replayed_global_default_size(globals) {
+        app.default_size = value;
+    }
+    crate::resize_window::size_new_session(app, args.width, args.height);
     // The server wide writes made so far (set -g, setenv -g, set-hook -g,
     // bind): tmux keeps them once per server, so a new session sees them.
     // The server wide writes made so far are delivered to this session by
@@ -2294,6 +2293,46 @@ pub(super) fn spread_writes_then(own: String, writes: Vec<String>, then: impl Fn
         }
         then();
     });
+}
+
+/// The global `default-size` the server wide writes so far leave: the value of
+/// the last `set -g default-size`, the default after a `set -gu`, `None` when
+/// no write names it.
+fn replayed_global_default_size(globals: &Globals) -> Option<String> {
+    let writes: Vec<String> = globals.replay.lock().map(|r| r.clone()).unwrap_or_default();
+    let mut found = None;
+    for write in &writes {
+        let words = crate::commands::parse_command_line(write);
+        if !matches!(words.first().map(String::as_str), Some("set-option" | "set")) {
+            continue;
+        }
+        let mut flags = String::new();
+        let mut operands = words[1..].iter();
+        let mut name = None;
+        for word in operands.by_ref() {
+            if word.starts_with('-') && word.len() > 1 && word != "--" {
+                flags.push_str(&word[1..]);
+            } else {
+                if word != "--" {
+                    name = Some(word.clone());
+                }
+                break;
+            }
+        }
+        let name = name.or_else(|| operands.next().cloned());
+        if name.as_deref() != Some("default-size") || !flags.contains('g') {
+            continue;
+        }
+        found = Some(if flags.contains('u') {
+            crate::resize_window::DEFAULT_SIZE_TEXT.to_string()
+        } else {
+            match operands.next() {
+                Some(value) if crate::resize_window::default_size_pattern_matches(value) => value.clone(),
+                _ => continue,
+            }
+        });
+    }
+    found
 }
 
 fn replay_globals(globals: &Globals, name: &str) {

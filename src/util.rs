@@ -738,6 +738,10 @@ pub struct ClaimArgs {
     /// spawn does with `server --init-size`, so later windows are made at it.
     pub width: Option<u16>,
     pub height: Option<u16>,
+    /// `-d`: the claim is a `new-session -d`, so no client will size the
+    /// session; it takes `default-size` (cmd-new-session.c:255-266). A
+    /// standby that predates the flag skips it as an unknown flag.
+    pub detached: bool,
 }
 
 /// Split a `claim-session` line into its positionals and its flags.
@@ -770,6 +774,11 @@ pub fn parse_claim_args_full(args: &[&str]) -> ClaimArgs {
         if a == "-E" {
             parsed.env_inline = args.get(i + 1).map(|s| (*s).to_string());
             i += 2;
+            continue;
+        }
+        if a == "-d" {
+            parsed.detached = true;
+            i += 1;
             continue;
         }
         if a == "-x" || a == "-y" {

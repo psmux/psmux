@@ -86,15 +86,16 @@ pub fn cli_must_claim_standby(dir: &std::path::Path, ns: Option<&str>, route_war
 
 /// Commands that finish a held claim (issue #734): the claim renames the
 /// standby and re-homes it to `-c`, but cannot replace the shell it is
-/// already running or change its size. A command (`initial_cmd`, the shell
+/// already running. The size is part of the claim itself (`-x`/`-y`): a
+/// `resize-window` here would also turn the window's `window-size` to
+/// `manual` (cmd-resize-window.c:109), which tmux's `new-session -x -y`
+/// does not do. A command (`initial_cmd`, the shell
 /// form, or `raw_cmd`, the argv after `--`) replaces the pane in place, which
 /// keeps the server, the only identity a held claim promises, unchanged.
 pub fn held_claim_followups(
     initial_cmd: Option<&str>,
     raw_cmd: Option<&[String]>,
     start_dir: Option<&str>,
-    width: Option<u16>,
-    height: Option<u16>,
 ) -> Vec<String> {
     use crate::util::quote_arg;
     let mut lines = Vec::new();
@@ -113,17 +114,6 @@ pub fn held_claim_followups(
         }
         line.push_str(" -- ");
         line.push_str(&command);
-        line.push('\n');
-        lines.push(line);
-    }
-    if width.is_some() || height.is_some() {
-        let mut line = String::from("resize-window");
-        if let Some(w) = width {
-            line.push_str(&format!(" -x {}", w));
-        }
-        if let Some(h) = height {
-            line.push_str(&format!(" -y {}", h));
-        }
         line.push('\n');
         lines.push(line);
     }

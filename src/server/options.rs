@@ -584,6 +584,9 @@ pub(crate) fn apply_set_window_option(
                 _ => {}
             }
         }
+        if option == "window-size" {
+            refresh_window_sizes(app);
+        }
         return String::new();
     }
     if only_if_unset && window_local_option(app, index, option).is_some() {
@@ -621,10 +624,21 @@ pub(crate) fn apply_set_window_option(
             if let Some(window) = app.windows.get_mut(index) {
                 window.window_size = Some(value.clone());
             }
+            refresh_window_sizes(app);
         }
         _ => {}
     }
     String::new()
+}
+
+/// A window's `window-size` changed: size the windows again now, as tmux does
+/// after every `set-option` and `set-option -u` (cmd-set-option.c:199, :382,
+/// `options_push_changes` calling `recalculate_sizes`, options.c:1471). The
+/// global write does the same in the server loop.
+fn refresh_window_sizes(app: &mut AppState) {
+    if crate::resize_window::refresh_dynamic_window_sizes(app) {
+        crate::tree::resize_all_panes(app);
+    }
 }
 
 /// Remove one window's own value so it inherits again (`set-option -w -u`).
@@ -1204,6 +1218,7 @@ pub(crate) fn get_option_value(app: &AppState, name: &str) -> String {
         }
         "default-terminal" => app.environment.get("TERM").cloned().unwrap_or_default(),
         "word-separators" => app.word_separators.clone(),
+        "default-size" => app.default_size.clone(),
         "pane-border-style" => app.pane_border_style.clone(),
         "pane-active-border-style" => app.pane_active_border_style.clone(),
         "pane-border-hover-style" => app.pane_border_hover_style.clone(),
@@ -1857,6 +1872,7 @@ pub(crate) fn apply_set_option(
             app.default_shell = stripped.to_string();
         }
         "word-separators" => { app.word_separators = value.to_string(); }
+        "default-size" => { app.default_size = value.to_string(); }
         "aggressive-resize" => { app.aggressive_resize = matches!(value, "on" | "true" | "1" | "yes"); }
         "monitor-activity" => { app.monitor_activity = matches!(value, "on" | "true" | "1" | "yes"); }
         "visual-activity" => { app.visual_activity = matches!(value, "on" | "true" | "1" | "yes"); }

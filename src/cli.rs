@@ -1585,6 +1585,8 @@ SET OPTIONS (use with: set -g <option> <value>):
     scroll-on-clear     Bool Send the screen to history when it is cleared (default: on)
     cursor-colour       Str  Colour of the cursor, under OSC 12 from the pane (default: none)
     aggressive-resize   Bool Resize to smallest client (default: off)
+    window-size         Str  largest, smallest, manual or latest (default: latest)
+    default-size        Str  Size of what no client sizes (default: 120x30)
     set-titles          Bool Update terminal title (default: off)
     set-titles-string   Str  Terminal title format
     default-shell       Str  Shell to launch (default: pwsh)

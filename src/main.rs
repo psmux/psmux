@@ -2593,12 +2593,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // Parse initial dimensions via -x / -y flags
                 let srv_init_width = args.iter().position(|a| a == "-x").and_then(|i| args.get(i+1)).and_then(|s| s.parse::<u16>().ok());
                 let srv_init_height = args.iter().position(|a| a == "-y").and_then(|i| args.get(i+1)).and_then(|s| s.parse::<u16>().ok());
-                let srv_init_size = match (srv_init_width, srv_init_height) {
-                    (Some(w), Some(h)) => Some((w, h)),
-                    (Some(w), None) => Some((w, 24)),
-                    (None, Some(h)) => Some((80, h)),
-                    _ => None,
-                };
+                // Either may be missing: the server takes the other from
+                // `default-size` once the config has run (cmd-new-session.c:255-266).
+                let srv_init_size = (srv_init_width, srv_init_height);
                 // Parse session group target via -g flag
                 let srv_group_target = args.iter().position(|a| a == "-g").and_then(|i| args.get(i+1)).map(|s| s.clone());
                 // Parse -e environment variables (may appear multiple times)
@@ -2948,6 +2945,12 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                                         if let Some(w) = init_width { size_flag.push_str(&format!(" -x {}", w)); }
                                         if let Some(h) = init_height { size_flag.push_str(&format!(" -y {}", h)); }
                                     }
+                                    // `-d`: no client will size this session, so it
+                                    // takes `default-size` as tmux's new-session -d
+                                    // does (cmd-new-session.c:255-266).
+                                    if detached {
+                                        size_flag.push_str(" -d");
+                                    }
                                     let inline_flag = format!(" -E {}", crate::client_env::own_environment_hex());
                                     let claim_cmd = if let Some(ref cwd) = client_cwd {
                                         format!("claim-session {} {} -p {}{}{}{}{}\n", crate::util::quote_arg(&name), crate::util::quote_arg(cwd), crate::util::quote_arg(&claim_prio), env_flag, name_flag, size_flag, inline_flag)
@@ -3255,8 +3258,6 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         initial_cmd.as_deref(),
                         raw_cmd_args.as_deref(),
                         start_dir.as_deref(),
-                        init_width,
-                        init_height,
                     ) {
                         match send_control_with_response(line) {
                             Ok(resp) if resp.trim_start().starts_with("ERROR") => {

@@ -156,14 +156,15 @@ fn a_named_standby_that_is_gone_is_not_claimed() {
 
 #[test]
 fn held_claim_followups_cover_what_a_claim_cannot_carry() {
-    assert!(held_claim_followups(None, None, None, None, None).is_empty());
+    assert!(held_claim_followups(None, None, None).is_empty());
     // `-c` alone is carried by the claim itself (the standby re-homes).
-    assert!(held_claim_followups(None, None, Some("C:\\work"), None, None).is_empty());
-    let shell = held_claim_followups(Some("pwsh -NoLogo"), None, Some("C:\\my dir"), None, None);
+    assert!(held_claim_followups(None, None, Some("C:\\work")).is_empty());
+    let shell = held_claim_followups(Some("pwsh -NoLogo"), None, Some("C:\\my dir"));
     assert_eq!(shell, vec!["respawn-pane -k -c \"C:\\\\my dir\" -- \"pwsh -NoLogo\"\n".to_string()]);
     let argv = vec!["node".to_string(), "a b.js".to_string()];
-    let raw = held_claim_followups(None, Some(&argv), None, None, None);
+    let raw = held_claim_followups(None, Some(&argv), None);
     assert_eq!(raw, vec!["respawn-pane -k -- \"node\" \"a b.js\"\n".to_string()]);
-    let size = held_claim_followups(None, None, None, Some(120), Some(40));
-    assert_eq!(size, vec!["resize-window -x 120 -y 40\n".to_string()]);
+    // `-x`/`-y` travel on the claim itself (#1149): a resize-window followup
+    // would also turn the window to window-size manual, which tmux's
+    // new-session -x -y does not do.
 }

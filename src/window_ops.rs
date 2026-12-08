@@ -4832,6 +4832,7 @@ fn break_pane_inner(app: &mut AppState, req: &BreakPaneRequest) -> Result<Broken
         floating_focus: None,
     });
     app.next_win_id += 1;
+    crate::resize_window::note_window_created(app, app.next_win_id - 1);
     app.on_window_appended();
     let new_win_id = app.windows.last().map(|w| w.id);
     if src_empty {

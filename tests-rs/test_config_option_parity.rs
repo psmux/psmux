@@ -125,6 +125,7 @@ fn non_default_value(name: &str) -> Option<&'static str> {
         "main-pane-width" => "50",
         "main-pane-height" => "40",
         "window-size" => "largest",
+        "default-size" => "100x40",
         "window-status-format" => "W#I",
         "window-status-current-format" => "C#I",
         "window-status-separator" => "|",

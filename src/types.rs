@@ -2344,6 +2344,10 @@ pub struct AppState {
     pub style_colours: crate::style_colours::StyleColours,
     /// window-size: "smallest", "largest", "manual", "latest" (default "latest")
     pub window_size: String,
+    /// `default-size` (session option): the size of a session and of a new
+    /// window that no client sizes, and of every new window under
+    /// `window-size manual` (resize_window::new_window_area).
+    pub default_size: String,
     /// Requested manual geometry, keyed by window ID. The visible geometry may
     /// be smaller while a control client has a per-window size constraint.
     pub manual_window_sizes: std::collections::HashMap<usize, (u16, u16)>,
@@ -3740,6 +3744,7 @@ impl AppState {
                 crate::option_array::spec("status-format").expect("status-format is in ARRAY_OPTIONS"),
             ),
             window_size: "latest".to_string(),
+            default_size: crate::resize_window::DEFAULT_SIZE_TEXT.to_string(),
             manual_window_sizes: std::collections::HashMap::new(),
             allow_passthrough: "off".to_string(),
             host_events: Default::default(),
@@ -4373,7 +4378,7 @@ pub enum CtrlReq {
     /// cold one. A follow up `rename-window` was observably not equivalent: it
     /// left the session visible under the standby's pool name, and lost the
     /// name entirely whenever that second request did not land.
-    ClaimSession(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, (Option<u16>, Option<u16>), mpsc::Sender<String>),
+    ClaimSession(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<Vec<u8>>, (Option<u16>, Option<u16>, bool), mpsc::Sender<String>),
     /// `claim-prepare`: a `start-server` with a command list loads the
     /// config on its standby before the list runs, as tmux's server does at
     /// start, so the claim that follows keeps what the list set (#1147).
