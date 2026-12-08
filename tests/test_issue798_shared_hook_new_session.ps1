@@ -179,9 +179,12 @@ try {
             Fire A2 'new-session -d -s NOCWD'
             [void](WaitFor { (Status A2) -ne '' })
             Start-Sleep -Milliseconds 300
-            $made = Has NOCWD
+            # Since #1152 a -c folder that does not exist starts the session in
+            # home, as tmux does (spawn.c falls back to home), so A2 has a start
+            # directory and a hook's new-session in it is made like any other.
+            $made = WaitFor { Has NOCWD }
             $sm = Status A2
-            if (-not $made -and $sm -match 'has no start directory') { Row E13 PASS 'ok' }
+            if ($made -and $sm -notmatch 'has no start directory' -and $sm -notmatch [regex]::Escape($refused)) { Row E13 PASS 'ok' }
             else { Row E13 FAIL "$(Why A2 'other') made=$made status='$sm'" }
             Ping E13 A2
         }

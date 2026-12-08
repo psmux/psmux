@@ -99,6 +99,13 @@ Say ("tests tree zipped: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
 # ..\Cargo.toml) to check code or docs, so the guest gets those too, laid out
 # as in the repo under C:\psmux. Never target, .git or agent worktrees.
 $repoRoot = Split-Path (Resolve-Path $TestsDir).Path -Parent
+# test_issue226_full_proof needs key_diag.exe and the guests have no Rust, so
+# build it here when a cleaned target tree no longer has it.
+if (-not (Test-Path (Join-Path $repoRoot 'target\debug\examples\key_diag.exe'))) {
+    Say 'building key_diag example (missing from target\debug\examples)'
+    Push-Location $repoRoot
+    try { & cargo build --example key_diag 2>&1 | Select-Object -Last 2 | ForEach-Object { Say "  $_" } } finally { Pop-Location }
+}
 $ctxItems = @('src', 'docs', 'crates', 'tests-rs', 'assets', 'scripts', '.github', 'Cargo.toml', 'Cargo.lock', 'README.md', 'build.rs') |
     ForEach-Object { Join-Path $repoRoot $_ } | Where-Object { Test-Path $_ }
 $ctxZip = Join-Path $out 'repo.zip'
@@ -134,6 +141,7 @@ for ($i = 1; $i -le $ShardCount; $i++) {
     }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
     # Suites that need a small diag helper (key_diag, enter_diag, ...) look in
+    # (key_diag itself is built on the host before this loop if it is missing.)
     # target\<profile>\examples and would otherwise try to cargo build it; the
     # guests have no Rust, so copy the prebuilt helpers from the host repo.
     foreach ($prof in 'debug', 'release') {
