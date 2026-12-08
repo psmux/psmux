@@ -487,9 +487,25 @@ fn format_job_command(cmd: &str) -> std::process::Command {
     use std::process::Command;
     use crate::platform::HideWindowCommandExt;
     let mut c = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]).hide_window();
-        c
+        // Written into cmd's command line verbatim as `/S /C "<cmd>"`, the
+        // form pane commands use (pane::cmd_line_args). As an ordinary
+        // argument the command got `\"` escapes that cmd reads literally, so
+        // `#(echo "a b")` printed `\"a b\"`, a quoted program path did not
+        // run and `#(cmd /c echo a)` ended in a stray `"`.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let line = cmd.replace(['\r', '\n'], " ");
+            let mut c = Command::new("cmd");
+            c.args(["/S", "/C"]).raw_arg(format!("\"{line}\"")).hide_window();
+            c
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = Command::new("cmd");
+            c.args(["/C", cmd]);
+            c
+        }
     } else {
         let mut c = Command::new("sh");
         c.args(["-c", cmd]);
@@ -2959,3 +2975,7 @@ mod tests_strftime_parity;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1157_pane_pipe_format.rs"]
 mod tests_issue1157_pane_pipe_format;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_format_job_cmd_quoting.rs"]
+mod tests_format_job_cmd_quoting;
