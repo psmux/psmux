@@ -77,7 +77,9 @@ function Measure-Workload {
     & $PSMUX send-keys -t $SESSION "clear" Enter 2>&1 | Out-Null
     Start-Sleep -Milliseconds 1200
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & $PSMUX send-keys -t $SESSION "1..3000 | ForEach-Object { `"row `$_ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`" }; `"$marker`"" Enter 2>&1 | Out-Null
+    # The marker is joined at run time so the echoed command line, which
+    # appears at once, can never match it; only the workload's last line can.
+    & $PSMUX send-keys -t $SESSION "1..3000 | ForEach-Object { `"row `$_ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`" }; 'DONE_' + '$Label'" Enter 2>&1 | Out-Null
     $found = $false
     while ($sw.Elapsed.TotalSeconds -lt $TimeoutSec) {
         $cap = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
@@ -136,25 +138,30 @@ if ($busy.Spawns -gt ($idle + 2)) {
 # TEST 2: user visible throughput cost of a SLOW status #()
 # ---------------------------------------------------------------------------
 Write-Host "`n[Test 2] does a slow status #() throttle the pane pipeline?" -ForegroundColor Yellow
-& $PSMUX set-option -t $SESSION -g status-right "plainstatus" 2>&1 | Out-Null
-Start-Sleep -Seconds 2
-$ctrl = Measure-Workload -Label "CTRL"
-Write-Info ("CONTROL   (no #()):        found={0}  {1:N2}s" -f $ctrl.Found, $ctrl.Sec)
+# One pass of each is noise: a single capture-pane during the flood can take
+# most of a second on either build. Alternate three passes of each and compare
+# medians. A synchronous ~1s #() would run on every status render of the
+# flood and cost several seconds per pass, not a fraction of one.
+$ctrlS = @(); $treatS = @(); $lost = $false
+for ($r = 1; $r -le 3; $r++) {
+    & $PSMUX set-option -t $SESSION -g status-right "plainstatus" 2>&1 | Out-Null
+    Start-Sleep -Seconds 2
+    $c = Measure-Workload -Label "CTRL$r"
+    & $PSMUX set-option -t $SESSION -g status-right "#(cmd /c ping -n 2 127.0.0.1 >nul)" 2>&1 | Out-Null
+    Start-Sleep -Seconds 2
+    $t = Measure-Workload -Label "SLOW$r"
+    Write-Info ("pass {0}: CONTROL found={1} {2:N2}s   SLOW #() found={3} {4:N2}s" -f $r, $c.Found, $c.Sec, $t.Found, $t.Sec)
+    if (-not ($c.Found -and $t.Found)) { $lost = $true }
+    $ctrlS += $c.Sec; $treatS += $t.Sec
+}
+$ctrlMed = ($ctrlS | Sort-Object)[1]; $treatMed = ($treatS | Sort-Object)[1]
 
-& $PSMUX set-option -t $SESSION -g status-right "#(cmd /c ping -n 2 127.0.0.1 >nul)" 2>&1 | Out-Null
-Start-Sleep -Seconds 2
-$treat = Measure-Workload -Label "SLOW"
-Write-Info ("TREATMENT (slow ~1s #()):  found={0}  {1:N2}s" -f $treat.Found, $treat.Sec)
-
-if (-not $ctrl.Found) {
-    Write-Fail "control workload never completed - harness problem"
-} elseif (-not $treat.Found) {
-    Write-Fail "slow #() workload never completed - server loop fully blocked"
+if ($lost) {
+    Write-Fail "a workload never completed - server loop blocked or harness problem"
 } else {
-    $ratio = $treat.Sec / [Math]::Max($ctrl.Sec, 0.01)
-    Write-Info ("slowdown factor: {0:N1}x" -f $ratio)
-    if ($ratio -lt 3) { Write-Pass ("slow #() cost only {0:N1}x - expansion is ASYNC" -f $ratio) }
-    else { Write-Fail ("identical workload {0:N1}x slower ({1:N2}s vs {2:N2}s) - SYNCHRONOUS expansion blocking the loop" -f $ratio, $treat.Sec, $ctrl.Sec) }
+    Write-Info ("medians: control {0:N2}s, slow #() {1:N2}s" -f $ctrlMed, $treatMed)
+    if ($treatMed -lt 1.0 -or $treatMed -lt 3 * $ctrlMed) { Write-Pass ("slow #() median {0:N2}s vs {1:N2}s - expansion is ASYNC" -f $treatMed, $ctrlMed) }
+    else { Write-Fail ("identical workload median {0:N2}s vs {1:N2}s - SYNCHRONOUS expansion blocking the loop" -f $treatMed, $ctrlMed) }
 }
 
 # ---------------------------------------------------------------------------
