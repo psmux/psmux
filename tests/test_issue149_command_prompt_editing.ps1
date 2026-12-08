@@ -89,7 +89,13 @@ if ($proc1.HasExited) {
     Write-Info "TEST 1: psmux PID=$($proc1.Id)"
 
     # Count windows before
-    $winsBefore = (& $PSMUX display-message -t $S1 -p '#{session_windows}' 2>&1).Trim()
+    # Retry until the attached session answers with a number: one sweep run
+    # read an empty count 4 s after the launch and failed TEST 1b on it.
+    $winsBefore = ''
+    for ($w = 0; $w -lt 40 -and $winsBefore -notmatch '^\d+$'; $w++) {
+        $winsBefore = "$(& $PSMUX display-message -t $S1 -p '#{session_windows}' 2>$null)".Trim()
+        if ($winsBefore -notmatch '^\d+$') { Start-Sleep -Milliseconds 250 }
+    }
     Write-Info "Windows before: $winsBefore"
 
     # Inject: prefix (C-b) + ':' + type 'new-window' + LEFT x3 + ESC (cancel, don't execute)
