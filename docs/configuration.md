@@ -220,7 +220,8 @@ As in tmux, a name that is neither in this table, nor in tmux's own options tabl
 | `@kill-descendants` | Bool | `on` | Terminate a self-exited pane shell's background children (psmux extension) |
 | `@mouse-force` | Bool | `off` | Pane scoped only (`set-option -p -t %N @mouse-force on`). Forward the wheel into this pane even though its application registered for the mouse through neither channel psmux can see. psmux normally forwards only to a pane that asked, either by sending a mouse DECSET or by holding `ENABLE_MOUSE_INPUT` on its console, and it keeps that authorization for as long as the process that earned it is alive, so a `node` child entering raw mode can no longer take it away. Some applications never register through either channel on Windows: conhost can swallow their DECSET before psmux parses it, and libuv raw mode leaves their console without the mouse bit. Set this for that pane. Leave it off for panes running programs that do not read the mouse, which receive the report as literal keystrokes (psmux extension) |
 | `aggressive-resize` | Bool | `off` | Resize to smallest client |
-| `window-size` | Str | `latest` | `largest`, `smallest`, `manual`, `latest` |
+| `window-size` | Choice | `latest` | `largest`, `smallest`, `manual`, `latest`; any other value is refused. `manual` keeps each window at its own manual size, the size it was made at or the last `resize-window`, and makes new windows at `default-size` |
+| `default-size` | Str | `120x30` | `WIDTHxHEIGHT` of a session made with `new-session -d`, of a new window when no client is attached, and of every new window under `window-size manual`. `new-session -x`/`-y` replace its parts and become that session's own value. tmux defaults it to `80x24` |
 | `destroy-unattached` | Bool | `off` | Exit server when no clients attached |
 | `exit-empty` | Bool | `on` | Exit server when all windows closed |
 | `set-titles` | Bool | `off` | Update terminal title |
