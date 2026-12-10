@@ -59,6 +59,130 @@ fn parse_dimension(raw: &str, label: &str) -> Result<u16, String> {
     Ok(value as u16)
 }
 
+/// psmux's default for `default-size`. tmux's is `80x24`
+/// (options-table.c:805-811 at 3.8); psmux has long started a session that no
+/// client sizes at 120x30, and keeps that size as the option's default.
+pub const DEFAULT_SIZE_TEXT: &str = "120x30";
+const DEFAULT_SIZE: (u16, u16) = (120, 30);
+
+/// tmux checks `default-size` with `fnmatch("[0-9]*x[0-9]*", value, 0)`
+/// (options.c:1195-1198): a digit first, then somewhere after it an `x`
+/// followed by a digit.
+pub fn default_size_pattern_matches(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+    (1..bytes.len().saturating_sub(1)).any(|i| bytes[i] == b'x' && bytes[i + 1].is_ascii_digit())
+}
+
+/// `default-size` read the way tmux reads it, `sscanf(value, "%ux%u")`
+/// (cmd-new-session.c:256-257, resize.c:320-321): a number, `x`, a number,
+/// anything after that ignored. The size is kept within the window limits
+/// (resize.c:329-337). `None` when the value does not have that form.
+pub fn parse_default_size(value: &str) -> Option<(u16, u16)> {
+    fn number(text: &str) -> Option<(u32, &str)> {
+        let text = text.trim_start();
+        let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+        if end == 0 {
+            return None;
+        }
+        let n = text[..end].parse::<u64>().unwrap_or(u64::MAX).min(u32::MAX as u64) as u32;
+        Some((n, &text[end..]))
+    }
+    let (width, rest) = number(value)?;
+    let (height, _) = number(rest.strip_prefix('x')?)?;
+    let limit = |n: u32| n.clamp(WINDOW_MINIMUM as u32, WINDOW_MAXIMUM as u32) as u16;
+    Some((limit(width), limit(height)))
+}
+
+/// The session's `default-size`, or psmux's default when it does not have the
+/// `WxH` form (tmux falls back to 80x24 there, resize.c:322-324).
+pub fn session_default_size(app: &AppState) -> (u16, u16) {
+    parse_default_size(&app.default_size).unwrap_or(DEFAULT_SIZE)
+}
+
+/// The size `new-session` gives a session that no client sizes, from the
+/// global `default-size` with `-x`/`-y` in place of its width or height
+/// (cmd-new-session.c:255-266).
+pub fn new_session_size(global_default_size: &str, width: Option<u16>, height: Option<u16>) -> (u16, u16) {
+    let (w, h) = parse_default_size(global_default_size).unwrap_or(DEFAULT_SIZE);
+    (width.unwrap_or(w).max(1), height.unwrap_or(h).max(1))
+}
+
+/// Does any attached client give windows a size? (`clients_calculate_size`
+/// finding a client, resize.c:130-270.) Control clients count once they have
+/// told their size; clients left out by `ignore-size` do not.
+fn has_sizing_client(app: &AppState) -> bool {
+    app.client_sizes.keys().any(|id| !client_size_ignored(app, *id))
+        || app.control_clients.iter().any(|(id, client)| {
+            (client.size.is_some() || !client.window_sizes.is_empty()) && !client_size_ignored(app, *id)
+        })
+}
+
+/// The size a new window is made at (tmux spawn.c:192, `default_window_size`,
+/// resize.c:284-340): the session's `default-size` when the global
+/// `window-size` is `manual` or no client gives a size, otherwise the size the
+/// clients give (`client_area`, which the latest client sets).
+pub fn new_window_area(app: &AppState) -> Rect {
+    // A standby has no session yet: it is made at the size of the terminal
+    // that started it (spawn_warm_server), so the attach that claims it does
+    // not resize it, and a detached claim resizes it (size_new_session).
+    if app.is_warm_server() {
+        return app.client_area;
+    }
+    if app.window_size == "manual" || !has_sizing_client(app) {
+        let (width, height) = session_default_size(app);
+        Rect::new(0, 0, width, height)
+    } else {
+        app.client_area
+    }
+}
+
+/// Size a new session that no client sizes, as tmux's `new-session` does
+/// (cmd-new-session.c:249-280): the global `default-size`, with `-x`/`-y` in
+/// place of its width or height. When `-x` or `-y` is given, that size also
+/// becomes the session's own `default-size`, which every later window that no
+/// client sizes is made at. Windows the session already holds (a claimed
+/// standby's window 0) are resized to it and take it as their manual size.
+pub fn size_new_session(app: &mut AppState, width: Option<u16>, height: Option<u16>) -> (u16, u16) {
+    let global = crate::server::options::global_session_option_value(app, "default-size");
+    let (w, h) = new_session_size(&global, width, height);
+    if width.is_some() || height.is_some() {
+        let _ = crate::server::options::apply_set_session_option(
+            app,
+            "default-size",
+            &format!("{}x{}", w, h),
+            false,
+            false,
+            false,
+            true,
+        );
+    }
+    let area = Rect::new(0, 0, w, h);
+    app.client_area = area;
+    app.last_window_area = area;
+    for index in 0..app.windows.len() {
+        let id = app.windows[index].id;
+        app.manual_window_sizes.insert(id, (w, h));
+        if app.windows[index].area != area {
+            app.windows[index].area = area;
+            crate::tree::resize_window_panes(app, index, area);
+        }
+    }
+    (w, h)
+}
+
+/// Remember a window's own manual size, the size it was made at (tmux
+/// `window_create`, window.c:433-434): `window-size manual` returns the
+/// window to it until `resize-window` gives it another.
+pub fn note_window_created(app: &mut AppState, window_id: usize) {
+    if let Some(window) = app.windows.iter().find(|window| window.id == window_id) {
+        let size = (window.area.width, window.area.height);
+        app.manual_window_sizes.insert(window_id, size);
+    }
+}
+
 fn parse_adjustment(raw: &str) -> Result<u32, String> {
     let value = raw
         .parse::<u32>()
@@ -554,9 +678,7 @@ pub fn set_active_window_size_mode(
     value: Option<String>,
 ) -> Result<(), String> {
     if let Some(ref value) = value {
-        if !matches!(value.as_str(), "latest" | "largest" | "smallest" | "manual") {
-            return Err(format!("bad value: {}", value));
-        }
+        crate::server::option_catalog::validate_option_value("window-size", value)?;
     }
     let window_index = app.active_idx;
     if window_index >= app.windows.len() {
@@ -593,3 +715,7 @@ mod test_resize_window_compat;
 #[cfg(test)]
 #[path = "../tests-rs/test_client_size_after_reconnect.rs"]
 mod test_client_size_after_reconnect;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_default_size.rs"]
+mod test_default_size;

@@ -2382,6 +2382,9 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
         "word-separators" => {
             app.word_separators = value.to_string();
         }
+        "default-size" => {
+            app.default_size = value.to_string();
+        }
         "renumber-windows" => {
             app.renumber_windows = matches!(value, "on" | "true" | "1" | "yes");
         }

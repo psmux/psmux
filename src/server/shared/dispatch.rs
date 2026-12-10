@@ -2061,6 +2061,8 @@ pub(crate) fn dispatch(
                         };
                         output.push_str(&format!("default-shell {}\n", shell_val));
                     }
+                    output.push_str(&format!("default-size {}\n",
+                        crate::util::quote_arg_if_needed(&app.default_size)));
                     // Quoted the way tmux shows it: the default holds `"` and
                     // `\`, which go escaped inside the quotes (#862).
                     output.push_str(&format!("word-separators {}\n",

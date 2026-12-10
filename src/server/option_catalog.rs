@@ -97,12 +97,16 @@ pub enum ChoiceKind {
     GetClipboard,
     /// tmux `options_table_clock_mode_style_list` (options-table.c:38-40 at 3.8).
     ClockModeStyle,
+    /// tmux `options_table_window_size_list` (options-table.c:90-92 at 3.8).
+    WindowSize,
 }
 
 /// The values tmux's CHOICE option `status-justify` takes.
 pub const STATUS_JUSTIFY_CHOICES: &[&str] = &["left", "centre", "right", "absolute-centre"];
 /// The values tmux's CHOICE option `status-position` takes.
 pub const STATUS_POSITION_CHOICES: &[&str] = &["top", "bottom"];
+/// The values tmux's CHOICE option `window-size` takes.
+pub const WINDOW_SIZE_CHOICES: &[&str] = &["largest", "smallest", "manual", "latest"];
 
 /// tmux's `remain-on-exit-format` default (options-table.c:1713-1718).
 pub const REMAIN_ON_EXIT_FORMAT_DEFAULT: &str = concat!(
@@ -137,10 +141,11 @@ impl ChoiceKind {
             // options_find_choice (options.c:1239-1255 at 3.8) compares with
             // strcmp, so the value must be one of the list as it is. The value
             // is stored as given and the client matches it the same way.
-            Self::StatusJustify | Self::StatusPosition | Self::ClockModeStyle => {
+            Self::StatusJustify | Self::StatusPosition | Self::ClockModeStyle | Self::WindowSize => {
                 let choices = match self {
                     Self::StatusJustify => STATUS_JUSTIFY_CHOICES,
                     Self::StatusPosition => STATUS_POSITION_CHOICES,
+                    Self::WindowSize => WINDOW_SIZE_CHOICES,
                     _ => crate::clock_style::CHOICES,
                 };
                 if choices.contains(&value) {
@@ -191,7 +196,8 @@ impl ChoiceKind {
         match self {
             Self::Priority | Self::Unvalidated | Self::CopyModeLineNumbers
             | Self::ExtendedKeys | Self::ExtendedKeysFormat | Self::RemainOnExit | Self::Sixel
-            | Self::StatusJustify | Self::StatusPosition | Self::GetClipboard | Self::ClockModeStyle => true,
+            | Self::StatusJustify | Self::StatusPosition | Self::GetClipboard | Self::ClockModeStyle
+            | Self::WindowSize => true,
             Self::PaneBorderIndicators => false,
         }
     }
@@ -200,7 +206,8 @@ impl ChoiceKind {
         match self {
             Self::Priority | Self::Unvalidated | Self::CopyModeLineNumbers
             | Self::ExtendedKeys | Self::ExtendedKeysFormat | Self::RemainOnExit | Self::Sixel
-            | Self::StatusJustify | Self::StatusPosition | Self::GetClipboard | Self::ClockModeStyle => true,
+            | Self::StatusJustify | Self::StatusPosition | Self::GetClipboard | Self::ClockModeStyle
+            | Self::WindowSize => true,
             Self::PaneBorderIndicators => false,
         }
     }
@@ -222,6 +229,10 @@ pub enum OptionType {
     /// (cursor-colour): empty or a colour, refused with `invalid colour`
     /// (options.c:1205-1208 at 3.8), kept as written.
     ColourString,
+    /// A tmux OPTIONS_TABLE_STRING with the pattern `[0-9]*x[0-9]*`
+    /// (default-size, options-table.c:805-811 at 3.8): any other value is
+    /// refused with `value is invalid` (options.c:1195-1198).
+    Size,
 }
 
 impl OptionType {
@@ -236,6 +247,8 @@ impl OptionType {
                 .map(|_| ())
                 .ok_or_else(|| format!("bad colour: {}", value)),
             Self::ColourString => crate::cursor_colour::validate(value),
+            Self::Size if crate::resize_window::default_size_pattern_matches(value) => Ok(()),
+            Self::Size => Err(format!("value is invalid: {}", value)),
             Self::String | Self::Boolean => Ok(()),
         }
     }
@@ -245,14 +258,16 @@ impl OptionType {
     const fn allows_append(self) -> bool {
         match self {
             Self::Choice(kind) => kind.allows_append(),
-            Self::String | Self::Boolean | Self::Number(_) | Self::Key | Self::Colour | Self::ColourString => true,
+            Self::String | Self::Boolean | Self::Number(_) | Self::Key | Self::Colour | Self::ColourString
+            | Self::Size => true,
         }
     }
 
     const fn allows_local_window_override(self) -> bool {
         match self {
             Self::Choice(kind) => kind.allows_local_window_override(),
-            Self::String | Self::Boolean | Self::Number(_) | Self::Key | Self::Colour | Self::ColourString => true,
+            Self::String | Self::Boolean | Self::Number(_) | Self::Key | Self::Colour | Self::ColourString
+            | Self::Size => true,
         }
     }
 }
@@ -302,7 +317,7 @@ impl ValidationOnlyOptionDef {
     }
 }
 
-use ChoiceKind::{GetClipboard, Priority, StatusJustify, StatusPosition, Unvalidated};
+use ChoiceKind::{GetClipboard, Priority, StatusJustify, StatusPosition, Unvalidated, WindowSize};
 use NumberKind::{I64, Index, InputBufferSize, RepeatTime, StatusLength, U64, Usize};
 use OptionScope::{Pane, Server, Session, Window};
 use OptionType::{Boolean, Choice, Number};
@@ -399,6 +414,9 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     OptionDef { name: "activity-action", scope: Session, option_type: UNVALIDATED_CHOICE, default: "other", description: "Activity alert action" },
     OptionDef { name: "silence-action", scope: Session, option_type: UNVALIDATED_CHOICE, default: "other", description: "Silence alert action" },
     OptionDef { name: "monitor-silence", scope: Window, option_type: Number(U64), default: "0", description: "Seconds of silence before alert (0=off)" },
+    // tmux defaults it to 80x24 (options-table.c:805-811); psmux has long made a
+    // session without a client at 120x30, so that stays the default.
+    OptionDef { name: "default-size", scope: Session, option_type: OptionType::Size, default: crate::resize_window::DEFAULT_SIZE_TEXT, description: "Size of a new session or window that no client sizes, and of every new window under window-size manual" },
     OptionDef { name: "destroy-unattached", scope: Session, option_type: Boolean, default: "off", description: "Destroy session when last client detaches" },
     OptionDef { name: "renumber-windows", scope: Session, option_type: Boolean, default: "off", description: "Renumber windows on close" },
     OptionDef { name: "set-titles", scope: Session, option_type: Boolean, default: "off", description: "Set terminal title" },
@@ -448,7 +466,7 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     // number without rejecting input real tmux accepts.
     OptionDef { name: "main-pane-width", scope: Window, option_type: OptionType::String, default: "80", description: "Width of the main pane in the main-vertical layout, in cells or a percentage such as 10%" },
     OptionDef { name: "main-pane-height", scope: Window, option_type: OptionType::String, default: "24", description: "Height of the main pane in the main-horizontal layout, in cells or a percentage such as 10%" },
-    OptionDef { name: "window-size", scope: Window, option_type: UNVALIDATED_CHOICE, default: "latest", description: "Window sizing strategy" },
+    OptionDef { name: "window-size", scope: Window, option_type: Choice(WindowSize), default: "latest", description: "Window sizing strategy" },
     OptionDef { name: "window-status-format", scope: Window, option_type: OptionType::String, default: "#I:#W#{?window_flags,#{window_flags}, }", description: "Window status bar format" },
     OptionDef { name: "window-status-current-format", scope: Window, option_type: OptionType::String, default: "#I:#W#{?window_flags,#{window_flags}, }", description: "Active window status bar format" },
     OptionDef { name: "window-status-separator", scope: Window, option_type: OptionType::String, default: " ", description: "Separator between window entries" },

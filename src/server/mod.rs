@@ -2687,7 +2687,7 @@ pub(crate) fn prefix_json_strings(
     )
 }
 
-pub fn run_server(session_name: String, socket_name: Option<String>, initial_command: Option<String>, raw_command: Option<Vec<String>>, start_dir: Option<String>, window_name: Option<String>, init_size: Option<(u16, u16)>, group_target: Option<String>, env_vars: Vec<(String, String)>) -> io::Result<()> {
+pub fn run_server(session_name: String, socket_name: Option<String>, initial_command: Option<String>, raw_command: Option<Vec<String>>, start_dir: Option<String>, window_name: Option<String>, init_size: (Option<u16>, Option<u16>), group_target: Option<String>, env_vars: Vec<(String, String)>) -> io::Result<()> {
     crate::startup_trace::mark("srv.entry");
     // From here on this process is the server: a console injection must leave
     // it detached rather than move it into its parent's console, which for a
@@ -2860,7 +2860,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     crate::commands::publish_job_env(app.control_port, app.socket_name.as_deref());
     // Apply initial dimensions BEFORE the first pane spawn so it gets the
     // correct terminal size.
-    if let Some((w, h)) = init_size {
+    // A part not given comes from psmux's default here; the config may set
+    // `default-size`, and the size is settled once it has run (below).
+    if init_size.0.is_some() || init_size.1.is_some() {
+        let (w, h) = crate::resize_window::new_session_size(
+            crate::resize_window::DEFAULT_SIZE_TEXT, init_size.0, init_size.1);
         let area = ratatui::layout::Rect { x: 0, y: 0, width: w, height: h };
         app.client_area = area;
         app.last_window_area = area;
@@ -3041,6 +3045,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     {
         let patterns = app.update_environment.values();
         crate::environ::seed_session_from_start_env(&mut app.environment, &mut app.env_scopes, &patterns);
+    }
+    // The session's size, now that the config may have set `default-size`:
+    // the global value with -x/-y in place, as tmux's new-session takes it
+    // (cmd-new-session.c:249-280). A standby keeps the size it was started
+    // at until a claim sizes it.
+    if !app.is_warm_server() {
+        crate::resize_window::size_new_session(&mut app, init_size.0, init_size.1);
     }
     crate::startup_trace::mark("srv.config");
     // Surface any non-fatal config parse warnings to the attaching client
@@ -6337,16 +6348,15 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             warm_debug(&format!("CLAIM: window 0 respawn failed: {}", e));
                         }
                     }
-                    // `new-session -x W -y H` on a held claim (#1149): the
-                    // size a cold spawn takes from `--init-size` before its
-                    // first pane, where every later window is sized from. The
-                    // client resizes window 0 itself (held_claim_followups).
-                    if claim_size.0.is_some() || claim_size.1.is_some() {
-                        let w = claim_size.0.unwrap_or(app.client_area.width);
-                        let h = claim_size.1.unwrap_or(app.client_area.height);
-                        let area = Rect { x: 0, y: 0, width: w, height: h };
-                        app.client_area = area;
-                        app.last_window_area = area;
+                    // `new-session -x W -y H` on a held claim (#1149), or a
+                    // `new-session -d`: no client sizes this session, so it
+                    // takes the global `default-size` with -x/-y in place, the
+                    // way a cold spawn does (cmd-new-session.c:249-280), and
+                    // window 0 is resized to it. An attached claim is sized by
+                    // the client that attaches.
+                    let (claim_w, claim_h, claim_detached) = claim_size;
+                    if claim_w.is_some() || claim_h.is_some() || claim_detached {
+                        let (w, h) = crate::resize_window::size_new_session(&mut app, claim_w, claim_h);
                         warm_debug(&format!("CLAIM: size -> {}x{}", w, h));
                     }
                     // Config may set pane-border-status (#288)
@@ -7191,6 +7201,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         };
                         output.push_str(&format!("default-shell {}\n", shell_val));
                     }
+                    output.push_str(&format!("default-size {}\n",
+                        crate::util::quote_arg_if_needed(&app.default_size)));
                     // Quoted the way tmux shows it: the default holds `"` and
                     // `\`, which go escaped inside the quotes (#862).
                     output.push_str(&format!("word-separators {}\n",

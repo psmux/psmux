@@ -627,6 +627,8 @@ const OPTIONS_REF: &[(&str, &str)] = &[
     ("clock-mode-style",           "24-with-seconds"),
     ("renumber-windows",           "off"),
     ("aggressive-resize",          "off"),
+    ("window-size",                "latest"),
+    ("default-size",               "120x30"),
     ("automatic-rename",           "on"),
     ("synchronize-panes",          "off"),
     ("set-titles",                 "off"),

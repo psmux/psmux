@@ -1212,14 +1212,15 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
     // ── Empty window (tmux new-window -E): a new window whose single pane has
     // no command/process. It renders blank until respawn-pane gives it one. ──
     if empty {
-        let area = app.client_area;
+        let area = crate::resize_window::new_window_area(app);
         let rows = (if area.height > 1 { area.height } else { 30 }).max(MIN_PANE_DIM);
         let cols = (if area.width > 1 { area.width } else { 120 }).max(MIN_PANE_DIM);
         let pane_id = app.next_pane_id;
         if let Some(pane) = crate::popup::create_empty_pane(rows, cols, pane_id) {
             app.next_pane_id += 1;
-            app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: hostname_cached(), id: app.next_win_id, area: app.client_area, window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
+            app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: hostname_cached(), id: app.next_win_id, area: crate::resize_window::new_window_area(app), window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
             app.next_win_id += 1;
+            crate::resize_window::note_window_created(app, app.next_win_id - 1);
             app.active_idx = app.windows.len() - 1;
             app.on_window_appended();
         }
@@ -1291,7 +1292,7 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
             app.warm_pane.trace_tokens()
         );
         // Resize to current terminal dimensions if they changed since pre-spawn
-        let area = app.client_area;
+        let area = crate::resize_window::new_window_area(app);
         let rows = if area.height > 1 { area.height } else { 30 }.max(MIN_PANE_DIM);
         let cols = if area.width > 1 { area.width } else { 120 }.max(MIN_PANE_DIM);
         let need_resize = rows != wp.rows || cols != wp.cols;
@@ -1341,8 +1342,9 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
             }
             let win_name = default_shell_name(None, configured_shell);
             let initial_pane_id = wp.pane_id;
-            app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: app.client_area, window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![initial_pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
+            app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: crate::resize_window::new_window_area(app), window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![initial_pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
             app.next_win_id += 1;
+            crate::resize_window::note_window_created(app, app.next_win_id - 1);
             app.active_idx = app.windows.len() - 1;
             app.on_window_appended();
             crate::copy_mode::retarget_mode_to_active_pane(app, prev_pane);
@@ -1353,7 +1355,7 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
     }
     // ── Normal path: spawn a new ConPTY + shell synchronously ──
     // Use actual terminal size if known, otherwise fall back to defaults
-    let area = app.client_area;
+    let area = crate::resize_window::new_window_area(app);
     let rows = if area.height > 1 { area.height } else { 30 }.max(MIN_PANE_DIM);
     let cols = if area.width > 1 { area.width } else { 120 }.max(MIN_PANE_DIM);
     let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
@@ -1444,8 +1446,9 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
     if !warm_eligible {
         hold_pool_for_cold_pane(app, &pane);
     }
-    app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: app.client_area, window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
+    app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: crate::resize_window::new_window_area(app), window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
     app.next_win_id += 1;
+    crate::resize_window::note_window_created(app, app.next_win_id - 1);
     app.active_idx = app.windows.len() - 1;
     app.on_window_appended();
     crate::copy_mode::retarget_mode_to_active_pane(app, prev_pane);
@@ -1912,6 +1915,9 @@ pub fn warm_spawn_params(app: &mut AppState) -> Option<WarmSpawnParams> {
 /// whether or not the spare pool is on: this pane is the session's own first
 /// window spawned early, not a spare.
 pub fn boot_spawn_params(app: &mut AppState, boot: BootCommand) -> WarmSpawnParams {
+    // The first pane starts before the config has run, at the size run_server
+    // set from -x/-y (or the default); the window made after the config has
+    // its final size, and the pane follows it.
     let area = app.client_area;
     let rows = if area.height > 1 { area.height } else { 30 }.max(MIN_PANE_DIM);
     let cols = if area.width > 1 { area.width } else { 120 }.max(MIN_PANE_DIM);
@@ -2040,8 +2046,9 @@ pub fn adopt_boot_pane(app: &mut AppState, wp: crate::types::WarmPane, boot: &Bo
     // Booted below normal if this server was a standby then; a claim that
     // came first already made it a session, so the pane is the user's now.
     foreground_shell(app, pane.child_pid);
-    app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: app.client_area, window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
+    app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: crate::resize_window::new_window_area(app), window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
     app.next_win_id += 1;
+    crate::resize_window::note_window_created(app, app.next_win_id - 1);
     app.active_idx = app.windows.len() - 1;
     app.on_window_appended();
     crate::copy_mode::retarget_mode_to_active_pane(app, prev_pane);
@@ -2164,7 +2171,7 @@ pub fn create_window_raw(pty_system: &dyn portable_pty::PtySystem, app: &mut App
     // #607: same copy-mode ownership handover as create_window_with_env.
     let prev_pane = crate::copy_mode::active_pane_id(app);
     crate::copy_mode::park_mode_on_active_pane(app);
-    let area = app.client_area;
+    let area = crate::resize_window::new_window_area(app);
     let rows = if area.height > 1 { area.height } else { 30 };
     let cols = if area.width > 1 { area.width } else { 120 };
     let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
@@ -2217,8 +2224,9 @@ pub fn create_window_raw(pty_system: &dyn portable_pty::PtySystem, app: &mut App
     let pane = Pane { master: pair.master, writer: pty_writer, child, term, last_rows: size.rows, last_cols: size.cols, id: raw_pane_id, title: hostname_cached(), title_locked: false, child_pid, data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, dead_info: None, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, win32_input_latched: false, input_off: false, scroll_fg_cache: None, mouse_proto_owner: None, wheel_auth: None, cursor_shape, bell_pending, cpr_pending, color_query_pending, copy_state: None, live_term: None, pane_style: None, pane_options: Default::default(), squelch_until: None, output_ring, spawned_at: Some(std::time::Instant::now()), start_command: start_command_raw_argv(raw_args), cwd_hint: None };
     app.next_pane_id += 1;
     let win_name = std::path::Path::new(&raw_args[0]).file_stem().and_then(|s| s.to_str()).unwrap_or(&raw_args[0]).to_string();
-    app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: app.client_area, window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![raw_pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
+    app.windows.push(Window { root: Node::Leaf(pane), active_path: vec![], name: win_name, id: app.next_win_id, area: crate::resize_window::new_window_area(app), window_size: None, window_options: Default::default(), activity_flag: false, bell_flag: false, silence_flag: false, last_output_time: std::time::Instant::now(), last_seen_version: 0, manual_rename: false, layout_index: 0, pane_mru: vec![raw_pane_id], zoom_saved: None, linked_from: None, floating: Vec::new(), floating_focus: None });
     app.next_win_id += 1;
+    crate::resize_window::note_window_created(app, app.next_win_id - 1);
     app.active_idx = app.windows.len() - 1;
     app.on_window_appended();
     crate::copy_mode::retarget_mode_to_active_pane(app, prev_pane);

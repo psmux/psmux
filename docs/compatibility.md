@@ -297,7 +297,7 @@ Which store a write lands in follows the option NAME, as in tmux, so `setw statu
 
 Before #648 psmux kept a single ordinary option store and `-w` selected the same map as `-g`. The visible symptom was a reporting one (`zero=on one=on global=on`), but the pane reaper read that one flag for every window, so ordinary panes in an untargeted window stopped closing after `exit`. `-t` also dropped the window NAME and acted on the active window; it now resolves names, indices, `@id` and tmux's symbolic window spellings on the CLI, TCP, command-prompt and config-file routes alike.
 
-Two window options keep a dedicated field alongside the table because other code reads them directly: `automatic-rename` still reports `off` for a window born with `-n NAME` (#266) and `window-size` still drives `resize-window`. Both stay in step with the table on a write and on a `-u`.
+Two window options keep a dedicated field alongside the table because other code reads them directly: `automatic-rename` still reports `off` for a window born with `-n NAME` (#266) and `window-size` still drives `resize-window`. Both stay in step with the table on a write and on a `-u`. A write or `-u` of one window's `window-size` sizes the windows again at once, as a global one does, and a window under `manual` returns to its own manual size: the size it was made at, or the last `resize-window`.
 
 ### Session-scoped Options
 
@@ -573,6 +573,12 @@ set -g @kill-descendants off
 ```
 
 Explicit `kill-pane`, `kill-window`, `kill-session` and `kill-server` always terminate the pane's full process tree regardless of this option. If the server crashes, every pane's tree ends with it, as tmux's panes get SIGHUP; only a program started with `Start-Process` from the Store pwsh runs outside that tree and survives. See the Background Processes section in [configuration.md](configuration.md) for details.
+
+### `default-size`: 120x30, not 80x24
+
+`default-size` sizes what no client sizes, as in tmux: a session made with `new-session -d`, a new window when no client is attached, and every new window while `window-size` is `manual`. `new-session -x` and `-y` replace its width or height and become that session's own `default-size`.
+
+tmux defaults it to `80x24`. psmux defaults it to `120x30`, the size a session without a client has always had in psmux, so scripts that start a detached session keep the size they had. `-x` or `-y` alone takes the other part from `default-size`, so `new-session -d -x 90` makes 90x30 where tmux makes 90x24. Put `set -g default-size 80x24` in the config for the tmux size.
 
 ### `default-terminal`: keep `xterm-256color` on Windows
 
