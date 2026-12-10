@@ -146,10 +146,9 @@ function Invoke-StreamRun {
         if ($len -eq $last -and $len -gt 0) { $stable++ } else { $stable = 0 }
         $last = $len
         if ($stable -ge 6) { break }
-        # Nothing captured after 30 s: the sink never started. Waiting out the
-        # whole 300 s loop would run the suite past the runner's 240 s limit
-        # (r24rr-503s3-1 was killed there, idle with no child, during the old
-        # Part 5 remeasure); the record checks report the empty capture instead.
+        # Nothing captured after 30 s: the sink never started. Stop waiting and
+        # let the record checks report the empty capture, rather than poll for
+        # the whole 300 s.
         if ($len -eq 0 -and $i -ge 60) { break }
     }
     if (-not (Test-Path $raw)) { [System.IO.File]::WriteAllBytes($raw, [byte[]]@()) }
