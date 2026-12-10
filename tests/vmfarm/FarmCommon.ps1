@@ -120,7 +120,9 @@ function Install-FarmGuest {
         foreach ($f in Get-ChildItem (Join-Path $script:FarmRoot 'installers') -File) {
             Copy-Item $f.FullName -Destination "C:\vmfarm-installers\$($f.Name)" -ToSession $s -Force
         }
-        Copy-Item (Join-Path $PSScriptRoot 'guest\Install-Tools.ps1') -Destination 'C:\vmfarm-installers\Install-Tools.ps1' -ToSession $s -Force
+        foreach ($g in 'Install-Tools.ps1', 'Install-WindowsTerminal.ps1') {
+            Copy-Item (Join-Path $PSScriptRoot "guest\$g") -Destination "C:\vmfarm-installers\$g" -ToSession $s -Force
+        }
         # As SYSTEM through a scheduled task, not inside the PowerShell Direct
         # session: the OpenSSH Server capability install ends the session's host
         # process ("The Hyper-V socket target process has ended"), measured on

@@ -288,7 +288,10 @@ param(
     # renamed for an A/B MUST be called pmux.exe, which psmux recognises as one
     # of its own server images (PSMUX_SERVER_IMAGE_NAMES is set from it below).
     [Alias("Psmux")][string]$Binary = "",
-    [int]$IdleSeconds = 3,  # quiet window for the idle CPU measurement
+    # Quiet window for the idle CPU measurement. Windows charges CPU time in
+    # 15.6 ms ticks, so 3 s could not tell 0 from 0.5 percent of a core: the
+    # r25 farm run read 0.00 for both terminals. 10 s resolves 0.16 percent.
+    [int]$IdleSeconds = 10,
     # At or under this percentage of TOTAL cpu the machine counts as quiet and
     # the four launch DIFFERENCE thresholds (T1, T1b, T2, T2b) are hard
     # failures; above it they are recorded warnings. Every other threshold is
@@ -934,7 +937,11 @@ function Sum-Roles {
 }
 
 # ────────────────────────────────────────────── host discovery ──
+# PSMUX_PERF_WT names a wt.exe explicitly; the farm VMs get the portable
+# release zip unpacked under Program Files (no Store, no App Installer there).
 $WT = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\wt.exe"
+if ($env:PSMUX_PERF_WT -and (Test-Path $env:PSMUX_PERF_WT)) { $WT = $env:PSMUX_PERF_WT }
+elseif (-not (Test-Path $WT) -and (Test-Path "C:\Program Files\WindowsTerminal\wt.exe")) { $WT = "C:\Program Files\WindowsTerminal\wt.exe" }
 if (-not (Test-Path $WT)) { $c = Get-Command wt.exe -ErrorAction SilentlyContinue; $WT = if ($c) { $c.Source } else { $null } }
 $WEZ = "C:\Program Files\WezTerm\wezterm.exe"
 if (-not (Test-Path $WEZ)) { $c = Get-Command wezterm.exe -ErrorAction SilentlyContinue; $WEZ = if ($c) { $c.Source } else { $null } }
@@ -960,6 +967,18 @@ if ($WEZ -and -not $env:WEZTERM_CONFIG_FILE -and -not (Test-Path (Join-Path $env
 }
 $ALAC = "C:\Program Files\Alacritty\alacritty.exe"
 if (-not (Test-Path $ALAC)) { $c = Get-Command alacritty.exe -ErrorAction SilentlyContinue; $ALAC = if ($c) { $c.Source } else { $null } }
+# Alacritty has no software front end: on a machine whose only display
+# adapters are the Hyper-V or Basic ones it exits with "OpenGL error requesting
+# shader version" and every Alacritty cell came back empty, which failed T0 in
+# the r25 farm perf run. Leave it out there, and say so.
+if ($ALAC) {
+    $gpuNames = @()
+    try { $gpuNames = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { [string]$_.Name }) } catch { }
+    if ($gpuNames.Count -gt 0 -and -not ($gpuNames | Where-Object { $_ -notmatch 'Hyper-V Video|Basic Display|Basic Render' })) {
+        Write-Host "[SKIP] Alacritty cells: no GPU here ($($gpuNames -join ', ')) and Alacritty needs OpenGL 3.3" -ForegroundColor Yellow
+        $ALAC = $null
+    }
+}
 if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) { Write-Host "[SKIP] pwsh not on PATH; this suite needs PowerShell 7"; exit 0 }
 $WtWasRunning = [bool](Get-Process WindowsTerminal -ErrorAction SilentlyContinue)
 
@@ -1125,7 +1144,9 @@ function Save-Metrics {
         version     = ((& $Psmux -V 2>&1) | Select-Object -Last 1)
         git_sha     = $GitSha
         machine     = [ordered]@{
+            name      = $env:COMPUTERNAME
             os        = [Environment]::OSVersion.VersionString
+            os_build  = (Get-PerfOsBuild)
             cpu       = $CpuName
             cpu_count = [Environment]::ProcessorCount
             ram_gb    = $RamGb
@@ -2395,6 +2416,11 @@ if (-not $SkipCreate -and -not $OnlyTabs) {
 # this is the cold "start a shell for me" path of every host, and section 3 is
 # psmux's warm one. psmux new-window -h and -v map to wt sp -V and -H and to
 # wezterm --right and --bottom (a side by side split and a stacked split).
+# The other kinds: a sized split (-l 30%, wt -s 0.3, wezterm --percent 30), a
+# split started in a given directory (-c, wt -d, wezterm --cwd), a split
+# before the target (-b, wezterm --left) and a full width one (-f, wezterm
+# --top-level). Windows Terminal has no before or full width split, so those
+# two rows compare psmux with WezTerm only.
 #
 # The shell exits by itself (exit 0) once this suite drops its quit file, so a
 # WT tab or a WezTerm pane closes cleanly instead of showing a killed process.
@@ -2411,6 +2437,11 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 while (-not (Test-Path -LiteralPath $Quit) -and $sw.Elapsed.TotalSeconds -lt 120) { Start-Sleep -Milliseconds 50 }
 exit 0
 '@ | Set-Content -Path $TabMarker -Encoding UTF8
+
+# The directory the "split cwd" kind starts its pane in (psmux -c, wt sp -d,
+# wezterm --cwd). A folder of this run's own, without spaces in its own name.
+$TabCwd = Join-Path $RunDir "tabcwd"
+New-Item -ItemType Directory -Force $TabCwd | Out-Null
 
 function New-TabWrapper {
     param([string]$Tag)
@@ -2505,6 +2536,10 @@ if (-not $SkipCreate -and -not $SkipTabs) {
             "new tab"        = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "new-window", "-t", "tabs", "cmd", "/c", $w) } }
             "split side"     = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "split-window", "-h", "-t", "tabs", "cmd", "/c", $w) } }
             "split stacked"  = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "split-window", "-v", "-t", "tabs", "cmd", "/c", $w) } }
+            "split side 30%" = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "split-window", "-h", "-l", "30%", "-t", "tabs", "cmd", "/c", $w) } }
+            "split cwd"      = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "split-window", "-v", "-c", $TabCwd, "-t", "tabs", "cmd", "/c", $w) } }
+            "split before"   = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "split-window", "-h", "-b", "-t", "tabs", "cmd", "/c", $w) } }
+            "split full"     = { param($w) @{ Exe = $Psmux; Argv = @("-L", $tabNs, "split-window", "-v", "-f", "-t", "tabs", "cmd", "/c", $w) } }
         })
     } else { Warn "  psmux: the base pane's marker never arrived; psmux tab and split cells skipped" }
     Close-TabShell $base $(if ($bm) { $bm.ShellPid } else { 0 })
@@ -2526,6 +2561,8 @@ if (-not $SkipCreate -and -not $SkipTabs) {
                 "new tab"       = { param($w) @{ Visible = $true; Exe = $WT; Argv = @("-w", $tabWin, "nt", "cmd", "/c", $w) } }
                 "split side"    = { param($w) @{ Visible = $true; Exe = $WT; Argv = @("-w", $tabWin, "sp", "-V", "cmd", "/c", $w) } }
                 "split stacked" = { param($w) @{ Visible = $true; Exe = $WT; Argv = @("-w", $tabWin, "sp", "-H", "cmd", "/c", $w) } }
+                "split side 30%" = { param($w) @{ Visible = $true; Exe = $WT; Argv = @("-w", $tabWin, "sp", "-V", "-s", "0.3", "cmd", "/c", $w) } }
+                "split cwd"     = { param($w) @{ Visible = $true; Exe = $WT; Argv = @("-w", $tabWin, "sp", "-H", "-d", $TabCwd, "cmd", "/c", $w) } }
             })
         } elseif ($l) { Warn "  Windows Terminal: the base tab's marker never arrived; WT tab and split cells skipped" }
         Close-TabShell $base $(if ($bm) { $bm.ShellPid } else { 0 })
@@ -2562,6 +2599,10 @@ if (-not $SkipCreate -and -not $SkipTabs) {
                 "new tab"       = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "spawn") + $paneArg + @("--", "cmd", "/c", $w)) } }.GetNewClosure()
                 "split side"    = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "split-pane") + $paneArg + @("--right", "--", "cmd", "/c", $w)) } }.GetNewClosure()
                 "split stacked" = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "split-pane") + $paneArg + @("--bottom", "--", "cmd", "/c", $w)) } }.GetNewClosure()
+                "split side 30%" = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "split-pane") + $paneArg + @("--right", "--percent", "30", "--", "cmd", "/c", $w)) } }.GetNewClosure()
+                "split cwd"     = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "split-pane") + $paneArg + @("--bottom", "--cwd", $TabCwd, "--", "cmd", "/c", $w)) } }.GetNewClosure()
+                "split before"  = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "split-pane") + $paneArg + @("--left", "--", "cmd", "/c", $w)) } }.GetNewClosure()
+                "split full"    = { param($w) @{ Exe = $WEZ; Argv = (@("cli", "split-pane") + $paneArg + @("--top-level", "--bottom", "--", "cmd", "/c", $w)) } }.GetNewClosure()
             })
         } elseif ($l) { Warn "  WezTerm: the GUI or its gui socket could not be identified as this suite's own; WezTerm tab and split cells skipped" }
         Close-TabShell $base $(if ($bm) { $bm.ShellPid } else { 0 })
@@ -2753,7 +2794,9 @@ foreach ($t in @("wt_pwsh", "wezterm_pwsh", "alacritty_pwsh")) {
 if ($script:TabSplit -and $script:TabSplit.Contains("psmux")) {
     foreach ($other in @("windows_terminal", "wezterm")) {
         if (-not $script:TabSplit.Contains($other)) { continue }
-        foreach ($k in @("new tab", "split side", "split stacked")) {
+        # Every kind both hosts measured: WT has no before (-b) or full width
+        # (-f) split, WezTerm has both (--left, --top-level).
+        foreach ($k in @($script:TabSplit["psmux"].Keys)) {
             $p = $script:TabSplit["psmux"][$k]; $o = $script:TabSplit[$other][$k]
             if (-not $p -or -not $o) { continue }
             [void]$leaderboard.Add([pscustomobject]@{

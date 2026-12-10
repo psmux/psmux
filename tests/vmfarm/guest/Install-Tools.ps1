@@ -98,6 +98,11 @@ if ($f = Find 'WezTerm-*-setup.exe') {
     Add-MachinePath 'C:\Program Files\WezTerm'
     Note "installed $($f.Name)"
 }
+# Windows Terminal, the portable release zip (perf_vs_terminals compares psmux
+# against it). See Install-WindowsTerminal.ps1.
+if ($f = Find 'Microsoft.WindowsTerminal_*_x64.zip') {
+    Note (& (Join-Path $PSScriptRoot 'Install-WindowsTerminal.ps1') -Zip $f.FullName)
+}
 
 if (-not $SkipSshServer) {
     # Features on Demand come through the Windows Update service, which

@@ -264,6 +264,30 @@ function Test-PerfMachineQuiet {
 }
 
 # ── the envelope every perf JSON carries ──────────────────────────────────
+# The full build with its update revision ("26200.7462"): OSVersion stops at
+# the build, and the inbox conhost under every psmux pane changes with the UBR.
+function Get-PerfOsBuild {
+    try {
+        $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        return ("{0}.{1}" -f $cv.CurrentBuild, $cv.UBR)
+    } catch { return [string][Environment]::OSVersion.Version.Build }
+}
+
+# The machine a JSON was written on, whichever shape the file has: the shared
+# envelope keeps the computer name in `machine`, test_perf_vs_terminals keeps a
+# block there with the name under `machine.name`. Readers (perf_summary,
+# perf_compare) use it so a VM's numbers are never trended against the host's.
+function Get-PerfJsonMachine {
+    param($Json)
+    if ($null -eq $Json) { return "" }
+    $m = $Json.PSObject.Properties['machine']
+    if ($null -eq $m -or $null -eq $m.Value) { return "" }
+    if ($m.Value -is [string]) { return $m.Value }
+    $n = $m.Value.PSObject.Properties['name']
+    if ($n -and $n.Value) { return [string]$n.Value }
+    return ""
+}
+
 function Get-PerfEnvelope {
     param([string]$Suite, [string]$Binary)
     $cpu = ""
@@ -285,6 +309,7 @@ function Get-PerfEnvelope {
         version   = (Get-PerfBinaryVersion $Binary)
         machine   = $env:COMPUTERNAME
         os        = [System.Environment]::OSVersion.VersionString
+        os_build  = (Get-PerfOsBuild)
         cpu       = ($cpu -replace '\s+$', '')
         cpu_count = [Environment]::ProcessorCount
         ram_gb    = $ram
