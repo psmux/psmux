@@ -1293,6 +1293,10 @@ function Get-SuiteTimeout {
     # issue503_pty_byte_integrity streams about 9000 records through psmux and bare
     # ConPTY; in a loaded VM it took 121 to 245 s before round 25 and 156 to 440 s
     # since Part 5 pools two pairs of 1000 records (r25-503).
+    # test_perf_vs_terminals times three hosts (psmux, Windows Terminal, WezTerm)
+    # through launch, keystroke, creation and seven tab and split kinds: 890 to
+    # 900 s in a Windows 11 VM (r25-bench), so it gets twice the long timeout.
+    if ($Name -eq 'test_perf_vs_terminals') { return [Math]::Max($LongTimeoutSec, 1800) }
     if ($Name -match 'perf|stress|latency|benchmark|extreme|battle|install_speed|e2e|sustained|exhaustive|nsis|installer|realistic_typing|robust_|win32_tui_flag_parity|issue615_wsl_pane_path|issue684_paste_route|issue647_git_commit_in_version|issue693_targets|stalled_server_target_routing|issue835_status_tab_click_drift|issue943_failing_kinds_tcp|ctrlc_private_bridge|issue1028_progress_bar_features|gitbash_split_first_key|disc776_chooser_parity|issue503_pty_byte_integrity') { return $LongTimeoutSec }
     return $DefaultTimeoutSec
 }

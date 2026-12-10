@@ -58,7 +58,12 @@ param(
     # Exit 1 when any tracked metric is flagged. Off by default: this script is
     # a reading tool and the gates are the thing that fails a sweep. CI that
     # wants the trend to be a gate turns it on.
-    [switch]$FailOnRegression
+    [switch]$FailOnRegression,
+    # Only files written on this machine (computer name, regex, case blind).
+    # A farm VM's numbers and the host's differ by the VM's virtual timer and
+    # CPUs, so a trend must never mix them. Files that do not name a machine
+    # (written before the field existed) are dropped when this is set.
+    [string]$Machine = ""
 )
 
 $ErrorActionPreference = "Continue"
@@ -85,15 +90,32 @@ function Get-Runs {
     param([string]$Pattern, [string[]]$Exclude = @())
     $files = @(Get-ChildItem -LiteralPath $MetricsDir -Filter $Pattern -File -ErrorAction SilentlyContinue |
         Where-Object { $n = $_.Name; -not ($Exclude | Where-Object { $n -like $_ }) } |
-        Sort-Object LastWriteTime -Descending | Select-Object -First $Last)
+        Sort-Object LastWriteTime -Descending)
     $out = @()
     foreach ($f in $files) {
+        if ($out.Count -ge $Last) { break }
         try {
             $j = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json
+            if (-not (Test-MachineMatch $j)) { continue }
             $out += [pscustomobject]@{ File = $f.Name; When = $f.LastWriteTime; Json = $j }
         } catch { }
     }
     return $out
+}
+
+# The computer name a file was written on: the shared envelope's `machine`,
+# or `machine.name` in test_perf_vs_terminals' own shape.
+function Get-JsonMachine($j) {
+    $m = $j.PSObject.Properties['machine']
+    if ($null -eq $m -or $null -eq $m.Value) { return "" }
+    if ($m.Value -is [string]) { return $m.Value }
+    $n = $m.Value.PSObject.Properties['name']
+    if ($n -and $n.Value) { return [string]$n.Value }
+    return ""
+}
+function Test-MachineMatch($j) {
+    if (-not $Machine) { return $true }
+    return ((Get-JsonMachine $j) -match $Machine)
 }
 
 function Prop {
@@ -472,11 +494,14 @@ function Get-TrendSeries {
     param([string]$Pattern, [string[]]$Exclude = @(), [scriptblock]$Value)
     $files = @(Get-ChildItem -LiteralPath $MetricsDir -Filter $Pattern -File -ErrorAction SilentlyContinue |
         Where-Object { $n = $_.Name; -not ($Exclude | Where-Object { $n -like $_ }) } |
-        Sort-Object LastWriteTime -Descending | Select-Object -First ([Math]::Max($Last, 6)))
+        Sort-Object LastWriteTime -Descending)
+    $want = [Math]::Max($Last, 6)
     $out = @()
     foreach ($f in $files) {
+        if ($out.Count -ge $want) { break }
         try {
             $j = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json
+            if (-not (Test-MachineMatch $j)) { continue }
             $v = & $Value $j
             if ($null -eq $v) { continue }
             $d = 0.0
@@ -609,7 +634,7 @@ function Show-T {
         if ($null -eq $p -or $null -eq $o) { return $null }
         return ([double]$p - [double]$o)
     }
-    foreach ($kind in @("new tab", "split side", "split stacked")) {
+    foreach ($kind in @("new tab", "split side", "split stacked", "split side 30%", "split cwd", "split before", "split full")) {
         foreach ($oth in @(@("windows_terminal", "WT"), @("wezterm", "WezTerm"))) {
             $o = $oth[0]; $k = $kind
             Show-TrendRow ("lead: {0} psmux minus {1}" -f $kind, $oth[1]) "margin" 0 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $tabLead $j $o $k }.GetNewClosure())
@@ -738,6 +763,13 @@ function Show-T {
     # files carry none and simply do not contribute a point.
     Show-TrendRow "server handles at prompt" "n" 0 (Get-TrendSeries "launch-to-prompt-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "resources") "at_prompt") "server") "handles" })
     Show-TrendRow "server handles, session full" "n" 0 (Get-TrendSeries "creation_latency_gate-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "resources") "after_panes") "server") "handles" })
+    # An idle attached server (test_idle_attached_server_cpu): wakeups are the
+    # gate, CPU the reading; and the same against each terminal's own host.
+    Show-TrendRow "idle attached server wakes/s" "n/s" 1 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop $j "server_wakes_per_sec") "p50" })
+    Show-TrendRow "idle attached server cpu" "%core" 2 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop $j "server_cpu_pct_one_core") "p50" })
+    Show-TrendRow "vs terms: psmux idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "psmux_attached" "idle_cpu_pct_psmux" })
+    Show-TrendRow "vs terms: WT idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "wt_pwsh" "idle_cpu_pct_host" })
+    Show-TrendRow "vs terms: WezTerm idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "wezterm_pwsh" "idle_cpu_pct_host" })
     Show-TrendRow "idle socket lines per second" "l/s" 2 (Get-TrendSeries "idle-socket-traffic-*.json" @() {
         param($j)
         $cells = Prop $j "cells"

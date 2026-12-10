@@ -19,6 +19,19 @@ Suites listed in host_only_suites.txt (timing gates, WSL) are excluded from the
 shards unless -IncludeHostOnly; -ListHostOnly prints the -Only regex to run
 them on the host.
 
+PERF PHASE. After the shards finish, the perf group (run_all_tests.ps1
+-PerfOnly: launch, keystroke, creation, idle CPU, memory, and psmux against
+Windows Terminal and WezTerm) runs on ONE VM (-PerfVM, default the first shard
+VM), restored to 'clean' first and alone on the host, so no shard competes for
+the CPU it is timing. The portable Windows Terminal zip in
+C:\vmfarm\installers is unpacked into that guest when it has no wt.exe. The
+run folder lands in <run id>\perf\, every metrics JSON is also copied to
+%USERPROFILE%\.psmux-test-data\metrics\vmfarm\ (kept apart from the host's
+own runs), and tests\perf_compare.ps1 prints the leaderboard and the trend
+against the previous farm runs into <run id>\perf\perf_compare.txt. Perf
+results are reported in the merged summary but do not change the exit code.
+-SkipPerf opts out; a sweep given -Only or -IncludeHostOnly skips it too.
+
 .EXAMPLE
 .\Invoke-ShardedSweep.ps1                          # full sweep, 5 Windows 11 shards
 .\Invoke-ShardedSweep.ps1 -Os w10                  # same on the Windows 10 shard set
@@ -45,7 +58,10 @@ param(
     [switch]$KeepRunning,              # leave the shard VMs running afterwards (default: saved, to free host RAM and CPU)
     [switch]$ListHostOnly,
     [switch]$PlanOnly,
-    [switch]$NoTui                      # do not open the progress window
+    [switch]$NoTui,                     # do not open the progress window
+    [switch]$SkipPerf,                  # do not run the perf group on one VM after the shards
+    [string]$PerfVM = '',               # the VM for the perf group (default: the first shard VM)
+    [int]$PerfDeadlineMinutes = 240
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FarmCommon.ps1')
@@ -127,12 +143,10 @@ $VMNames | ForEach-Object -Parallel {
 } -ThrottleLimit $ShardCount
 Say "checkpoints restored, VMs running"
 
-$shards = @()
-for ($i = 1; $i -le $ShardCount; $i++) {
-    $vm = $VMNames[$i - 1]
-    try {
-    Wait-FarmGuest -Name $vm -TimeoutSec 600 | Out-Null
-    $s = New-FarmSession $vm
+# Lay out C:\psmux in a guest: the tests tree, the repo context, the binaries
+# under test and the prebuilt example helpers, as every shard and the perf
+# phase need them.
+function Initialize-FarmGuestTree($s) {
     Invoke-Command -Session $s { Remove-Item C:\psmux -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\psmux\tests, C:\psmux\target\release | Out-Null }
     Copy-Item $zip -Destination 'C:\psmux\tests.zip' -ToSession $s
     if (Test-Path $ctxZip) {
@@ -157,6 +171,15 @@ for ($i = 1; $i -le $ShardCount; $i++) {
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination (Join-Path $guestCargoBin $b) -ToSession $s }
     Invoke-Command -Session $s { Expand-Archive C:\psmux\tests.zip -DestinationPath C:\psmux\tests -Force; Remove-Item C:\psmux\tests.zip
         Remove-Item (Join-Path $env:TEMP 'psmux-test-logs') -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+$shards = @()
+for ($i = 1; $i -le $ShardCount; $i++) {
+    $vm = $VMNames[$i - 1]
+    try {
+    Wait-FarmGuest -Name $vm -TimeoutSec 600 | Out-Null
+    $s = New-FarmSession $vm
+    Initialize-FarmGuestTree $s
     $argline = "-ShardIndex $i -ShardCount $ShardCount"
     if ($Only) { $argline += " -Only '$($Only -replace "'", "''")'" }
     if ($excludeRegex) { $argline += " -Exclude '$($excludeRegex -replace "'", "''")'" }
@@ -216,8 +239,11 @@ function Reopen($sh) {
 }
 
 # ---- monitor ----
-while (@($shards | Where-Object { -not $_.Done }).Count -gt 0) {
-    foreach ($sh in ($shards | Where-Object { -not $_.Done })) {
+# Polls every run in $runs (the shards, later the perf run) until each has an
+# exit code, died, or passed its deadline.
+function Watch-FarmRuns($runs) {
+while (@($runs | Where-Object { -not $_.Done }).Count -gt 0) {
+    foreach ($sh in ($runs | Where-Object { -not $_.Done })) {
         $st = $null
         try { $st = Get-GuestState $sh } catch {
             Say ("shard {0}: guest query failed ({1}); reopening session" -f $sh.Index, $_.Exception.Message) 'DarkYellow'
@@ -264,11 +290,13 @@ while (@($shards | Where-Object { -not $_.Done }).Count -gt 0) {
             }
         }
     }
-    if (@($shards | Where-Object { -not $_.Done }).Count -gt 0) { Start-Sleep -Seconds $PollSeconds }
+    if (@($runs | Where-Object { -not $_.Done }).Count -gt 0) { Start-Sleep -Seconds $PollSeconds }
 }
+}
+Watch-FarmRuns $shards
 
 # ---- collect ----
-foreach ($sh in $shards) {
+function Save-FarmRunResults($sh) {
     try {
         try { Invoke-Command -Session $sh.Session { 1 } | Out-Null } catch { Reopen $sh }
         if ($sh.GuestRunDir) {
@@ -284,6 +312,7 @@ foreach ($sh in $shards) {
     if ($sh.Outcome -eq 'deadline-killed') { Stop-VM -Name $sh.VM -TurnOff -Force -ErrorAction SilentlyContinue }
     try { Remove-PSSession $sh.Session } catch { }
 }
+foreach ($sh in $shards) { Save-FarmRunResults $sh }
 
 # ---- merge ----
 $all = @()
@@ -348,6 +377,77 @@ $lines.Add('')
 $lines.Add("Results: $out")
 $lines | Set-Content (Join-Path $out 'merged_summary.txt') -Encoding UTF8
 $lines | ForEach-Object { Write-Host $_ }
+
+# ---- perf phase: the perf group on one VM, alone on the host ----
+$perfWhy = if ($SkipPerf) { '-SkipPerf' } elseif ($Only) { '-Only was given' } elseif ($IncludeHostOnly) { 'the shards ran the host only suites already' } else { '' }
+if ($perfWhy) {
+    Say "perf phase skipped: $perfWhy"
+} else {
+    $pvm = if ($PerfVM) { $PerfVM } else { $VMNames[0] }
+    $pdir = Join-Path $out 'perf'
+    New-Item -ItemType Directory -Force $pdir | Out-Null
+    $perf = $null
+    try {
+        Say "perf phase on ${pvm}: restoring 'clean', then run_all_tests.ps1 -PerfOnly" 'Cyan'
+        Restore-VMSnapshot -VMName $pvm -Name 'clean' -Confirm:$false
+        if ((Get-VM -Name $pvm).State -ne 'Running') { Start-VM -Name $pvm }
+        if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $pvm | Disconnect-VMNetworkAdapter }
+        Wait-FarmGuest -Name $pvm -TimeoutSec 600 | Out-Null
+        $s = New-FarmSession $pvm
+        Initialize-FarmGuestTree $s
+        $wtZip = Get-ChildItem (Join-Path $script:FarmRoot 'installers') -Filter 'Microsoft.WindowsTerminal_*_x64.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+        $hasWt = Invoke-Command -Session $s { (Test-Path (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wt.exe')) -or (Test-Path 'C:\Program Files\WindowsTerminal\wt.exe') }
+        if (-not $hasWt -and $wtZip) {
+            Copy-Item $wtZip.FullName -Destination 'C:\psmux\wt.zip' -ToSession $s
+            $r = Invoke-Command -Session $s -FilePath (Join-Path $PSScriptRoot 'guest\Install-WindowsTerminal.ps1') -ArgumentList 'C:\psmux\wt.zip'
+            Invoke-Command -Session $s { Remove-Item C:\psmux\wt.zip -Force -ErrorAction SilentlyContinue }
+            Say "perf phase: $r"
+        } elseif (-not $hasWt) {
+            Say "perf phase: no wt.exe in the guest and no Microsoft.WindowsTerminal_*_x64.zip in $(Join-Path $script:FarmRoot 'installers'); the Windows Terminal legs will be skipped" 'DarkYellow'
+        }
+        Start-FarmDesktopJob -Session $s -GuestScript 'C:\psmux\tests\run_all_tests.ps1' -WorkDir 'C:\vmfarm-shard' -Arguments '-PerfOnly' `
+            -Environment @{ PSMUX_TEST_SANDBOX = '1' } -NoRedirect -TaskName 'vmfarm-shard' | Out-Null
+        $perf = [pscustomobject]@{
+            Index = 'perf'; VM = $pvm; Session = $s; Started = Get-Date; Deadline = (Get-Date).AddMinutes($PerfDeadlineMinutes)
+            DeadlineMin = $PerfDeadlineMinutes; Dir = $pdir; GuestRunDir = $null; ProgressLen = 0; LastChange = Get-Date
+            Done = $false; ExitCode = $null; Outcome = 'running'; Finished = $null; StallReported = $false; StopSent = $null
+        }
+        Watch-FarmRuns @($perf)
+        Save-FarmRunResults $perf
+    } catch { Say ("perf phase on {0} failed: {1}" -f $pvm, $_.Exception.Message) 'Red' }
+
+    $plines = [System.Collections.Generic.List[string]]::new()
+    $plines.Add('')
+    $prj = Join-Path $pdir 'run\results.jsonl'
+    if ($perf -and (Test-Path $prj)) {
+        $precs = @(Get-Content $prj | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+        $pfail = @($precs | Where-Object { $_.Status -in 'FAIL', 'TIMEOUT', 'ERROR' })
+        $plines.Add(("Perf group on {0} ({1}, {2:hh\:mm\:ss}): {3} suites, {4} passed, {5} failed" -f $pvm, $perf.Outcome, ($perf.Finished - $perf.Started),
+            $precs.Count, @($precs | Where-Object Status -eq 'PASS').Count, $pfail.Count))
+        foreach ($f in ($pfail | Sort-Object Name)) {
+            $plines.Add(("  [{0,-7}] {1,-48} {2}P/{3}F {4,7:N1}s" -f $f.Status, $f.Name, $f.Passed, $f.Failed, [double]$f.Duration))
+            foreach ($ff in @($f.FirstFailures | Select-Object -First 2)) { $plines.Add("      $ff") }
+        }
+    } else {
+        $plines.Add("Perf group on ${pvm}: no results (see orchestrator.log)")
+    }
+    # Every metrics JSON of the perf run, beside the farm's earlier ones.
+    $pm = Join-Path $pdir 'metrics'
+    if (Test-Path $pm) {
+        $farmMetrics = Join-Path $env:USERPROFILE '.psmux-test-data\metrics\vmfarm'
+        New-Item -ItemType Directory -Force $farmMetrics | Out-Null
+        $js = @(Get-ChildItem $pm -Filter *.json -File -Recurse)
+        foreach ($j in $js) { Copy-Item $j.FullName -Destination (Join-Path $farmMetrics $j.Name) -Force }
+        $plines.Add(("Perf metrics: {0} JSON copied to {1}" -f $js.Count, $farmMetrics))
+        $cmp = Join-Path $pdir 'perf_compare.txt'
+        try {
+            & pwsh -NoProfile -File (Join-Path $TestsDir 'perf_compare.ps1') -MetricsDir $farmMetrics *>&1 | Tee-Object -FilePath $cmp | Out-Host
+            $plines.Add("Perf comparison (leaderboard and trend vs previous farm runs): $cmp")
+        } catch { $plines.Add("perf_compare.ps1 failed: $($_.Exception.Message)") }
+    }
+    $plines | Add-Content (Join-Path $out 'merged_summary.txt') -Encoding UTF8
+    $plines | ForEach-Object { Write-Host $_ }
+}
 
 # The shards are idle now: save them so they give their RAM and CPU back to
 # the host (a later sweep restores their 'clean' checkpoint anyway). Their

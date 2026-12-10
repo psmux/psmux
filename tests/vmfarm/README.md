@@ -122,6 +122,23 @@ At the end every shard's run folder and metrics are copied to
 `%USERPROFILE%\.psmux-test-data\vmfarm\<run id>\shard<i>\`, and
 `merged_summary.txt` / `merged_results.jsonl` there hold the merged result.
 
+### Perf phase
+
+After the shards finish, the sweep runs the perf group (`run_all_tests.ps1
+-PerfOnly`: launch to prompt, keystroke to screen, creation of every kind, idle
+CPU and wakeups, memory, and psmux against Windows Terminal and WezTerm) on one
+VM (`-PerfVM`, default the first shard VM), restored to `clean` and alone on the
+host. When the guest has no `wt.exe`, the portable
+`Microsoft.WindowsTerminal_<v>_x64.zip` in `C:\vmfarm\installers` is unpacked
+to `C:\Program Files\WindowsTerminal` (`guest\Install-WindowsTerminal.ps1`).
+Results: `<run id>\perf\` (run folder, metrics), every JSON copied to
+`%USERPROFILE%\.psmux-test-data\metrics\vmfarm\`, and
+`<run id>\perf\perf_compare.txt` from `tests\perf_compare.ps1`: the
+leaderboard of the newest run and each headline number against the median of
+the previous five farm runs, flagged when more than 20 percent worse. Perf
+results go into `merged_summary.txt` but do not change the exit code.
+`-SkipPerf` opts out; `-Only` and `-IncludeHostOnly` sweeps skip it.
+
 Run the host only suites on the host:
 
 ```powershell
