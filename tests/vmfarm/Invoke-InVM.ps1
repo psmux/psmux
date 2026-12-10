@@ -15,6 +15,9 @@ PowerShell Direct alone is a non interactive logon: windows it opens are not on
 the desktop and console input injection does not work, so use this for any
 suite that opens a window. Use -NoDesktop for plain CLI checks.
 
+The VM's network adapter is disconnected for the run (the guest otherwise
+downloads updates into its differencing disk); -KeepNetwork leaves it up.
+
 .EXAMPLE
 .\Invoke-InVM.ps1 -VMName psmux-w10 -Script ..\test_issue1077_foo.ps1 -BinDir C:\work\mybuild\target\release
 
@@ -31,12 +34,19 @@ param(
     [string]$BinDir,
     [int]$TimeoutSec = 1800,
     [switch]$NoDesktop,
-    [string]$OutDir
+    [string]$OutDir,
+    [switch]$KeepNetwork
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FarmCommon.ps1')
 
 if ((Get-VM -Name $VMName).State -ne 'Running') { Start-VM -Name $VMName; Wait-FarmGuest -Name $VMName -TimeoutSec 600 | Out-Null }
+# No guest network during the run, as in Invoke-ShardedSweep: with it, Windows
+# Update and Edge update in the guest grew one differencing disk by 18 GB in
+# 30 minutes (r25) and filled the host's C:. PowerShell Direct needs no network
+# and the suites use loopback only. Restoring the 'clean' checkpoint brings the
+# adapter back; -KeepNetwork leaves it connected for a script that needs it.
+if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $VMName | Where-Object { $_.SwitchName } | Disconnect-VMNetworkAdapter }
 
 $id = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
 $gwork = "C:\vmfarm-work\$id"
