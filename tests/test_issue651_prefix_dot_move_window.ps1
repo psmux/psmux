@@ -2,7 +2,7 @@
 # value-taking flag's value into the template.
 #
 # tmux binds `.` by default. Measured on the tmux tree at
-# C:\Users\godwin\Documents\workspace\tmux, key-bindings.c, every release from
+# C:\src\tmux, key-bindings.c, every release from
 # 3.4 through 3.7b:
 #
 #     bind -N 'Move the current window' . { command-prompt -T target { move-window -t '%%' } }

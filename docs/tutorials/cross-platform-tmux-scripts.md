@@ -71,7 +71,7 @@ The panes are running PowerShell 7 (the psmux default shell), and `capture-pane`
 
 ```console
 $ tmux capture-pane -p -t tutaDev:editor.0
-PS C:\Users\godwin\projects\api> echo hello from pane 0
+PS C:\Users\you\projects\api> echo hello from pane 0
 hello
 from
 pane
@@ -194,7 +194,7 @@ shstr runs findstr
 ```console
 $ tmux send-keys -t tutaQ 'echo "pid=$PID home=$HOME"' Enter
 $ tmux capture-pane -p -t tutaQ | grep pid=
-pid=27140 home=C:\Users\godwin
+pid=27140 home=C:\Users\you
 ```
 
 Chaining several commands in one invocation uses `\;` in bash and `` `; `` in PowerShell, because each shell treats a bare `;` as its own separator. See [Scripting](../scripting.md) for more.
@@ -209,11 +209,11 @@ tmux list-panes -s -t "$S" -F '#{window_index}.#{pane_index} #{pane_current_comm
 tmux if-shell -F '#{==:#{session_name},tutaR}' 'display-message -p format-yes' 'display-message -p format-no'
 ```
 
-`#{pane_current_path}` returns a Windows path on Windows (`C:\Users\godwin\projects\api`). In Git Bash, convert it when you need a POSIX path:
+`#{pane_current_path}` returns a Windows path on Windows (`C:\Users\you\projects\api`). In Git Bash, convert it when you need a POSIX path:
 
 ```console
 $ cygpath -u "$(tmux display-message -p -t tutaR '#{pane_current_path}')"
-/c/Users/godwin/Documents/workspace/psmux
+/c/Users/you/Documents/workspace/psmux
 ```
 
 ## wait-for, pipe-pane and run-shell from a script
@@ -236,7 +236,7 @@ tmux pipe-pane -t "$S"       # no argument turns the pipe off
 ```
 
 ```console
-$ grep -c piped-line-1 "C:/Users/godwin/AppData/Local/Temp/pane.log"
+$ grep -c piped-line-1 "C:/Users/you/AppData/Local/Temp/pane.log"
 2
 ```
 

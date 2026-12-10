@@ -16,7 +16,7 @@
 #   4. Because panes were listed, the digit needed depended on how many panes
 #      each window had, so the window number in the status bar was useless.
 #
-# tmux ground truth (C:\Users\godwin\Documents\workspace\tmux):
+# tmux ground truth (C:\src\tmux):
 #   mode-tree.c mode_tree_build_lines  -> `mti->key = '0' + mti->line`, a ZERO
 #                                         based index over the VISIBLE lines
 #   mode-tree.c mode_tree_key          -> `mtd->current = choice; *key = '\r';`

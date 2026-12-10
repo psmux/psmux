@@ -157,7 +157,7 @@ Output of a real run (6.6 seconds end to end, including three new windows and th
 api finished
 web finished
 tests finished
-0:hub SUPERFLOW cmd=pwsh
+0:hub DEVBOX cmd=pwsh
 1:api agent: api cmd=pwsh
 2:web agent: web cmd=pwsh
 3:tests agent: tests cmd=pwsh

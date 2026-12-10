@@ -11,7 +11,7 @@
 # tree, i.e. exactly what GetCurrentDirectory would return inside it):
 #
 #   pwsh        pane 53196 pwsh     CWD=C:\      -> after `cd C:\Users`  CWD=C:\Users\
-#   cygwin bash pane 27080 bash     CWD=C:\cygwin64\home\godwin
+#   cygwin bash pane 27080 bash     CWD=C:\cygwin64\home\you
 #                                                -> after `cd /cygdrive/c/Users` CWD=C:\Users\
 #   git bash    pane 25524 bash     CWD=C:\      -> after `cd /c/Users`   CWD=C:\Users\
 #   wsl         pane 28936 pwsh     CWD=C:\
@@ -34,7 +34,7 @@
 # never handled OSC 9;9 at all, and #{pane_current_path} never consulted it.
 #
 # The fix: accept OSC 9;9, translate an OSC 7/9;9 payload into a native Windows
-# path (/mnt/c/Users -> C:\Users, /home/gj -> \\wsl.localhost\Ubuntu\home\gj,
+# path (/mnt/c/Users -> C:\Users, /home/user4859 -> \\wsl.localhost\Ubuntu\home\gj,
 # file:///C:/x -> C:\x, percent decoding), and gate which of the two readings
 # #{pane_current_path} trusts on WHETHER A VT BRIDGE IS IN THE PANE'S PROCESS
 # TREE (wsl.exe / wslhost.exe / a distro launcher / ssh.exe):

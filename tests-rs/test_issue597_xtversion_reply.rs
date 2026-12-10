@@ -90,7 +90,7 @@ fn ignores_decrqm_so_psmux_stays_silent_like_tmux_before_3_6() {
 #[test]
 fn ignores_plain_text_and_empty_input() {
     assert!(!asks_xtversion(b""));
-    assert!(!asks_xtversion(b"PS C:\\Users\\godwin> q\r\n"));
+    assert!(!asks_xtversion(b"PS C:\\Users\\you> q\r\n"));
     assert!(!asks_xtversion(b"\x1b[?1049l"));
 }
 
