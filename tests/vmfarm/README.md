@@ -90,6 +90,14 @@ Direct instead (no desktop: fine for CLI only checks, not for anything that
 opens a window or injects console input). Restore the clean state with
 `Restore-VMSnapshot -VMName psmux-w10 -Name clean -Confirm:$false`.
 
+Like the sweep, Invoke-InVM unplugs the VM's network adapter for the run and
+stops Windows Update, Update Orchestrator, Delivery Optimization, BITS and Edge
+update in the guest. With the NIC connected those services download gigabytes
+into the VM's differencing disk (`C:\vmfarm\vhd\<vm>_*.avhdx`); in round 25
+psmux-w10 grew 18 GB in 30 minutes and the host ran out of disk. Pass
+`-KeepNetwork` only when a run really needs the network, and restore the VM to
+clean afterwards either way.
+
 For an interactive look, `vmconnect.exe localhost psmux-w10`.
 
 ## Sharded sweep

@@ -15,9 +15,6 @@ PowerShell Direct alone is a non interactive logon: windows it opens are not on
 the desktop and console input injection does not work, so use this for any
 suite that opens a window. Use -NoDesktop for plain CLI checks.
 
-The VM's network adapter is disconnected for the run (the guest otherwise
-downloads updates into its differencing disk); -KeepNetwork leaves it up.
-
 .EXAMPLE
 .\Invoke-InVM.ps1 -VMName psmux-w10 -Script ..\test_issue1077_foo.ps1 -BinDir C:\work\mybuild\target\release
 
@@ -35,18 +32,20 @@ param(
     [int]$TimeoutSec = 1800,
     [switch]$NoDesktop,
     [string]$OutDir,
+    # Leave the guest NIC plugged in and its update services running. By default
+    # both are cut for the run: with the NIC connected, Windows Update, Edge
+    # update, Delivery Optimization and BITS download gigabytes into the
+    # differencing disk (w10 grew 18 GB in 30 minutes in round 25 and C: hit 0).
     [switch]$KeepNetwork
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FarmCommon.ps1')
 
 if ((Get-VM -Name $VMName).State -ne 'Running') { Start-VM -Name $VMName; Wait-FarmGuest -Name $VMName -TimeoutSec 600 | Out-Null }
-# No guest network during the run, as in Invoke-ShardedSweep: with it, Windows
-# Update and Edge update in the guest grew one differencing disk by 18 GB in
-# 30 minutes (r25) and filled the host's C:. PowerShell Direct needs no network
-# and the suites use loopback only. Restoring the 'clean' checkpoint brings the
-# adapter back; -KeepNetwork leaves it connected for a script that needs it.
-if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $VMName | Where-Object { $_.SwitchName } | Disconnect-VMNetworkAdapter }
+# Unplug the NIC as Invoke-ShardedSweep does; PowerShell Direct does not use it
+# and the suites only use loopback. Reconnect with Connect-VMNetworkAdapter
+# -SwitchName 'Default Switch' (the sweep does that when it finishes).
+if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $VMName | Disconnect-VMNetworkAdapter }
 
 $id = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
 $gwork = "C:\vmfarm-work\$id"
@@ -54,6 +53,16 @@ if (-not $OutDir) { $OutDir = Join-Path $env:TEMP "vmfarm-out\$VMName-$id" }
 
 $s = New-FarmSession $VMName
 try {
+    if (-not $KeepNetwork) {
+        # Downloads already queued keep writing from cache, so stop the update
+        # services too. The guest is restored to its clean checkpoint afterwards.
+        Invoke-Command -Session $s {
+            foreach ($svc in 'wuauserv', 'UsoSvc', 'DoSvc', 'BITS', 'edgeupdate', 'edgeupdatem') {
+                Set-Service $svc -StartupType Disabled -ErrorAction SilentlyContinue
+                Stop-Service $svc -Force -NoWait -ErrorAction SilentlyContinue
+            }
+        }
+    }
     Invoke-Command -Session $s -ArgumentList $gwork { param($w) New-Item -ItemType Directory -Force $w, "$w\bin" | Out-Null }
     $scriptItem = Get-Item $Script
     Copy-Item $scriptItem.FullName -Destination "$gwork\$($scriptItem.Name)" -ToSession $s
