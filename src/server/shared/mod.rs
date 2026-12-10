@@ -493,6 +493,12 @@ pub fn run_in_other_session(app: &crate::types::AppState, parts: &[&str], cmd: &
     if !server::in_shared_server() || !server::on_loop_thread() {
         return false;
     }
+    // A hook's server wide write (`set -g`, `set-hook -g`, `setenv -g`,
+    // `bind`) is the server's in tmux, so it reaches every session, as the
+    // same line typed at the CLI does (round 25).
+    if app.hook_depth > 0 {
+        server::spread_hook_writes(app, cmd);
+    }
     server::queue_other_session_line(app, parts, cmd)
 }
 
