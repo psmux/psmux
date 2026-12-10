@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, reviewed 2026-11-16
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable, reviewed 2026-12-10
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
