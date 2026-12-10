@@ -34,7 +34,7 @@
 # never handled OSC 9;9 at all, and #{pane_current_path} never consulted it.
 #
 # The fix: accept OSC 9;9, translate an OSC 7/9;9 payload into a native Windows
-# path (/mnt/c/Users -> C:\Users, /home/user4859 -> \\wsl.localhost\Ubuntu\home\gj,
+# path (/mnt/c/Users -> C:\Users, /home/you -> \\wsl.localhost\Ubuntu\home\you,
 # file:///C:/x -> C:\x, percent decoding), and gate which of the two readings
 # #{pane_current_path} trusts on WHETHER A VT BRIDGE IS IN THE PANE'S PROCESS
 # TREE (wsl.exe / wslhost.exe / a distro launcher / ssh.exe):

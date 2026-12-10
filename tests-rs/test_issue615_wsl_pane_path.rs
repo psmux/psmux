@@ -44,7 +44,7 @@ fn issue615_wsl_mnt_uppercases_the_drive_letter() {
 fn issue615_full_osc7_url_from_a_wsl_shell() {
     // What `printf '\033]7;file://%s%s\033\\' "$HOSTNAME" "$PWD"` emits.
     assert_eq!(
-        tr("file://desktop-yccppgx/mnt/c/Users", UBUNTU).as_deref(),
+        tr("file://devbox/mnt/c/Users", UBUNTU).as_deref(),
         Some(r"C:\Users")
     );
     // Empty authority is legal and means "this machine".
@@ -62,8 +62,8 @@ fn issue615_linux_only_path_uses_the_distro_unc_share() {
         Some(r"\\wsl.localhost\Ubuntu\home\u")
     );
     assert_eq!(
-        tr("file://desktop-yccppgx/home/user4859", UBUNTU).as_deref(),
-        Some(r"\\wsl.localhost\Ubuntu\home\gj")
+        tr("file://devbox/home/you", UBUNTU).as_deref(),
+        Some(r"\\wsl.localhost\Ubuntu\home\you")
     );
     assert_eq!(tr("/", UBUNTU).as_deref(), Some(r"\\wsl.localhost\Ubuntu"));
 }
@@ -123,8 +123,8 @@ fn issue615_unc_paths_pass_through() {
         Some(r"\\server\share\dir")
     );
     assert_eq!(
-        tr(r"\\wsl.localhost\Ubuntu\home\gj", None).as_deref(),
-        Some(r"\\wsl.localhost\Ubuntu\home\gj")
+        tr(r"\\wsl.localhost\Ubuntu\home\you", None).as_deref(),
+        Some(r"\\wsl.localhost\Ubuntu\home\you")
     );
 }
 
@@ -187,8 +187,8 @@ fn issue615_trailing_separator_is_trimmed_except_at_a_drive_root() {
     assert_eq!(tr(r"C:\Users\", None).as_deref(), Some(r"C:\Users"));
     assert_eq!(tr(r"C:\", None).as_deref(), Some(r"C:\"));
     assert_eq!(
-        tr("/home/user4859/", UBUNTU).as_deref(),
-        Some(r"\\wsl.localhost\Ubuntu\home\gj")
+        tr("/home/you/", UBUNTU).as_deref(),
+        Some(r"\\wsl.localhost\Ubuntu\home\you")
     );
 }
 
@@ -199,7 +199,7 @@ fn issue615_translated_paths_are_absolute_and_openable_in_shape() {
     for raw in [
         "/mnt/c/Users",
         "file://h/mnt/c/Users",
-        "/home/user4859",
+        "/home/you",
         "file:///C:/Windows",
         r"C:\Windows",
     ] {
