@@ -2335,6 +2335,39 @@ fn replayed_global_default_size(globals: &Globals) -> Option<String> {
     found
 }
 
+/// A command a hook runs in session `app` (`run_in_other_session` sees every
+/// one): its server wide writes go to every other session and to sessions
+/// made later (`spread_writes_then`). The delivered lines run as plain
+/// requests (no hook depth), so they are not spread again.
+/// The other sessions are found by id: inside a rename-session's own hooks
+/// the peer list still has the old name.
+pub(crate) fn spread_hook_writes(app: &AppState, cmd: &str) {
+    let writes = router::global_writes(cmd);
+    if writes.is_empty() {
+        return;
+    }
+    let Some(globals) = LOOP_GLOBALS.with(|g| g.borrow().clone()) else { return };
+    if let Ok(mut r) = globals.replay.lock() {
+        r.extend(writes.iter().cloned());
+    }
+    let own = app.session_id;
+    let others: Vec<Peer> = globals
+        .peers
+        .read()
+        .map(|p| p.iter().filter(|p| p.sid != own).cloned().collect())
+        .unwrap_or_default();
+    if others.is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        for p in &others {
+            for w in &writes {
+                deliver(p, w);
+            }
+        }
+    });
+}
+
 fn replay_globals(globals: &Globals, name: &str) {
     let peer = globals
         .peers
@@ -2943,3 +2976,7 @@ mod tests_enter_send_keys;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_shared_group_inside.rs"]
 mod tests_issue798_shared_group_inside;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_hook_writes.rs"]
+mod tests_issue798_shared_hook_writes;
