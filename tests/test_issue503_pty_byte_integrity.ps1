@@ -129,9 +129,9 @@ Write-Pass "Session '$SESSION' created ($((& $PSMUX display-message -t $SESSION 
 # Runs the generator in the pane with pipe-pane capturing the raw PTY read,
 # and returns both the raw capture and the resulting pane grid.
 function Invoke-StreamRun {
-    param([int]$Records, [int]$Chunk, [string]$Mode = "thai")
+    param([int]$Records, [int]$Chunk, [string]$Mode = "thai", [string]$Tag = "")
 
-    $raw = "$work\run_${Records}_${Chunk}_${Mode}.bin"
+    $raw = "$work\run_${Records}_${Chunk}_${Mode}${Tag}.bin"
     if (Test-Path $raw) { [System.IO.File]::Delete($raw) }
 
     & $PSMUX pipe-pane -o -t $SESSION "$SINK $raw" 2>&1 | Out-Null
@@ -146,7 +146,13 @@ function Invoke-StreamRun {
         if ($len -eq $last -and $len -gt 0) { $stable++ } else { $stable = 0 }
         $last = $len
         if ($stable -ge 6) { break }
+        # Nothing captured after 30 s: the sink never started. Waiting out the
+        # whole 300 s loop would run the suite past the runner's 240 s limit
+        # (r24rr-503s3-1 was killed there, idle with no child, during the old
+        # Part 5 remeasure); the record checks report the empty capture instead.
+        if ($len -eq 0 -and $i -ge 60) { break }
     }
+    if (-not (Test-Path $raw)) { [System.IO.File]::WriteAllBytes($raw, [byte[]]@()) }
 
     $grid = & $PSMUX capture-pane -t $SESSION -p -S - 2>&1 | Out-String
     & $PSMUX pipe-pane -t $SESSION 2>&1 | Out-Null
@@ -219,79 +225,90 @@ Write-Info "Child writes each record twice: a decoy frame, CR, then the real fra
 Write-Info "The decoy is never displayed. If the raw stream were a transcript of the"
 Write-Info "child's writes, every decoy would appear in it."
 
+$p5Clock = [Diagnostics.Stopwatch]::StartNew()
+$P5N = $(if ($env:PSMUX503_P5_RECORDS) { [int]$env:PSMUX503_P5_RECORDS } else { 1000 })
+
 # 5a: literal transcript, no terminal involved
 $repaintBase = "$work\repaint_baseline.bin"
-Start-Process -FilePath $GEN -ArgumentList "500","7","0","repaint","0" `
+Start-Process -FilePath $GEN -ArgumentList "$P5N","7","0","repaint","0" `
     -RedirectStandardOutput $repaintBase -RedirectStandardError "$work\repaint.err" -NoNewWindow -Wait
 $rbText = Normalize ([System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($repaintBase)))
 $baseDecoys = ([regex]::Matches($rbText, [regex]::Escape($DECOY))).Count
-if ($baseDecoys -eq 500) { Write-Pass "Child genuinely writes 500 decoy frames (no terminal in path)" }
-else { Write-Fail "Expected 500 decoy frames from the child, got $baseDecoys" }
+if ($baseDecoys -eq $P5N) { Write-Pass "Child genuinely writes $P5N decoy frames (no terminal in path)" }
+else { Write-Fail "Expected $P5N decoy frames from the child, got $baseDecoys" }
+
+function Count-Decoys($text) { return ([regex]::Matches($text, [regex]::Escape($DECOY))).Count }
 
 # 5b: through psmux
-$r5 = Invoke-StreamRun -Records 500 -Chunk 7 -Mode "repaint"
-$psmuxDecoys = ([regex]::Matches($r5.Raw, [regex]::Escape($DECOY))).Count
-$psmuxGridDecoys = ([regex]::Matches($r5.Grid, [regex]::Escape($DECOY))).Count
+$r5 = Invoke-StreamRun -Records $P5N -Chunk 7 -Mode "repaint" -Tag "_p1"
+$psmuxDecoys = Count-Decoys $r5.Raw
+$psmuxGridDecoys = Count-Decoys $r5.Grid
 $r5Recs = Get-Records $r5.Raw
 $r5Seen = @{}; foreach ($m in $r5Recs) { $r5Seen[[int]$m.Groups[1].Value] = $true }
-Write-Info "through psmux: $psmuxDecoys of 500 decoy frames survived into the raw stream"
-if ($psmuxDecoys -lt 50) {
-    Write-Pass "ConPTY discarded $((500 - $psmuxDecoys)) of 500 frames the child wrote, before psmux could read them"
+Write-Info "through psmux: $psmuxDecoys of $P5N decoy frames survived into the raw stream"
+if ($psmuxDecoys -lt ($P5N / 10)) {
+    Write-Pass "ConPTY discarded $(($P5N - $psmuxDecoys)) of $P5N frames the child wrote, before psmux could read them"
 } else {
     Write-Fail "Expected heavy frame coalescing, but $psmuxDecoys decoys survived"
 }
-if ($r5Seen.Count -eq 500) { Write-Pass "All 500 records still present despite frame coalescing" }
-else { Write-Fail "Only $($r5Seen.Count)/500 records present" }
+if ($r5Seen.Count -eq $P5N) { Write-Pass "All $P5N records still present despite frame coalescing" }
+else {
+    $r5Missing = @(0..($P5N - 1) | Where-Object { -not $r5Seen.ContainsKey($_) })
+    Write-Fail "Only $($r5Seen.Count)/$P5N records present, missing: $(($r5Missing | Select-Object -First 15) -join ',')"
+}
 if ($psmuxGridDecoys -eq 0) { Write-Pass "No decoy frame is visible in the pane grid (display is correct)" }
 else { Write-Fail "$psmuxGridDecoys decoy frames leaked into the visible grid" }
 
-# 5c: the control, psmux removed from the path entirely
-$env:CONPTYCAP_DRAIN_MS = "60000"
-$ctrlBin = "$work\conpty_control.bin"
-& $CAP $ctrlBin 120 30 0 $GEN 500 7 0 repaint 3000 2>&1 | Out-Null
-if (Test-Path $ctrlBin) {
+# 5c: the control, psmux removed from the path entirely.
+#
+# What this arm guards: the decoys that reach the raw stream are the ones
+# ConPTY chose to paint, and psmux must pass every one of them on. A psmux
+# that deleted painted frames from its raw path but kept the final ones would
+# still show every record and a correct grid; only this arm sees it. Tested
+# with such a build (r25-503, 2026-12-10: the decoy text cut out of the tee):
+# psmux 0 against bare 26 and 20, a FAIL every time. A build that drops whole
+# chunks instead is caught by the record checks above (Parts 1 to 3 and 5b).
+# How fast psmux reads does not matter: a pane reader slowed by 20, 100 or
+# even 500 ms per read kept as many decoys as bare ConPTY, because ConPTY
+# picks the frames it paints on its own render timer.
+#
+# How noisy the counts are: in one VM, nine interleaved rounds of 500 records
+# gave master 4 to 15, the pre round 24 build 6 to 12 and bare ConPTY 3 to 12
+# survivors, and eight rounds of 1000 records gave 11 to 31, 9 to 32 and
+# 9 to 41, the spread growing with host load. Medians of three such small
+# counts failed sweeps on noise alone (psmux 6, bare 10 in r24final2, where
+# the same binaries' A/B put psmux AHEAD of bare).
+#
+# So judge pooled totals: run at least $minPairs pairs (psmux, bare) of $P5N
+# records, more until bare ConPTY has kept $minBare frames, and pass when
+# psmux's total is at least $ratio of bare's. No honest run in the A/B data
+# comes near that line, while a frame eating psmux keeps none.$env:CONPTYCAP_DRAIN_MS = "60000"
+$minBare = 20; $minPairs = 2; $ratio = 0.25; $maxPairs = 4
+$pList = @(); $cList = @(); $verdict = $null
+for ($pair = 1; $pair -le $maxPairs; $pair++) {
+    if ($pair -gt 1) {
+        $rx = Invoke-StreamRun -Records $P5N -Chunk 7 -Mode "repaint" -Tag "_p$pair"
+        $pList += Count-Decoys $rx.Raw
+    } else { $pList += $psmuxDecoys }
+    $ctrlBin = "$work\conpty_control_p$pair.bin"
+    if (Test-Path $ctrlBin) { [System.IO.File]::Delete($ctrlBin) }
+    & $CAP $ctrlBin 120 30 0 $GEN $P5N 7 0 repaint 3000 2>&1 | Out-Null
+    if (-not (Test-Path $ctrlBin)) { $verdict = 'noharness'; break }
     $ctrlText = Normalize ([System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($ctrlBin)))
-    $ctrlDecoys = ([regex]::Matches($ctrlText, [regex]::Escape($DECOY))).Count
-    $ctrlSeen = @{}; foreach ($m in (Get-Records $ctrlText)) { $ctrlSeen[[int]$m.Groups[1].Value] = $true }
-    Write-Info "bare ConPTY, no psmux: $ctrlDecoys of 500 decoy frames survived, $($ctrlSeen.Count)/500 records present"
-    # ConPTY's frame coalescing is nondeterministic run to run: which one or
-    # two of the 500 decoys happen to survive is timing noise, so an exact
-    # `ctrl <= psmux` comparison flips on single-frame jitter (observed 1 vs 2
-    # and 0 vs 1 across consecutive runs of the same binaries). The regression
-    # this arm exists to catch is psmux EATING frames wholesale, which shows
-    # up as a difference far above jitter, so allow a small tolerance.
-    # Each arm is one run and each count swings by several frames on its own
-    # (4 to 16 of 500 over the 2026-11 and 2026-12 sweeps, on every build), so
-    # one pair now and then lands far apart: 4 vs 12 once in eight sweep runs,
-    # while six interleaved runs of the 2026-12-02 and 2026-11-30 builds gave
-    # psmux 4 to 11 and bare 4 to 12. When the first pair is outside the
-    # tolerance, measure two more pairs and judge the medians of three, which
-    # still fails a psmux that eats frames (its median would sit far below).
-    $pList = @($psmuxDecoys); $cList = @($ctrlDecoys)
-    if ($ctrlDecoys -gt ($psmuxDecoys + 3)) {
-        foreach ($extra in 1..2) {
-            $rx = Invoke-StreamRun -Records 500 -Chunk 7 -Mode "repaint"
-            $pList += ([regex]::Matches($rx.Raw, [regex]::Escape($DECOY))).Count
-            if (Test-Path $ctrlBin) { [System.IO.File]::Delete($ctrlBin) }
-            & $CAP $ctrlBin 120 30 0 $GEN 500 7 0 repaint 3000 2>&1 | Out-Null
-            $cx = if (Test-Path $ctrlBin) { Normalize ([System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($ctrlBin))) } else { '' }
-            $cList += ([regex]::Matches($cx, [regex]::Escape($DECOY))).Count
-        }
-        Write-Info "first pair outside jitter, remeasured: psmux $($pList -join ', ') | bare $($cList -join ', ')"
+    $cList += Count-Decoys $ctrlText
+    if ($pair -eq 1) {
+        $ctrlSeen = @{}; foreach ($m in (Get-Records $ctrlText)) { $ctrlSeen[[int]$m.Groups[1].Value] = $true }
+        Write-Info "bare ConPTY, no psmux: $($cList[-1]) of $P5N decoy frames survived, $($ctrlSeen.Count)/$P5N records present"
     }
-    $pMed = ($pList | Sort-Object)[[int][Math]::Floor($pList.Count / 2)]
-    $cMed = ($cList | Sort-Object)[[int][Math]::Floor($cList.Count / 2)]
-    # Medians of three still swing: r21final1 measured psmux 6, 11, 3 against
-    # bare 10, 10, 5, where psmux's best run beat bare's median. A psmux that
-    # eats frames never gets there in any run, so that also counts as jitter.
-    $pMax = ($pList | Measure-Object -Maximum).Maximum
-    if ($cMed -le ($pMed + 3) -or $pMax -ge $cMed) {
-        Write-Pass "psmux keeps frame survival within jitter of bare ConPTY (psmux=$pMed, bare=$cMed): the loss is the platform's"
-    } else {
-        Write-Fail "psmux discarded far more frames ($pMed survived) than bare ConPTY ($cMed survived), medians of $($pList.Count)"
-    }
-} else {
-    Write-Fail "ConPTY control harness produced no capture"
+    $pSum = ($pList | Measure-Object -Sum).Sum; $cSum = ($cList | Measure-Object -Sum).Sum
+    if ($pair -ge $minPairs -and $cSum -ge $minBare) { $verdict = $(if ($pSum -ge $ratio * $cSum) { 'pass' } else { 'fail' }); break }
+}
+Write-Info "decoy survivors per pair: psmux $($pList -join ', ') | bare $($cList -join ', '); Part 5 took $([int]$p5Clock.Elapsed.TotalSeconds) s"
+switch ($verdict) {
+    'pass' { Write-Pass "psmux keeps frame survival in line with bare ConPTY (psmux $pSum, bare $cSum over $($pList.Count) pairs): the loss is the platform's" }
+    'fail' { Write-Fail "psmux let far fewer frames through ($pSum) than bare ConPTY ($cSum) over $($pList.Count) pairs; psmux's raw output path is dropping frames ConPTY painted" }
+    'noharness' { Write-Fail "ConPTY control harness produced no capture" }
+    default { Write-Info "bare ConPTY kept only $cSum frames over $maxPairs pairs, too few to compare against; not judged" }
 }
 
 # === PART 6: TCP server path ===
