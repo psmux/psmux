@@ -122,7 +122,7 @@ ratatui = "0.30.2"
 crossterm = "0.29.0"
 portable-pty = { version = "0.9.8", path = "crates/portable-pty-psmux", package = "portable-pty-psmux" }
 which = "8.0.7"
-jiff = "1.0.3"
+jiff = "1.1.1"
 vt100 = { version = "0.16.13", path = "crates/vt100-psmux", package = "vt100-psmux" }
 # Held at 0.2.2: 0.2.3 gives U+FF9E/U+FF9F width 1, and ratatui-core 0.1.2
 # (buffer/cell_width.rs) still adds 1 per mark for the old width 0, so the
@@ -138,8 +138,10 @@ vt100 = { version = "0.16.13", path = "crates/vt100-psmux", package = "vt100-psm
 # Rechecked 2026-12-05: ratatui-core 0.1.2 is still the newest release and
 # case12 still measures 7 against 4. ratatui main has the fix (fd4546e4 bumps
 # unicode-width to 0.2.3, 587fc351 covers the marks) but it is not released yet.
+# Rechecked 2026-12-10: ratatui-core 0.1.2 is still the newest release and
+# case12 still measures 7 against 4 with unicode-width 0.2.3.
 unicode-width = "=0.2.2"
-serde ={ version = "1.0.229", features = ["derive"] }
+serde ={ version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 regex = "1.13.2"
 glob = "0.3.4"

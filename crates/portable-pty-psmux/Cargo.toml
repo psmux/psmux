@@ -77,11 +77,11 @@ version = "0.2.191"
 version = "0.4.35"
 
 [dependencies.serde]
-version = "1.0.229"
+version = "1.0.230"
 optional = true
 
 [dependencies.serde_derive]
-version = "1.0.229"
+version = "1.0.230"
 optional = true
 
 [dependencies.serial2]
