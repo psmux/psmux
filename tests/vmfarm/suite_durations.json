@@ -495,7 +495,7 @@
     "test_issue5_tcp_auth": 4.9,
     "test_issue50_chinese_chars": 38.8,
     "test_issue502_altscreen_sgr_leak": 33.0,
-    "test_issue503_pty_byte_integrity": 62.5,
+    "test_issue503_pty_byte_integrity": 170.0,
     "test_issue504_ctrl_space_alacritty": 147.0,
     "test_issue505_rename_newsession": 95.7,
     "test_issue507_popup_cursor": 24.3,
