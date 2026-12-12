@@ -158,6 +158,10 @@ try {
     $tmp = "$out.tmp-$PID"
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $target "release\$b") $tmp }
+    # The symbols, so a stack walk in a guest (tests\thread_wakes.cs) names
+    # psmux functions instead of offsets. The next build overwrites target.
+    $pdb = Join-Path $target 'release\psmux.pdb'
+    if (Test-Path $pdb) { Copy-Item $pdb $tmp }
     [ordered]@{ sha = $sha; key = $key; inputs = $inputs; ref = $Ref; dirty = [bool]$patch; from = $Path; by = $Job
         built = (Get-Date).ToString('s'); seconds = [int]((Get-Date) - $t0).TotalSeconds } |
         ConvertTo-Json | Set-Content (Join-Path $tmp 'build.json')
