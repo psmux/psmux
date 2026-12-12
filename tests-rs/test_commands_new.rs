@@ -743,7 +743,8 @@ fn choose_tree_s_opens_the_session_list_and_w_the_tree() {
         ("choose-tree -s", "CHOOSE-SESSION"),
         ("choose-tree -Zs", "CHOOSE-SESSION"),
         ("choose-tree -w -s", "CHOOSE-SESSION"),
-        ("choose-tree -F '#{session_name}'", "CHOOSE-TREE"),
+        // -F reaches the chooser as the text of every row (#1160).
+        ("choose-tree -F '#{session_name}'", "CHOOSE-TREE {\"template\":null,\"format\":\"#{session_name}\"}"),
         ("choose-window", "CHOOSE-TREE"),
         ("choose-window -s", "CHOOSE-SESSION"),
         ("choose-session", "CHOOSE-SESSION"),
