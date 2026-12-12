@@ -105,6 +105,13 @@ try {
     while (-not $held) {
         try { $held = $mutex.WaitOne(5000) } catch [Threading.AbandonedMutexException] { $held = $true }
         if ($held) { break }
+        # The mutex is not first come first served: while we wait, other
+        # callers' builds can take it ahead of us, and one of them may be the
+        # build we need. Take it from the cache as soon as it exists instead
+        # of waiting for the lock (r26: 1160 waited 20 min for a build that
+        # was already done).
+        $hit = if (Test-Built $out) { $out } else { Find-SameInputs }
+        if ($hit) { Write-Host "build $key finished by another caller: $hit"; return $hit }
         $owner = Get-Content (Join-Path $root 'building.txt') -ErrorAction SilentlyContinue
         Set-FarmJobStatus -Job $Job -What "build $key queued behind: $owner"
         if ((Get-Date) -gt $deadline) { throw "build lock not free after $TimeoutMinutes min (held by: $owner)" }
