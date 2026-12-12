@@ -118,6 +118,10 @@ pub const SUPPORTED: &[&str] = &[
     // client" error; `-l` sets a buffer, of which the server keeps one set.
     "list-clients", "lsc",
     "refresh-client", "refresh",
+    // round 26: -s detaches the clients of the session it names (the line is
+    // routed there, `route`), -t one client of any session and -a every
+    // client of the server but one (`server::detach_across`)
+    "detach-client", "detach",
     // the attach handshake
     "client-attach", "client-detach", "client-size", "client-flags",
     "client-environ", "client-last-session", "host-colors",

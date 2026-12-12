@@ -84,6 +84,19 @@ fn commands_whose_target_is_not_in_their_session_never_route() {
 }
 
 #[test]
+fn detach_client_s_runs_in_the_session_it_names() {
+    // #798 round 26: -s is a session (CMD_FIND_SESSION); -t is a client.
+    let r = refs();
+    assert_eq!(sibling_for_line("detach-client -s B", 1, &r), Some(2));
+    assert_eq!(sibling_for_line("detach -P -s =B", 1, &r), Some(2));
+    assert_eq!(sibling_for_line("detach-client -sB", 1, &r), Some(2));
+    assert_eq!(sibling_for_line("detach-client -s B:", 1, &r), Some(2));
+    assert_eq!(sibling_for_line("detach-client -s A", 1, &r), None);
+    assert_eq!(sibling_for_line("detach-client -a -t /dev/pts/3", 1, &r), None);
+    assert_eq!(sibling_for_line("detach-client -t B", 1, &r), None);
+}
+
+#[test]
 fn join_pane_move_pane_and_break_pane_run_where_their_target_is() {
     // #798 round 23: their handler resolves -t in its own session and drops
     // a session part, so the line runs in the session -t names; a -s in

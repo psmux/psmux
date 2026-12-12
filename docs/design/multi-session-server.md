@@ -1245,8 +1245,7 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
-   new-pane (floats), link-window, unlink-window,
-   detach-client (`-a`, `-s`, another client), lock-client, suspend-client,
+   new-pane (floats), link-window, unlink-window, lock-client, suspend-client,
    `refresh-client -f` from an attached client, the prompt
    history commands. The
    `router.rs` file also stops the internal request `__config-warnings`. An
@@ -1255,6 +1254,17 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    forwarding, control mode bookkeeping) are dropped silently, as before.
    `tests-rs/test_issue798_shared_source_file.rs` keeps this list equal to
    what the router refuses.
+   Round 26: detach-client is served. `-s S` runs in S (the line is routed
+   there, `route.rs`) and detaches S's clients only; `-t C` detaches client C
+   whichever session holds it; `-a` detaches every client of the server but
+   the sender and the `-t` client (`server::detach_across` runs it on every
+   other session first), and a bare `-a` from the CLI keeps the most
+   recently active client, as tmux's cmd_find_client does. The CLI sends
+   `-s` as `-s` in shared mode (the default mode keeps sending `-a` to the
+   session's own server). `list-clients -t S` lists S's clients and a bare
+   `list-clients` every client of the server, already so on master.
+   `set-hook -ga` adds one entry and the hook fires once per event (checked,
+   no change). Test: `tests/test_issue798_shared_detach_clients.ps1`.
 4. Spare panes inside the shared process, so a new session's first pane is not a
    cold spawn.
 5. Stage 2 of the plan (round 23, `src/server/shared/across.rs`): move-window,

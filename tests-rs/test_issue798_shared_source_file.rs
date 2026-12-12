@@ -119,8 +119,8 @@ fn outside_the_shared_server_a_parse_notes_nothing() {
 /// docs/design/multi-session-server.md and to the gap list of
 /// tests/test_issue798_shared_command_sweep.ps1 (which adds `new-pane`, a
 /// psmux command outside tmux's catalog). attach-session, new-session and
-/// start-server are the CLI's own; lock-client, lock-server, lock-session,
-/// detach-client and suspend-client are answered by the CLI before any line
+/// start-server are the CLI's own; lock-client, lock-server, lock-session
+/// and suspend-client are answered by the CLI before any line
 /// is sent, and the prompt history commands are unknown on the default
 /// mode's listener too.
 #[test]
@@ -134,7 +134,7 @@ fn the_commands_still_refused_are_the_documented_ones() {
         refused,
         vec![
             "attach-session", "clear-prompt-history",
-            "detach-client", "link-window",
+            "link-window",
             "lock-client", "lock-server", "lock-session", "new-session",
             "show-prompt-history", "start-server",
             "suspend-client", "unlink-window",
