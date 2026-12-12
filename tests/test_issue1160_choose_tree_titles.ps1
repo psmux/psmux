@@ -166,9 +166,8 @@ Add-Result "-F window 2 row [2: ROW<$($w['2'][3])>]" (Has-Row $scr "2: ROW<$($w[
 Add-Result "-F session row [${S}: ROW<second task>]" (Has-Row $scr "${S}: ROW<second task>") ""
 
 # ---- C: plain choose-tree, pane rows ------------------------------------
-Write-Test "choose-tree, window 2 expanded: pane rows carry command, flags and title"
-# The cursor starts on the current window (1): Down to window 2, Right expands it.
-$scr = Drive "^b{SLEEP:600}T{SLEEP:1500}{DOWN}{SLEEP:400}{RIGHT}{SLEEP:1000}"
+Write-Test "choose-tree (no -w, so every window opens expanded): pane rows carry command, flags and title"
+$scr = Drive "^b{SLEEP:600}T{SLEEP:1500}"
 Show-Rows $scr
 Add-Result "pane 2.0 row [$expP0]" (Has-Row $scr $expP0) ""
 Add-Result "pane 2.1 row [$expP1]" (Has-Row $scr $expP1) ""
