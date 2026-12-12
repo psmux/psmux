@@ -536,6 +536,11 @@ function Show-TrendRow {
     $med = Median-Of $vals
 
     $flag = "few runs"; $colour = "DarkGray"; $baseline = $null; $pct = $null
+    # Under six runs there is no median to judge against, but the previous run
+    # still says which way the number moved (shown, never counted as a regression).
+    if ($s.Count -ge 2 -and $s.Count -lt 6 -and $s[-2].Value -gt 0 -and $Unit -ne "margin") {
+        $flag = ("few runs, {0:+0;-0;0}% vs prev" -f ((($newest.Value - $s[-2].Value) / $s[-2].Value) * 100.0))
+    }
     if ($s.Count -ge 6) {
         $prev5 = [double[]]@($s[($s.Count - 6)..($s.Count - 2)] | ForEach-Object { $_.Value })
         $baseline = Median-Of $prev5
@@ -767,6 +772,9 @@ function Show-T {
     # gate, CPU the reading; and the same against each terminal's own host.
     Show-TrendRow "idle attached server wakes/s" "n/s" 1 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop $j "server_wakes_per_sec") "p50" })
     Show-TrendRow "idle attached server cpu" "%core" 2 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop $j "server_cpu_pct_one_core") "p50" })
+    Show-TrendRow "idle session server private" "MB" 1 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop (Prop $j "memory") "server") "private_mb" })
+    Show-TrendRow "idle session client private" "MB" 1 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop (Prop $j "memory") "client") "private_mb" })
+    Show-TrendRow "idle session tree private" "MB" 1 (Get-TrendSeries "idle-attached-cpu-*.json" @() { param($j) Prop (Prop (Prop $j "memory") "server_tree") "private_mb" })
     Show-TrendRow "vs terms: psmux idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "psmux_attached" "idle_cpu_pct_psmux" })
     Show-TrendRow "vs terms: WT idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "wt_pwsh" "idle_cpu_pct_host" })
     Show-TrendRow "vs terms: WezTerm idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "wezterm_pwsh" "idle_cpu_pct_host" })
