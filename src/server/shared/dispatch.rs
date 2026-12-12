@@ -3634,7 +3634,7 @@ pub(crate) fn dispatch(
                         _ => None,
                     };
                     let started = super::source::finish_source(super::source::Pending {
-                        own: app.session_name.clone(),
+                        own: app.session_id,
                         writes,
                         job,
                         errors: parsed.errors,
@@ -4147,7 +4147,7 @@ pub(crate) fn dispatch(
                                         // session, as a line's do.
                                         let writes = super::router::global_writes(&cmd);
                                         if !writes.is_empty() {
-                                            super::server::spread_writes_then(app.session_name.clone(), writes, || {});
+                                            super::server::spread_writes_then(app.session_id, writes, || {});
                                         }
                                     }
                                 }
@@ -4265,7 +4265,7 @@ pub(crate) fn dispatch(
                                 // every other session gets it, and sessions
                                 // made later.
                                 super::server::spread_writes_then(
-                                    app.session_name.clone(),
+                                    app.session_id,
                                     vec![super::customize_write(&app, &name, Some(&value))],
                                     || {},
                                 );
@@ -4316,7 +4316,7 @@ pub(crate) fn dispatch(
                         options::reset_option_to_default(&mut app, &name);
                         // shared: as for an edit, every session.
                         super::server::spread_writes_then(
-                            app.session_name.clone(),
+                            app.session_id,
                             vec![super::customize_write(&app, &name, None)],
                             || {},
                         );
