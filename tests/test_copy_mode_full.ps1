@@ -8,7 +8,18 @@ taskkill /f /im psmux.exe 2>$null | Out-Null
 Start-Sleep 2
 Remove-Item "$env:USERPROFILE\.psmux\*.port" -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $PSMUX -ArgumentList "new-session", "-d", "-s", "copytest" -WindowStyle Hidden
-Start-Sleep 3
+# Wait for the shell prompt rather than a fixed sleep: on a cold VM pwsh can
+# take longer than 3 s to draw it, and copy mode then opens on a blank screen
+# so h, l, $ and the copied buffer have nothing to work on.
+$promptUp = $false
+$deadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $deadline) {
+    $screen = (& $PSMUX capture-pane -p -t copytest 2>$null | Out-String)
+    if ($screen -match 'PS ') { $promptUp = $true; break }
+    Start-Sleep -Milliseconds 250
+}
+Write-Host "  prompt up: $promptUp"
+Start-Sleep -Milliseconds 300
 
 function Test-Step {
     param([string]$Name, [string]$Expected, [string]$Actual)
