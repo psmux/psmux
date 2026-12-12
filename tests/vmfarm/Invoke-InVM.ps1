@@ -116,7 +116,7 @@ try {
     foreach ($c in $CopyIn) { Copy-Item (Get-Item $c).FullName -Destination $gwork -ToSession $s -Recurse -Force }
     $envs = @{}
     if ($BinDir) {
-        foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') {
+        foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe', 'psmux.pdb') {
             $p = Join-Path $BinDir $b
             if (Test-Path $p) { Copy-Item $p -Destination "$gwork\bin\$b" -ToSession $s }
         }
