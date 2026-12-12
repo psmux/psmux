@@ -1026,7 +1026,7 @@ fn window_named_option(
     Some((value, include_inherited))
 }
 
-/// SetPaneOption/ShowPaneOptions resolve only "" (the active pane) and bare
+/// SetPaneOption resolves only "" (the active pane) and bare
 /// "%N"/"N" pane ids. set-option keeps its -t in the argument list for the
 /// shared parser (unlike every other command, whose -t without_outer_target
 /// strips), so a richer form like "session:win.pane" reaches these arms
@@ -2564,18 +2564,25 @@ fn user_option_listing(
     reply_receiver.recv_timeout(Duration::from_millis(2000)).unwrap_or_default()
 }
 
-/// The reply to a `show-options` with `-F`, `None` without it: the lines the
-/// format makes, or `ERROR: ...`. Every route answers it here.
-fn show_options_format(cmd: &str, args: &[&str], tx: &TargetedSender<'_>) -> Option<String> {
+/// The reply to a `show-options` that [`show_format`] makes (`-F`, `-p`, `-H`
+/// or a hook's name) or refuses, as lines or `ERROR: ...`; `None` for the
+/// others. Every route answers it here.
+///
+/// [`show_format`]: crate::server::show_format
+fn show_options_reply(cmd: &str, args: &[&str], tx: &TargetedSender<'_>) -> Option<String> {
     const TIMED_OUT: &str = "ERROR: no response from server (timed out)\n";
-    let mut request = crate::server::show_format::ShowFormatRequest::parse(cmd, args)?;
+    let mut request = match crate::server::show_format::ShowRequest::parse(cmd, args) {
+        Ok(request) if request.is_rendered() => request,
+        Ok(_) => return None,
+        Err(error) => return Some(format!("ERROR: {}\n", error)),
+    };
     if request.lists_session() {
         let (reply_sender, reply_receiver) = mpsc::channel::<String>();
         let _ = tx.send(CtrlReq::ShowOptions(reply_sender));
         let Ok(listing) = reply_receiver.recv_timeout(Duration::from_secs(5)) else {
             return Some(TIMED_OUT.to_string());
         };
-        request.listed = crate::server::show_format::listed_names(&listing);
+        request.listing = listing;
     }
     let (reply_sender, reply_receiver) = mpsc::channel::<String>();
     let _ = tx.send(CtrlReq::ShowOptionsFormat(Box::new(request), reply_sender));
@@ -3467,7 +3474,9 @@ if control_echo || control_quiet || control_noecho {
 
         // Dispatch command (use a oneshot for the response)
         let (resp_s, resp_r) = mpsc::channel::<String>();
-        let response_result = if let Some(err) = focus_err {
+        let response_result = if focus_err.is_some() && crate::server::show_format::is_quiet(cmd_name, &cmd_args) {
+            Some(Ok(String::new()))
+        } else if let Some(err) = focus_err {
             // Unresolvable -t target: skip dispatch entirely and surface
             // the diagnostic through the %error path (sentinel encoding,
             // same as dispatcher-signalled errors).
@@ -4245,6 +4254,19 @@ if is_focus_cmd {
                 global_target_pane = None;
                 global_pane_is_id = false;
                 global_raw_target = None;
+            }
+            Err(_) if crate::server::show_format::is_quiet(cmd, &args) => {
+                // As for a command that can fail: the rest of the list runs
+                // without the TARGET line that names nothing.
+                global_target_win = None;
+                global_target_win_is_id = false;
+                global_target_win_name = None;
+                global_target_pane = None;
+                global_pane_is_id = false;
+                global_raw_target = None;
+                if !persistent && pending_chain.is_empty() { break; }
+                line.clear();
+                continue;
             }
             Err(e) => {
                 // Unresolvable target: report (tmux: "can't find window: X",
@@ -6215,9 +6237,8 @@ match cmd {
             ));
             out
         };
-        // `-F` makes the whole line, so it is answered before the rest.
         // pane-colours has a window, a pane and the global table (#980).
-        if let Some(output) = show_options_format(cmd, &args, tx).or_else(|| pane_colours_show(&args, tx)) {
+        if let Some(output) = show_options_reply(cmd, &args, tx).or_else(|| pane_colours_show(&args, tx)) {
             if is_error_reply(&output) {
                 let _ = write!(write_stream, "{}", output);
                 let _ = write_stream.flush();
@@ -6226,72 +6247,6 @@ match cmd {
                     let _ = tx.send(CtrlReq::ShowTextPopup("show-options".to_string(), output));
                 } else {
                     let _ = write_stream.write_all(output.as_bytes());
-                    let _ = write_stream.flush();
-                }
-            }
-            if !persistent && pending_chain.is_empty() { break; }
-            line.clear();
-            continue;
-        }
-        // Pane scope (issue #580): list the target pane's `set-option -p`
-        // options. `-p` is a bare flag; only -t carries a value.
-        if combined_has('p') {
-            let raw_t = extract_flag_value(&args, "-t")
-                .map(|s| s.trim_matches('"').to_string())
-                .unwrap_or_default();
-            let raw_target = pane_scope_target(raw_t.clone());
-            // #647 (WIN-02): a named query used to be ignored, so
-            // `show-options -p -v -t %0 remain-on-exit` printed the whole pane
-            // store as `name value` pairs where tmux prints just `on`. tmux
-            // resolves the single entry and then, with -v, prints only the
-            // value (cmd-show-options.c:193 `if (args_has(args, 'v'))
-            // cmdq_print(item, "%s", value);`), so scripts can compare stdout
-            // with on/off directly.
-            let name = args.iter()
-                .filter(|a| !a.starts_with('-'))
-                .copied()
-                .last();
-            let (rtx, rrx) = mpsc::channel::<String>();
-            let _ = tx.send(CtrlReq::ShowPaneOptions(raw_target, rtx));
-            if let Ok(reply) = rrx.recv_timeout(Duration::from_millis(2000)) {
-                // What a pane INHERITS is its window's value, then the global
-                // one, not the global one alone. tmux walks the same chain
-                // (`show -pA` in a window with `remain-on-exit on` prints
-                // `remain-on-exit* on`, verified against tmux 3.4).
-                // A user option has no window catalog entry; its parent is
-                // the one `@name` store (#728).
-                let inherited = |n: &str| -> Option<String> {
-                    let (frtx, frrx) = mpsc::channel::<String>();
-                    // A pane drawing option psmux keeps global only (#1175)
-                    // inherits the global value.
-                    if n.starts_with('@')
-                        || (crate::pane_style::is_name(n)
-                            && !crate::server::options::is_window_option(n))
-                    {
-                        let _ = tx.send(CtrlReq::ShowOptionValue(frtx, n.to_string()));
-                    } else {
-                        let _ = tx.send(CtrlReq::ShowWindowOptionValue(
-                            frtx,
-                            n.to_string(),
-                            raw_t.clone(),
-                        ));
-                    }
-                    frrx.recv_timeout(Duration::from_millis(2000)).ok()
-                        .filter(|v| !v.is_empty())
-                };
-                let out = if let Some(name) = name {
-                    crate::server::options::pane_option_query_reply(
-                        &reply, name, has_v, has_a, has_q, inherited,
-                    )
-                } else {
-                    crate::server::options::render_pane_options(&reply, has_a, inherited)
-                };
-                if is_error_reply(&out) {
-                    // Ends the rest of the list (#954).
-                    let _ = write!(write_stream, "{}", out);
-                    let _ = write_stream.flush();
-                } else if !out.is_empty() {
-                    let _ = write_stream.write_all(out.as_bytes());
                     let _ = write_stream.flush();
                 }
             }
@@ -6517,21 +6472,7 @@ match cmd {
                 let _ = tx.send(CtrlReq::ShowOptions(rtx));
             }
             if let Ok(text) = rrx.recv().map(|text| scope_listing(text)) {
-                // Extract values only (each line is "option_name value")
-                let values_only: String = text.lines()
-                    .filter_map(|line| {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() { return None; }
-                        // Split at first space: name value
-                        if let Some(pos) = trimmed.find(' ') {
-                            Some(&trimmed[pos + 1..])
-                        } else {
-                            Some(trimmed) // option with no value
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let output = if values_only.is_empty() { String::new() } else { format!("{}\n", values_only) };
+                let output = crate::server::options::values_of_listing(&text);
                 if persistent {
                     let _ = tx.send(CtrlReq::ShowTextPopup("show-options".to_string(), output));
                 } else {
@@ -8734,8 +8675,7 @@ fn dispatch_control_command(
         }
         "show-options" | "show" | "show-window-options" | "showw"
         | "show-option" | "show-window-option" => {
-            // `-F` makes the whole line, so it is answered before the rest.
-            if let Some(output) = show_options_format(cmd, args, tx) {
+            if let Some(output) = show_options_reply(cmd, args, tx) {
                 let _ = resp_tx.send(match output.strip_prefix("ERROR: ") {
                     Some(error) => format!("\u{0001}ERR\u{0001}{}", error.trim_end_matches('\n')),
                     None => output.strip_suffix('\n').unwrap_or(&output).to_string(),
@@ -8752,61 +8692,6 @@ fn dispatch_control_command(
             // pane-colours has a window, a pane and the global table (#980).
             if let Some(output) = pane_colours_show(args, tx) {
                 let _ = resp_tx.send(output);
-                return true;
-            }
-            // Pane scope (#580): list a pane's `set-option -p` options.
-            if combined_has2('p') {
-                let raw_t = extract_flag_value(&args, "-t")
-                    .map(|s| s.trim_matches('"').to_string())
-                    .unwrap_or_default();
-                let raw = pane_scope_target(raw_t.clone());
-                let _ = tx.send(CtrlReq::ShowPaneOptions(raw, rtx));
-                let reply = rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or_default();
-                // #647 (WIN-02): a named query answers with that one option,
-                // and `-v` answers with the value alone, the same as every
-                // other scope. Without this the attached route repeated the
-                // whole pane store.
-                let name = args.iter()
-                    .filter(|a| !a.starts_with('-'))
-                    .copied()
-                    .last();
-                // Same split as the one-shot route: `@name` inherits from the
-                // user option store (#728).
-                let inherited = |n: &str| -> Option<String> {
-                    let (frtx, frrx) = mpsc::channel::<String>();
-                    // A pane drawing option psmux keeps global only (#1175)
-                    // inherits the global value.
-                    if n.starts_with('@')
-                        || (crate::pane_style::is_name(n)
-                            && !crate::server::options::is_window_option(n))
-                    {
-                        let _ = tx.send(CtrlReq::ShowOptionValue(frtx, n.to_string()));
-                    } else {
-                        let _ = tx.send(CtrlReq::ShowWindowOptionValue(
-                            frtx,
-                            n.to_string(),
-                            raw_t.clone(),
-                        ));
-                    }
-                    frrx.recv_timeout(Duration::from_millis(2000)).ok()
-                        .filter(|v| !v.is_empty())
-                };
-                let out = match name {
-                    Some(name) => crate::server::options::pane_option_query_reply(
-                        &reply,
-                        name,
-                        combined_has2('v'),
-                        combined_has2('A'),
-                        combined_has2('q'),
-                        inherited,
-                    ),
-                    // #655: `-A` adds the inherited entries here too, so the
-                    // command prompt and the CLI print the same listing.
-                    None => crate::server::options::render_pane_options(
-                        &reply, combined_has2('A'), inherited,
-                    ),
-                };
-                let _ = resp_tx.send(out.trim_end_matches('\n').to_string());
                 return true;
             }
             let value_only = combined_has2('v');
@@ -8993,16 +8878,8 @@ fn dispatch_control_command(
                     text
                 };
                 if value_only && !has_opt_name {
-                    // Strip option names, keep values only
-                    let values_only: String = text.lines()
-                        .filter_map(|line| {
-                            let t = line.trim();
-                            if t.is_empty() { return None; }
-                            if let Some(pos) = t.find(' ') { Some(&t[pos + 1..]) } else { Some(t) }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let _ = resp_tx.send(values_only);
+                    let values = crate::server::options::values_of_listing(&text);
+                    let _ = resp_tx.send(values.trim_end_matches('\n').to_string());
                 } else if let Some(t) = array_name
                     .as_deref()
                     .and_then(|n| show_array_text(n, value_only, aliases, tx))

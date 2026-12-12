@@ -1,10 +1,10 @@
-//! `show-options -F format`: one line per option, the format expanded with
-//! the `option_*` variables (cmd-show-options.c:185-258 at tag 3.8).
+//! The `show-options` command line, and the replies that are made from the
+//! options read as name, array key and value apart: `-F format`, where one
+//! line per option is the format expanded with the `option_*` variables
+//! (cmd-show-options.c:185-258 at tag 3.8), the pane scope (`-p`) and hooks
+//! (`-H`, or a hook's name).
 //!
-//! Without `-F` the two connection handlers keep building their `name value`
-//! lines themselves. With it the same options are read here as name, array
-//! key and value apart, because a value that holds a newline, a space or a
-//! quote cannot be told from the rest of a finished line.
+//! The two connection handlers build the other `name value` lines themselves.
 
 use super::option_catalog::{self, OptionType};
 use super::options;
@@ -12,10 +12,10 @@ use crate::format::ShownOption;
 use crate::option_array::{ArrayKey, OptionArray};
 use crate::types::AppState;
 
-/// A parsed `show-options` or `show-window-options` command line with `-F`.
+/// A parsed `show-options` or `show-window-options` command line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct ShowFormatRequest {
-    pub template: String,
+pub(crate) struct ShowRequest {
+    pub template: Option<String>,
     pub name: Option<String>,
     /// The raw `-t` value.
     pub target: String,
@@ -26,42 +26,42 @@ pub(crate) struct ShowFormatRequest {
     pub inherited: bool,
     pub values_only: bool,
     pub quiet: bool,
-    /// The options a bare `show-options` lists, in its order. The caller
-    /// fills them in from that listing (see [`listed_names`]).
-    pub listed: Vec<String>,
+    pub hooks: bool,
+    /// The options a bare `show-options` lists, as the lines it prints for
+    /// them without -g or -A. The caller fills them in.
+    pub listing: String,
 }
 
-impl ShowFormatRequest {
-    /// The flags in `args`, or `None` without `-F`. The last `-F` counts, as
-    /// args_get takes the last value (arguments.c). Flags after the option
-    /// name are read too, as the rest of `show-options` does: tmux refuses
-    /// them, but `show-options -v <name> -t <target>` is a common spelling.
-    pub(crate) fn parse(command: &str, args: &[&str]) -> Option<Self> {
-        let mut request = ShowFormatRequest {
+impl ShowRequest {
+    /// `args` read as tmux's getopt reads them, with its errors. The last `-F`
+    /// counts, as args_get takes the last value (arguments.c). Flags after the
+    /// option name are read too: tmux refuses them, but
+    /// `show-options -v <name> -t <target>` is a common spelling here.
+    pub(crate) fn parse(command: &str, args: &[&str]) -> Result<Self, String> {
+        let mut request = ShowRequest {
             window: matches!(command, "show-window-options" | "showw" | "show-window-option"),
             name: crate::cli::first_operand(command, args).map(str::to_string),
             ..Default::default()
         };
-        let mut template = None;
+        let mut operands = 0;
         let mut words = args.iter();
         while let Some(word) = words.next() {
             if *word == "--" {
+                operands += words.len();
                 break;
             }
             let Some(letters) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) else {
+                operands += 1;
                 continue;
             };
             for (at, letter) in letters.char_indices() {
                 match letter {
                     'F' | 't' => {
                         let rest = &letters[at + 1..];
-                        let value = if rest.is_empty() {
-                            words.next().copied().unwrap_or_default()
-                        } else {
-                            rest
-                        };
+                        let value = if rest.is_empty() { words.next().copied() } else { Some(rest) };
+                        let value = value.ok_or_else(|| format!("-{} expects an argument", letter))?;
                         if letter == 'F' {
-                            template = Some(value.to_string());
+                            request.template = Some(value.to_string());
                         } else {
                             request.target = value.trim_matches('"').to_string();
                         }
@@ -69,21 +69,34 @@ impl ShowFormatRequest {
                     }
                     'A' => request.inherited = true,
                     'g' => request.global = true,
+                    'H' => request.hooks = true,
                     'p' => request.pane = true,
                     'q' => request.quiet = true,
                     's' => request.server = true,
                     'v' => request.values_only = true,
                     'w' => request.window = true,
-                    _ => {}
+                    _ => return Err(format!("unknown flag -{}", letter)),
                 }
             }
         }
-        request.template = template?;
-        Some(request)
+        if operands > 1 {
+            return Err("too many arguments (need at most 1)".to_string());
+        }
+        Ok(request)
     }
 
-    /// Whether this asks for the session listing, whose names the caller has
-    /// to supply in `listed`.
+    /// Whether [`render`] makes the reply.
+    pub(crate) fn is_rendered(&self) -> bool {
+        self.template.is_some()
+            || self.pane
+            || match &self.name {
+                Some(name) => is_hook(name.split('[').next().unwrap_or_default()),
+                None => self.hooks,
+            }
+    }
+
+    /// Whether this asks for the session listing, which the caller has to
+    /// supply in `listing`.
     pub(crate) fn lists_session(&self) -> bool {
         self.name.is_none() && !self.pane && !self.window && !self.server
     }
@@ -92,7 +105,7 @@ impl ShowFormatRequest {
 /// The options a `show-options` listing names, each once and in its order: an
 /// array prints a line per element, and a value with a newline in it leaves
 /// lines that name no option.
-pub(crate) fn listed_names(listing: &str) -> Vec<String> {
+fn listed_names(listing: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in listing.lines() {
         let word = line.split(' ').next().unwrap_or_default();
@@ -107,8 +120,21 @@ pub(crate) fn listed_names(listing: &str) -> Vec<String> {
     names
 }
 
+/// Whether a command line is `show-options -q`, which hides a target that
+/// names nothing (cmd-show-options.c:106 and :138) and an option that is
+/// not there, but not a wrong flag.
+pub(crate) fn is_quiet(command: &str, args: &[&str]) -> bool {
+    matches!(
+        command,
+        "show-options" | "show" | "show-option" | "show-window-options" | "showw" | "show-window-option"
+    ) && ShowRequest::parse(command, args).is_ok_and(|request| request.quiet)
+}
+
 /// The reply: a line per option, nothing when none matches, or `ERROR: ...`.
-pub(crate) fn render(app: &AppState, request: &ShowFormatRequest) -> String {
+pub(crate) fn render(app: &AppState, request: &ShowRequest) -> String {
+    if request.template.is_none() && request.lists_session() {
+        return session_listing_with_hooks(app, request);
+    }
     let shown = match &request.name {
         Some(name) => named(app, request, name),
         None => listing(app, request),
@@ -116,19 +142,69 @@ pub(crate) fn render(app: &AppState, request: &ShowFormatRequest) -> String {
     match shown {
         Ok(entries) => entries
             .into_iter()
-            .map(|entry| {
-                let line = crate::format::with_shown_option(entry, || {
-                    crate::format::expand_format_untimed(&request.template, app)
-                });
-                line + "\n"
+            .map(|entry| match &request.template {
+                Some(template) => {
+                    let line = crate::format::with_shown_option(entry, || {
+                        crate::format::expand_format_untimed(template, app)
+                    });
+                    line + "\n"
+                }
+                None => plain_line(&entry),
             })
             .collect(),
+        Err(_) if request.quiet => String::new(),
         Err(error) => format!("ERROR: {}\n", error),
     }
 }
 
+/// `show-options -H` of the session: the lines the connection handlers print
+/// without -H, then the hooks.
+fn session_listing_with_hooks(app: &AppState, request: &ShowRequest) -> String {
+    let mut text = if request.global || request.inherited {
+        options::scope_session_listing(app, &request.listing, request.global, request.inherited)
+    } else {
+        request.listing.clone()
+    };
+    let table = if request.global {
+        options::UserOptionTable::GlobalSession
+    } else {
+        options::UserOptionTable::Session { inherited: false }
+    };
+    text += &options::render_user_option_listing(app, table, false);
+    if request.values_only {
+        text = options::values_of_listing(&text);
+    }
+    for hook in hook_entries(app, request) {
+        text += &plain_line(&hook);
+    }
+    text
+}
+
+/// The line without `-F`, `name[key]* value` or the value alone with `-v`, as
+/// the rest of `show-options` writes it.
+fn plain_line(option: &ShownOption) -> String {
+    if option.values_only {
+        return if option.has_value { format!("{}\n", option.value) } else { String::new() };
+    }
+    let key = option.key.as_ref().map(|key| format!("[{}]", key)).unwrap_or_default();
+    let mark = if option.inherited { "*" } else { "" };
+    if !option.has_value {
+        return format!("{}{}\n", option.name, mark);
+    }
+    let value = if option.is_hook || option.name == crate::pane_colours::OPTION || !(option.is_user || option.is_array) {
+        option.value.clone()
+    } else if option.value.is_empty() {
+        "''".to_string()
+    } else if option.is_user {
+        crate::util::quote_arg_if_needed(&option.value)
+    } else {
+        crate::option_array::show_value(&option.value)
+    };
+    format!("{}{}{} {}\n", option.name, key, mark, value)
+}
+
 /// One option by name (cmd-show-options.c:118-177).
-fn named(app: &AppState, request: &ShowFormatRequest, argument: &str) -> Result<Vec<ShownOption>, String> {
+fn named(app: &AppState, request: &ShowRequest, argument: &str) -> Result<Vec<ShownOption>, String> {
     let invalid = || {
         if request.quiet {
             Ok(Vec::new())
@@ -151,9 +227,36 @@ fn named(app: &AppState, request: &ShowFormatRequest, argument: &str) -> Result<
     table_option(app, request, base, key)
 }
 
-/// A bare listing: the table options, then the `@name` ones of the one table
-/// the flags pick (cmd_show_options_all).
-fn listing(app: &AppState, request: &ShowFormatRequest) -> Result<Vec<ShownOption>, String> {
+/// A bare listing: the table options, the `@name` ones of the one table the
+/// flags pick, and the hooks with `-H` (cmd_show_options_all).
+fn listing(app: &AppState, request: &ShowRequest) -> Result<Vec<ShownOption>, String> {
+    let mut entries = options_listing(app, request)?;
+    if request.hooks && !request.server {
+        entries.extend(hook_entries(app, request));
+    }
+    Ok(entries)
+}
+
+fn hook_entries(app: &AppState, request: &ShowRequest) -> Vec<ShownOption> {
+    let scope = crate::show_hooks::ShowHooksArgs {
+        global: request.global,
+        window: request.window,
+        pane: request.pane,
+        name: None,
+    };
+    let mut entries = Vec::new();
+    for name in scope.listed(&app.hooks, request.inherited) {
+        let commands = hook_items(app, name);
+        let parent = commands.is_empty() && !request.global;
+        entries.extend(array_entries(request, name, None, commands, parent));
+    }
+    for entry in &mut entries {
+        entry.is_hook = true;
+    }
+    entries
+}
+
+fn options_listing(app: &AppState, request: &ShowRequest) -> Result<Vec<ShownOption>, String> {
     let mut entries = Vec::new();
     if request.server {
         for name in option_catalog::server_option_names() {
@@ -194,8 +297,8 @@ fn listing(app: &AppState, request: &ShowFormatRequest) -> Result<Vec<ShownOptio
         entries.extend(table.into_iter().flat_map(|table| user_entries(request, table)));
         return Ok(entries);
     }
-    for name in &request.listed {
-        entries.extend(table_option(app, request, name, None)?);
+    for name in listed_names(&request.listing) {
+        entries.extend(table_option(app, request, &name, None)?);
     }
     let table = if request.global { &app.global_session_user_options } else { &app.session_user_options };
     entries.extend(user_entries(request, table));
@@ -204,7 +307,7 @@ fn listing(app: &AppState, request: &ShowFormatRequest) -> Result<Vec<ShownOptio
 
 /// The `@name` option in the table the flags pick, and whether it comes from
 /// that table's parent (`-A`).
-fn user_option(app: &AppState, request: &ShowFormatRequest, name: &str) -> Result<Option<(String, bool)>, String> {
+fn user_option(app: &AppState, request: &ShowRequest, name: &str) -> Result<Option<(String, bool)>, String> {
     use options::UserOptionTable as Table;
     let inherited = request.inherited;
     let table = if request.server {
@@ -242,7 +345,7 @@ fn user_option(app: &AppState, request: &ShowFormatRequest, name: &str) -> Resul
 /// An option of the options table: one entry, or one per element of an array.
 fn table_option(
     app: &AppState,
-    request: &ShowFormatRequest,
+    request: &ShowRequest,
     name: &str,
     key: Option<ArrayKey>,
 ) -> Result<Vec<ShownOption>, String> {
@@ -276,12 +379,11 @@ fn table_option(
         return Ok(array_entries(request, name, key, items, parent));
     }
     if is_hook(name) {
-        let commands = app.hooks.get(name).map(Vec::as_slice).unwrap_or_default();
-        let items = commands
-            .iter()
-            .enumerate()
-            .map(|(index, command)| (ArrayKey::Index(index as u32), command.clone()))
-            .collect();
+        let items = hook_items(app, name);
+        // An empty hook is in the global options only.
+        if items.is_empty() && !request.global && !request.inherited {
+            return Ok(Vec::new());
+        }
         return Ok(array_entries(request, name, key, items, false));
     }
     let Some((value, parent)) = scalar(app, request, name)? else {
@@ -301,7 +403,7 @@ fn table_option(
 
 /// The value of an option that is no array, and whether the table asked for
 /// inherits it (marked with `-A` only, as tmux looks at the parent only then).
-fn scalar(app: &AppState, request: &ShowFormatRequest, name: &str) -> Result<Option<(String, bool)>, String> {
+fn scalar(app: &AppState, request: &ShowRequest, name: &str) -> Result<Option<(String, bool)>, String> {
     if request.pane && options::PANE_OPTION_NAMES.contains(&name) {
         let pane = target_pane(app, request)?;
         if let Some(value) = pane.pane_options.get(name) {
@@ -355,6 +457,17 @@ fn scalar(app: &AppState, request: &ShowFormatRequest, name: &str) -> Result<Opt
     Ok(Some((options::get_option_value(app, name), false)))
 }
 
+/// A hook's commands. psmux keeps them in one table, whatever scope set-hook
+/// was given, so none is marked as inherited.
+fn hook_items(app: &AppState, name: &str) -> Vec<(ArrayKey, String)> {
+    let commands = app.hooks.get(name).map(Vec::as_slice).unwrap_or_default();
+    commands
+        .iter()
+        .enumerate()
+        .map(|(index, command)| (ArrayKey::Index(index as u32), command.clone()))
+        .collect()
+}
+
 fn array_items(array: &OptionArray) -> Vec<(ArrayKey, String)> {
     array.iter().map(|(key, value)| (key.clone(), value.to_string())).collect()
 }
@@ -362,7 +475,7 @@ fn array_items(array: &OptionArray) -> Vec<(ArrayKey, String)> {
 /// An array's entries (cmd-show-options.c:200-217): the one element asked
 /// for, set or not, else each element, else one entry with no value.
 fn array_entries(
-    request: &ShowFormatRequest,
+    request: &ShowRequest,
     name: &str,
     key: Option<ArrayKey>,
     items: Vec<(ArrayKey, String)>,
@@ -394,7 +507,7 @@ fn array_entries(
 }
 
 fn user_entry(
-    request: &ShowFormatRequest,
+    request: &ShowRequest,
     name: &str,
     key: Option<ArrayKey>,
     value: String,
@@ -415,7 +528,7 @@ fn user_entry(
 
 /// The `@name` options of one table, sorted by name as tmux's option tree is.
 fn user_entries(
-    request: &ShowFormatRequest,
+    request: &ShowRequest,
     table: &std::collections::HashMap<String, String>,
 ) -> Vec<ShownOption> {
     let mut entries: Vec<_> = table.iter().filter(|(name, _)| name.starts_with('@')).collect();
@@ -462,17 +575,17 @@ pub(crate) fn is_string_option(name: &str) -> bool {
 
 /// The pane part of the target: the connection has already focused the pane a
 /// `session:window.pane` names, so only a bare id is left to look up.
-fn pane_target(request: &ShowFormatRequest) -> &str {
+fn pane_target(request: &ShowRequest) -> &str {
     let target = request.target.trim();
     let is_id = target.trim_start_matches('%').parse::<usize>().is_ok();
     if request.pane && !is_id { "" } else { target }
 }
 
-fn target_window(app: &AppState, request: &ShowFormatRequest) -> Result<usize, String> {
+fn target_window(app: &AppState, request: &ShowRequest) -> Result<usize, String> {
     options::resolve_option_target_window(app, &request.target)
 }
 
-fn target_pane<'a>(app: &'a AppState, request: &ShowFormatRequest) -> Result<&'a crate::types::Pane, String> {
+fn target_pane<'a>(app: &'a AppState, request: &ShowRequest) -> Result<&'a crate::types::Pane, String> {
     let (window_id, pane_id) = crate::pane_colours::find_pane(app, pane_target(request))?;
     let mut found = None;
     if let Some(window) = app.windows.iter().find(|window| window.id == window_id) {

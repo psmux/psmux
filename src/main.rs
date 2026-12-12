@@ -116,9 +116,6 @@ use crate::client::run_remote;
 /// unbreak (#618).
 pub(crate) const SET_OPTION_CLI_FLAGS: &str = "aFgopqstuUw";
 
-/// Boolean flags the CLI accepts for show-options and friends. tmux 3.8 uses
-/// "AgF:Hpqst:vw" (cmd-show-options.c); psmux has no -H (hooks-only listing).
-pub(crate) const SHOW_OPTIONS_CLI_FLAGS: &str = "Agpqsvw";
 use crate::ssh_input::{send_mouse_enable, InputSource};
 
 /// Convert a ratatui Color to an ANSI SGR escape sequence.
@@ -1250,6 +1247,17 @@ pub(crate) fn missing_session_cli_wording(cmd: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether the command line is `show-options -q`, which says nothing about a
+/// target that names nothing.
+fn quiet_show_options(args: &[String], command_index: Option<usize>) -> bool {
+    command_index.is_some_and(|index| {
+        // Up to the `;` of a command list.
+        let words: Vec<&str> =
+            args[index + 1..].iter().map(String::as_str).take_while(|word| *word != ";").collect();
+        crate::server::show_format::is_quiet(&args[index], &words)
+    })
+}
+
 fn process_command_index(args: &[String]) -> Option<usize> {
     let mut i = 1;
     while i < args.len() {
@@ -1957,6 +1965,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // session '<ns>__NAME'".
                 if let Some(wording) = command_index.and_then(|i| missing_session_cli_wording(&args[i])) {
                     if !std::path::Path::new(&crate::paths::port_file(&port_file_base)).exists() {
+                        if quiet_show_options(&args, command_index) {
+                            std::process::exit(0);
+                        }
                         eprintln!("psmux: {}: {}", wording, session);
                         std::process::exit(1);
                     }
@@ -2071,7 +2082,10 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
         | "choose-buffer" | "chooseb" | "choose-client"
         | "find-window" | "findw")
     {
-        cli_validate_window_pane_target(l_socket_name.as_deref(), target_from_context);
+        // The server answers a `show-options -q` whose target is not there.
+        if !quiet_show_options(&args, command_index) {
+            cli_validate_window_pane_target(l_socket_name.as_deref(), target_from_context);
+        }
     } else if let Some(full) = env::var("PSMUX_TARGET_FULL")
         .ok()
         // Only a -t on this command line: an inherited PSMUX_TARGET_FULL is
@@ -5652,39 +5666,12 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
             // TCP paths did not.
             "show-options" | "show" | "show-window-options" | "showw"
             | "show-option" | "show-window-option" => {
-                // Issue #553: reject flags psmux does not implement instead
-                // of silently accepting them (tmux: "unknown flag -Z", rc 1).
-                // Accepted: -A -g -p -q -s -v -w plus -F <format> and
-                // -t <target>. Option names (@x, status-style) never start
-                // with '-'.
-                {
-                    let mut j = 1;
-                    while j < cmd_args.len() {
-                        let a = cmd_args[j].as_str();
-                        // `--` ends option parsing: whatever follows is the
-                        // option name, dashes and all (#583; tmux accepts
-                        // `show -qv -t S -- @k` at rc 0).
-                        if a == "--" { break; }
-                        if a == "-t" { j += 2; continue; }
-                        if a.starts_with('-') && a.len() > 1 {
-                            for (at, ch) in a[1..].char_indices() {
-                                // The rest of the word is the format, or the
-                                // next word is.
-                                if ch == 'F' {
-                                    if at + 2 == a.len() { j += 1; }
-                                    break;
-                                }
-                                // 'p' = pane scope (#580), forwarded as-is.
-                                // 's' = server scope (#618); the server narrows
-                                // a bare listing to the server options.
-                                if !SHOW_OPTIONS_CLI_FLAGS.contains(ch) {
-                                    eprintln!("psmux: show-options: unknown flag -{}", ch);
-                                    std::process::exit(1);
-                                }
-                            }
-                        }
-                        j += 1;
-                    }
+                // Issue #553: a wrong flag is refused here, and by the server
+                // for the other routes.
+                let words: Vec<&str> = cmd_args[1..].iter().map(|s| s.as_str()).collect();
+                if let Err(error) = crate::server::show_format::ShowRequest::parse(cmd, &words) {
+                    eprintln!("psmux: show-options: {}", error);
+                    std::process::exit(1);
                 }
                 // Quoted, so a format with spaces stays one argument.
                 let cmd_str = crate::util::quoted_wire_line(&cmd_args);

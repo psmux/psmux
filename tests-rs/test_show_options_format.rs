@@ -46,7 +46,7 @@ fn running(lines: &[&str]) -> AppState {
 /// The reply to `show-options <flags> -F <format> [name]`.
 fn show_with(app: &AppState, format: &str, flags: &[&str], name: &[&str]) -> String {
     let args: Vec<&str> = flags.iter().chain(&["-F", format]).chain(name).copied().collect();
-    render(app, &ShowFormatRequest::parse("show-options", &args).expect("-F was given"))
+    render(app, &ShowRequest::parse("show-options", &args).unwrap())
 }
 
 fn show(app: &AppState, flags: &[&str], name: &str) -> String {
@@ -166,9 +166,9 @@ fn a_listing_prints_the_options_of_the_table_asked_for() {
     let app = running(&["set -g @g G", "set @s S", "set -s @v V", "set -w @w W", "set -gw @gw GW", "set -w remain-on-exit on"]);
     let names = |flags: &[&str]| -> Vec<String> {
         let args: Vec<&str> = flags.iter().chain(&["-F", "#{option_name}"]).copied().collect();
-        let mut request = ShowFormatRequest::parse("show-options", &args).unwrap();
+        let mut request = ShowRequest::parse("show-options", &args).unwrap();
         if request.lists_session() {
-            request.listed = listed_names("status-left \"[#S]\nmouse trap\" \nmouse on\nupdate-environment[0] A\nupdate-environment[1] B\n@g G\n");
+            request.listing = "status-left \"[#S]\nmouse trap\" \nmouse on\nupdate-environment[0] A\nupdate-environment[1] B\n@g G\n".to_string();
         }
         let mut names: Vec<String> = render(&app, &request).lines().map(str::to_string).collect();
         names.dedup();
@@ -212,19 +212,19 @@ fn a_value_with_a_newline_stays_one_entry() {
 
 #[test]
 fn the_flags_are_read_before_and_after_the_name() {
-    let parse = |args: &[&str]| ShowFormatRequest::parse("show-options", args);
-    assert_eq!(parse(&["-g", "status"]), None);
-    assert_eq!(parse(&["-g", "--", "-F"]), None);
+    let parse = |args: &[&str]| ShowRequest::parse("show-options", args);
+    assert_eq!(parse(&["-g", "status"]).unwrap().template, None);
+    assert_eq!(parse(&["-g", "--", "-F"]).unwrap().name.as_deref(), Some("-F"));
     for args in [&["-g", "-F", "x", "status"][..], &["-gF", "x", "status"], &["-gFx", "status"], &["-F", "a", "-gF", "x", "--", "status"], &["status", "-g", "-F", "x"]] {
         let request = parse(args).unwrap();
-        assert_eq!((request.template.as_str(), request.name.as_deref(), request.global), ("x", Some("status"), true), "{args:?}");
+        assert_eq!((request.template.as_deref(), request.name.as_deref(), request.global), (Some("x"), Some("status"), true), "{args:?}");
         assert!(!request.window && !request.values_only);
     }
     // A format that looks like flags is not read as flags.
     let request = parse(&["-F", "-wvs", "-t", "a:1", "@x"]).unwrap();
-    assert_eq!((request.template.as_str(), request.target.as_str()), ("-wvs", "a:1"));
+    assert_eq!((request.template.as_deref(), request.target.as_str()), (Some("-wvs"), "a:1"));
     assert!(!request.window && !request.values_only && !request.server);
-    assert!(ShowFormatRequest::parse("showw", &["-F", "x"]).unwrap().window);
+    assert!(ShowRequest::parse("showw", &["-F", "x"]).unwrap().window);
 }
 
 #[test]
@@ -287,4 +287,64 @@ fn every_tmux_option_has_the_type_tmux_gives_it() {
         };
         assert_eq!(is_string_option(&table_name), STRINGS.contains(&table_name.as_str()), "{name}");
     }
+}
+
+/// The errors of args_parse (arguments.c), for every route.
+#[test]
+fn a_wrong_command_line_is_refused() {
+    let parse = |args: &[&str]| ShowRequest::parse("show-options", args).map(|_| ());
+    assert_eq!(parse(&["-Z"]), Err("unknown flag -Z".to_string()));
+    assert_eq!(parse(&["-gqZ", "status"]), Err("unknown flag -Z".to_string()));
+    assert_eq!(parse(&["-g", "-F"]), Err("-F expects an argument".to_string()));
+    assert_eq!(parse(&["-gt"]), Err("-t expects an argument".to_string()));
+    let too_many = Err("too many arguments (need at most 1)".to_string());
+    assert_eq!(parse(&["-g", "status", "mouse"]), too_many);
+    assert_eq!(parse(&["status", "--", "mouse"]), too_many);
+    assert_eq!(parse(&["-v", "status", "-t", "s"]), Ok(()), "flags after the name");
+    assert!(is_quiet("show", &["-gq", "nosuch"]));
+    assert!(!is_quiet("show", &["-q", "-Z"]), "-q does not hide a wrong flag");
+    assert!(!is_quiet("list-windows", &["-q"]));
+}
+
+fn plain(app: &AppState, args: &[&str]) -> String {
+    render(app, &ShowRequest::parse("show-options", args).unwrap())
+}
+
+/// `-H` adds the hooks of the scope to a listing (cmd_show_options_all).
+#[test]
+fn capital_h_lists_the_hooks_too() {
+    let app = running(&[
+        "set-hook -g after-new-window 'display-message a'",
+        "set-hook -ga after-new-window 'display-message b'",
+        "set-hook -gw window-resized 'display-message w'",
+        "set -w @w W",
+    ]);
+    assert_eq!(
+        plain(&app, &["-H"]),
+        "after-new-window[0] display-message a\nafter-new-window[1] display-message b\n"
+    );
+    assert_eq!(plain(&app, &["-Hv"]), "display-message a\ndisplay-message b\n");
+    assert_eq!(plain(&app, &["-wH"]), "@w W\nwindow-resized[0] display-message w\n");
+    let global = plain(&app, &["-gH"]);
+    assert!(global.starts_with("after-bind-key\nafter-capture-pane\n"), "{global}");
+    assert!(global.contains("\nafter-new-window[1] display-message b\nafter-paste-buffer\n"));
+    assert!(!global.contains("window-resized"));
+    let inherited = plain(&app, &["-AH"]);
+    assert!(inherited.starts_with("after-bind-key*\n") && inherited.contains("\nafter-new-window[0] display-message a\n"));
+    assert!(!plain(&app, &["-gHv"]).contains("after-"), "an empty hook has no value to print");
+    assert!(!plain(&app, &["-sH"]).contains("display-message"), "no hook is a server option");
+    assert_eq!(
+        plain(&app, &["-wH", "-F", "#{option_name}|#{option_is_hook}"]),
+        "@w|0\nwindow-resized|1\n"
+    );
+}
+
+/// A hook is an option, so its name works without -H.
+#[test]
+fn a_hook_is_shown_by_name() {
+    let app = running(&["set-hook -g after-new-window 'display-message a'"]);
+    assert_eq!(plain(&app, &["-g", "after-new-window"]), "after-new-window[0] display-message a\n");
+    assert_eq!(plain(&app, &["-gv", "after-new-window[0]"]), "display-message a\n");
+    assert_eq!(plain(&app, &["-g", "after-kill-pane"]), "after-kill-pane\n");
+    assert_eq!(plain(&app, &["after-kill-pane"]), "", "an empty hook is a global option");
 }

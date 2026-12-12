@@ -155,7 +155,7 @@ fn set(app: &mut AppState, target: &str, name: &str, value: &str) -> String {
     apply_set_pane_option(app, target, name, value, false, false, false, false)
 }
 
-/// What the server's `ShowPaneOptions` reply carries for one pane.
+/// The pane's own value of one option.
 fn own(app: &AppState, id: usize, name: &str) -> Option<String> {
     let (w, pos) = crate::tree::find_pane_by_id_global(app, id)?;
     crate::tree::get_nth_pane(&app.windows[w].root, pos)?
@@ -332,36 +332,98 @@ fn a_catalog_name_psmux_does_not_keep_per_pane_is_still_refused() {
 // SHOW-OPTIONS -p <name>
 // ─────────────────────────────────────────────────────────────────────────
 
+/// The reply to `show-options <words>`.
+fn show(app: &AppState, words: &[&str]) -> String {
+    use crate::server::show_format::{render, ShowRequest};
+    render(app, &ShowRequest::parse("show-options", words).unwrap())
+}
+
 #[test]
 fn query_of_a_missing_user_option_is_invalid_option_unless_quiet() {
-    let none = |_: &str| -> Option<String> { None };
+    let app = app_with_windows(&[&[1]]);
     assert_eq!(
-        pane_option_query_reply("", "@omx_team_pane_owner_id", true, false, false, none),
+        show(&app, &["-p", "-v", "@omx_team_pane_owner_id"]),
         "ERROR: invalid option: @omx_team_pane_owner_id\n"
     );
-    assert_eq!(pane_option_query_reply("", "@omx_team_pane_owner_id", true, false, true, none), "");
+    assert_eq!(show(&app, &["-p", "-qv", "@omx_team_pane_owner_id"]), "");
 }
 
 #[test]
 fn query_of_an_owned_user_option_prints_the_value() {
-    let none = |_: &str| -> Option<String> { None };
-    let listing = "@a xy\n@omx_team_pane_owner_id 1";
-    assert_eq!(pane_option_query_reply(listing, "@omx_team_pane_owner_id", true, false, true, none), "1\n");
-    assert_eq!(pane_option_query_reply(listing, "@a", false, false, false, none), "@a xy\n");
+    let mut app = app_with_windows(&[&[1, 3]]);
+    set(&mut app, "%1", "@a", "xy");
+    set(&mut app, "%1", "@omx_team_pane_owner_id", "1");
+    assert_eq!(show(&app, &["-p", "-qv", "@omx_team_pane_owner_id"]), "1\n");
+    assert_eq!(show(&app, &["-p", "-t", "%1", "@a"]), "@a xy\n");
+    assert_eq!(show(&app, &["-p", "-t", "%3", "@a"]), "ERROR: invalid option: @a\n");
 }
 
+/// tmux 3.8: the parents of a pane's table are its window's and the global
+/// window one (window.c:438 and :1444 at 3.8), never the session's.
 #[test]
-fn query_with_a_inherits_the_parent_value() {
-    // tmux: `show -pvA -t %1 @x` prints the window/global value.
-    let parent = |_: &str| -> Option<String> { Some("W".to_string()) };
-    assert_eq!(pane_option_query_reply("", "@x", true, true, false, parent), "W\n");
+fn query_with_a_inherits_from_the_window_tables_only() {
+    let mut app = app_with_windows(&[&[1], &[2]]);
+    for line in ["set -w @w W", "set -gw @gw GW", "set @s S", "set -g @g G", "set -s @v V"] {
+        crate::config::parse_config_line(&mut app, line);
+    }
+    assert_eq!(show(&app, &["-pA", "@w"]), "@w* W\n");
+    assert_eq!(show(&app, &["-pAv", "@w"]), "W\n");
+    assert_eq!(show(&app, &["-pA", "@gw"]), "@gw* GW\n");
+    assert_eq!(show(&app, &["-pA", "-t", "%2", "@w"]), "ERROR: invalid option: @w\n");
+    for name in ["@s", "@g", "@v"] {
+        assert_eq!(show(&app, &["-pA", name]), format!("ERROR: invalid option: {name}\n"));
+        assert_eq!(show(&app, &["-pqA", name]), "");
+    }
+    assert_eq!(show(&app, &["-ps", "@v"]), "@v V\n", "-s comes before -p");
 }
 
+/// Issue #647 (WIN-02): `show-options -p -v` prints the value alone, so a
+/// script can compare it with `on`, and a pane option that is not set on the
+/// pane prints nothing at exit 0, or with -A the inherited value and a `*`.
 #[test]
-fn query_of_a_missing_catalog_option_still_prints_nothing() {
-    // The #647 contract for remain-on-exit is unchanged.
-    let none = |_: &str| -> Option<String> { None };
-    assert_eq!(pane_option_query_reply("", "remain-on-exit", true, false, false, none), "");
+fn query_of_a_pane_option_of_the_table() {
+    let mut app = app_with_windows(&[&[1]]);
+    assert_eq!(show(&app, &["-p", "remain-on-exit"]), "");
+    assert_eq!(show(&app, &["-pA", "remain-on-exit"]), "remain-on-exit* off\n");
+    assert_eq!(show(&app, &["-pAv", "remain-on-exit"]), "off\n");
+    set(&mut app, "%1", "remain-on-exit", "failed");
+    set(&mut app, "%1", "@mouse-force", "on");
+    assert_eq!(show(&app, &["-pv", "remain-on-exit"]), "failed\n");
+    assert_eq!(show(&app, &["-p", "remain-on-exit"]), "remain-on-exit failed\n");
+    assert_eq!(show(&app, &["-pA", "remain-on-exit"]), "remain-on-exit failed\n");
+    assert_eq!(show(&app, &["-p", "-t", "%99", "remain-on-exit"]), "ERROR: can't find pane: %99\n");
+    assert_eq!(show(&app, &["-pq", "-t", "%99", "remain-on-exit"]), "");
+}
+
+/// Issue #655: `show -p` lists what the pane owns, and -A adds the pane
+/// options of the table it inherits, with a marker, and no user option.
+#[test]
+fn a_pane_listing_prints_the_pane_s_own_and_with_a_the_inherited() {
+    let mut app = app_with_windows(&[&[1]]);
+    crate::config::parse_config_line(&mut app, "set -w @w W");
+    crate::config::parse_config_line(&mut app, "set -w remain-on-exit on");
+    assert_eq!(show(&app, &["-p"]), "");
+    assert!(show(&app, &["-pA"]).starts_with("remain-on-exit* on\n"));
+    set(&mut app, "%1", "remain-on-exit", "failed");
+    set(&mut app, "%1", "@a", "x y");
+    assert_eq!(show(&app, &["-p"]), "@a \"x y\"\nremain-on-exit failed\n");
+    let all = show(&app, &["-pA"]);
+    assert!(all.starts_with("@a \"x y\"\nremain-on-exit failed\nremain-on-exit-format* "), "{all}");
+    assert_eq!(all.matches("remain-on-exit ").count(), 1);
+    assert!(!all.contains("@w"));
+}
+
+/// A name of another scope is read from the table it belongs to
+/// (options_scope_from_name), and a name of no table is refused.
+#[test]
+fn query_of_an_option_that_is_not_a_pane_option() {
+    let app = app_with_windows(&[&[1]]);
+    assert_eq!(show(&app, &["-p", "escape-time"]), format!("escape-time {}\n", app.escape_time_ms));
+    assert_eq!(show(&app, &["-p", "status-left-length"]), "");
+    assert_eq!(show(&app, &["-pA", "status-left-length"]), "status-left-length* 10\n");
+    assert_eq!(show(&app, &["-pA", "mode-keys"]), "mode-keys* emacs\n");
+    assert_eq!(show(&app, &["-p", "nosuch"]), "ERROR: invalid option: nosuch\n");
+    assert_eq!(show(&app, &["-pq", "nosuch"]), "");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
