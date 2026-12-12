@@ -182,7 +182,9 @@ fn prefix_defaults_n_is_next_window() {
 #[test]
 fn prefix_defaults_w_is_choose_tree() {
     let action = find_in_defaults("w").expect("'w' missing from PREFIX_DEFAULTS");
-    assert_eq!(action, "choose-tree",
+    // tmux 3.4 key-bindings.c: `bind w { choose-tree -Zw }`, which is what
+    // `list-keys -T prefix w` prints there and gastown reads with its args.
+    assert_eq!(action, "choose-tree -Zw",
         "gastown TestGetKeyBinding_CapturesDefaultBindingWithArgs expects choose-tree for 'w'");
 }
 
@@ -234,7 +236,7 @@ fn list_keys_offline_format_choose_tree() {
     let parts: Vec<&str> = line.split_whitespace().collect();
     // gastown splits on whitespace and takes everything from index 4 onward
     let cmd: Vec<&str> = parts[4..].to_vec();
-    assert_eq!(cmd, vec!["choose-tree"]);
+    assert_eq!(cmd, vec!["choose-tree", "-Zw"]);
 }
 
 #[test]
