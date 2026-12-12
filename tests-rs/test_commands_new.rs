@@ -1319,7 +1319,8 @@ fn parse_action_direct_commands() {
     assert!(matches!(parse_command_to_action("choose-tree -Zs"), Some(Action::SessionChooser)));
     assert!(matches!(parse_command_to_action("choose-tree -sZ"), Some(Action::SessionChooser)));
     assert!(matches!(parse_command_to_action("choose-tree -Zw"), Some(Action::WindowChooser)));
-    assert!(matches!(parse_command_to_action("choose-tree -F '#{s}'"), Some(Action::WindowChooser)));
+    // -F stays a whole command so its row format reaches the chooser (#1160).
+    assert!(matches!(parse_command_to_action("choose-tree -F '#{s}'"), Some(Action::Command(_))));
     assert!(matches!(parse_command_to_action("zoom-pane"), Some(Action::ZoomPane)));
     assert!(matches!(parse_command_to_action("resize-pane -Z"), Some(Action::ZoomPane)));
 }
