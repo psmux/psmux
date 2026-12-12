@@ -1,21 +1,23 @@
 # Issue #1161: `copy-mode -e` was accepted but ignored. In tmux, copy mode
-# entered with -e is left when a keyboard scroll (page-down, halfpage-down,
-# cursor-down, scroll-down) reaches the bottom of the history
-# (window-copy.c: window_copy_pagedown1 and the cursor-down / scroll-down
-# commands return CANCEL when scroll_exit && oy == 0). psmux stayed in copy
-# mode at scroll_position 0.
+# entered with -e is left when page-down, halfpage-down or scroll-down
+# reaches the bottom of the history with no selection (window-copy.c:
+# window_copy_pagedown1 and window_copy_cmd_scroll_down return CANCEL when
+# scroll_exit && oy == 0 && sel == NULL). cursor-down never exits. psmux
+# stayed in copy mode at scroll_position 0.
 #
 # Cases:
 #   A  copy-mode -eu, NPage            -> leaves copy mode
 #   B  copy-mode -eu, NPage twice      -> leaves copy mode (reporter's steps)
 #   C  copy-mode -eu, halfpage-down x3 -> leaves copy mode on reaching bottom
-#   D  copy-mode -e, cursor-up x3, cursor-down x3 -> leaves on reaching bottom
+#   D  copy-mode -e, cursor-up x3, cursor-down x3 -> stays (tmux: cursor-down never exits)
 #   E  copy-mode -e, scroll-up x3, scroll-down x3 -> leaves on reaching bottom
 #   F  copy-mode -eu, halfpage-down once (not yet bottom) -> still in mode
 #   G  copy-mode -e alone (at bottom, no scroll) -> still in mode
 #   H  copy-mode -u (no -e), NPage x2  -> stays in mode at 0 (unchanged)
 #   I  bind -n PPage copy-mode -eu, PPage then NPage -> leaves copy mode
-#   J  copy-mode -e, Down key (cursor-down via key table) -> leaves
+#   J  copy-mode -eu, C-Down key (scroll-down via key table) -> leaves at bottom
+#   L  copy-mode -eu with a selection, NPage x3 -> stays (tmux needs sel == NULL)
+#   N  copy-mode -u, send -X scroll-exit-on, NPage -> leaves (tmux 3.6+ command)
 #   K  mouse wheel up then down on an attached client -> leaves copy mode
 #
 # Isolation: own -L namespace and PSMUX_DATA_DIR; honours PSMUX_TEST_BIN.
@@ -84,7 +86,7 @@ try {
     Expect 'D cursor-down x2 at top row stays (cursor moves, view does not)' '1 *'
     P send -X -t $S bottom-line | Out-Null
     P send -X -N 3 -t $S cursor-down | Out-Null
-    Expect 'D cursor-down from the last row back to the bottom leaves' '0 *'
+    Expect 'D cursor-down back to the bottom stays in mode (tmux parity)' '1 0'
 
     Reset-Mode; P copy-mode -e -t $S | Out-Null
     P send -X -N 3 -t $S scroll-up | Out-Null
@@ -108,9 +110,23 @@ try {
     P unbind -n PPage | Out-Null
 
     Reset-Mode; P copy-mode -e -t $S | Out-Null
-    P send -X -t $S bottom-line | Out-Null
-    P send-keys -t $S Down | Out-Null
-    Expect 'J copy-mode -e, Down key on the last row at bottom leaves (tmux cursor-down)' '0 *'
+    P send -X -N 2 -t $S scroll-up | Out-Null
+    P send-keys -t $S C-Down | Out-Null
+    Expect 'J setup: C-Down (scroll-down) one line, not bottom yet' '1 1'
+    P send-keys -t $S C-Down | Out-Null
+    Expect 'J C-Down reaching bottom leaves' '0 *'
+
+    Reset-Mode; P copy-mode -eu -t $S | Out-Null; Start-Sleep -Milliseconds 300
+    P send -X -t $S begin-selection | Out-Null
+    P send-keys -t $S NPage | Out-Null; Start-Sleep -Milliseconds 200
+    P send-keys -t $S NPage | Out-Null; Start-Sleep -Milliseconds 200
+    P send-keys -t $S NPage | Out-Null
+    Expect 'L with a selection, NPage to the bottom stays in mode' '1 0'
+
+    Reset-Mode; P copy-mode -u -t $S | Out-Null
+    P send -X -t $S scroll-exit-on | Out-Null
+    P send-keys -t $S NPage | Out-Null
+    Expect 'N copy-mode -u then send -X scroll-exit-on, NPage leaves' '0 *'
 
     # K: mouse wheel on an attached client (wheel down already left copy mode before #1161).
     Reset-Mode
