@@ -154,6 +154,8 @@ function Initialize-FarmGuestTree($s) {
         Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }
     }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
+    # Symbols for the idle suite's per thread stacks, when the build has them.
+    if (Test-Path (Join-Path $BinDir 'psmux.pdb')) { Copy-Item (Join-Path $BinDir 'psmux.pdb') -Destination 'C:\psmux\target\release\psmux.pdb' -ToSession $s }
     # Suites that need a small diag helper (key_diag, enter_diag, ...) look in
     # (key_diag itself is built on the host before this loop if it is missing.)
     # target\<profile>\examples and would otherwise try to cargo build it; the
@@ -443,6 +445,12 @@ if ($perfWhy) {
         try {
             & pwsh -NoProfile -File (Join-Path $TestsDir 'perf_compare.ps1') -MetricsDir $farmMetrics *>&1 | Tee-Object -FilePath $cmp | Out-Host
             $plines.Add("Perf comparison (leaderboard and trend vs previous farm runs): $cmp")
+            # One fixed path the main session reads after every sweep, and a
+            # one line per run history of what the trend flagged.
+            Copy-Item $cmp (Join-Path $farmMetrics 'perf_trend_latest.txt') -Force
+            $flagged = @(Select-String -LiteralPath $cmp -Pattern 'REGRESSED|BEHIND' | ForEach-Object { $_.Line.Trim() })
+            Add-Content (Join-Path $farmMetrics 'perf_runs.log') ("{0} {1} {2} on {3}: {4} flagged{5}" -f (Get-Date -Format 's'), (Split-Path $out -Leaf), $binVer, $pvm,
+                $flagged.Count, $(if ($flagged.Count) { ': ' + ($flagged -join ' | ') } else { '' }))
         } catch { $plines.Add("perf_compare.ps1 failed: $($_.Exception.Message)") }
     }
     $plines | Add-Content (Join-Path $out 'merged_summary.txt') -Encoding UTF8
