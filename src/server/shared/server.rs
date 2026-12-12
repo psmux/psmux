@@ -899,6 +899,12 @@ fn run(ns: Option<String>) -> ! {
                         Some(req) => req,
                         None => continue,
                     };
+                    // #798 round 26: detach-client -a reaches every client of
+                    // the server, and -t a client of any session.
+                    let req = match detach_across(&mut sessions, &groups, sid, req, &mut ids, &mut bufs, &ns, &*pty_system, &mut ended) {
+                        Some(req) => req,
+                        None => continue,
+                    };
                     // #798 stage 2 (round 23): a move whose -s and -t name two
                     // sessions of this server moves the window or pane between
                     // their AppStates, in process (`across`).
@@ -1141,6 +1147,69 @@ fn switch_across(
             fail(sessions, format!("can't find session: {}", name));
             None
         }
+    }
+}
+
+/// shared (#798 round 26): the detach requests whose clients are not all in
+/// the session the request arrived for. tmux has one client list per server
+/// (cmd-detach-client.c): `-a` detaches every client of the server but the
+/// one it keeps, whatever session they are on, and `-t` names a client of any
+/// session. The per session arms (dispatch.rs) see only their own session's
+/// clients, so here `-a` first runs on every OTHER session keeping nobody but
+/// the `-t` client (a sender's id is only ever in its own session), and a `-t`
+/// client this session does not hold is detached by the session that does.
+/// Returns the request to dispatch on `sid`, or None when it was answered.
+#[allow(clippy::too_many_arguments)]
+fn detach_across(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
+    sid: usize,
+    req: CtrlReq,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    pty_system: &dyn portable_pty::PtySystem,
+    ended: &mut Vec<(usize, &'static str)>,
+) -> Option<CtrlReq> {
+    let others: Vec<usize> = sessions
+        .keys()
+        .copied()
+        .filter(|k| *k != sid && !ended.iter().any(|(e, _)| e == k))
+        .collect();
+    match req {
+        CtrlReq::DetachAllOtherClients(except_cid, keep, kill_parent) => {
+            for k in others {
+                let r = CtrlReq::DetachAllOtherClients(except_cid, keep.clone(), kill_parent);
+                let flow = run_in(sessions, groups, k, ids, bufs, ns, false, |app, lp| {
+                    super::dispatch::dispatch(app, lp, r, pty_system)
+                });
+                if flow == Some(Flow::EndSession) {
+                    ended.push((k, "destroy-unattached"));
+                }
+            }
+            Some(CtrlReq::DetachAllOtherClients(except_cid, keep, kill_parent))
+        }
+        CtrlReq::ForceDetachClientByTty(tty, kill_parent) => {
+            let here = sessions
+                .get(&sid)
+                .is_some_and(|s| crate::server::resolve_detach_target(&s.app, &tty).is_some());
+            let holder = if here {
+                None
+            } else {
+                others
+                    .into_iter()
+                    .find(|k| sessions.get(k).is_some_and(|s| crate::server::resolve_detach_target(&s.app, &tty).is_some()))
+            };
+            let Some(k) = holder else { return Some(CtrlReq::ForceDetachClientByTty(tty, kill_parent)) };
+            let flow = run_in(sessions, groups, k, ids, bufs, ns, false, |app, lp| {
+                super::dispatch::dispatch(app, lp, CtrlReq::ForceDetachClientByTty(tty, kill_parent), pty_system)
+            });
+            if flow == Some(Flow::EndSession) {
+                ended.push((k, "destroy-unattached"));
+            }
+            None
+        }
+        other => Some(other),
     }
 }
 
