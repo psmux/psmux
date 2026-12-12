@@ -4280,7 +4280,8 @@ pub enum CtrlReq {
     ListWindows(mpsc::Sender<String>),
     ListWindowsTmux(mpsc::Sender<String>),
     ListWindowsFormat(mpsc::Sender<String>, String),
-    ListTree(mpsc::Sender<String>),
+    /// `list-tree`, or `list-tree -F fmt` with each row's text (#1160).
+    ListTree(Option<String>, mpsc::Sender<String>),
     /// Issue #257: simplified layout (split kind/sizes + pane ids)
     /// for a specific window, used for choose-tree preview rendering.
     WindowLayout(usize, mpsc::Sender<String>),
@@ -4989,7 +4990,8 @@ pub enum CtrlReq {
     /// Open a client chooser (prefix+w's tree or prefix+s's session list) for
     /// a choose-tree that came from the CLI, on the client switch-client
     /// would pick.
-    OpenChooser(crate::choose_tree::ChooserKind, Option<String>),
+    /// The chooser, its template (#912) and its -F row format (#1160).
+    OpenChooser(crate::choose_tree::ChooserKind, Option<String>, Option<String>),
     /// Set status bar message (fire-and-forget, no response channel needed).
     StatusMessage(String),
     /// Clear the command prompt history.
@@ -5680,7 +5682,7 @@ impl CtrlReq {
             | CtrlReq::SessionInfo(_)
             | CtrlReq::SessionInfoFormat(..)
             | CtrlReq::HasSession(_)
-            | CtrlReq::ListTree(_)
+            | CtrlReq::ListTree(..)
             | CtrlReq::DumpLayout(_)
             | CtrlReq::ExpandFormat(..)
             | CtrlReq::SessionOptionQuery(..)

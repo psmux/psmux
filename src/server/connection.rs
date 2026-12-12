@@ -4651,7 +4651,11 @@ match cmd {
         }
         if !persistent && pending_chain.is_empty() { break; }
     }
-    "list-tree" => { let (rtx, rrx) = mpsc::channel::<String>(); let _ = tx.send(CtrlReq::ListTree(rtx)); if let Ok(text) = rrx.recv() { if persistent { let _ = tx.send(CtrlReq::ShowTextPopup("list-tree".to_string(), text)); } else { write_listing(&mut write_stream, &text); } } if !persistent && pending_chain.is_empty() { break; } }
+    "list-tree" => {
+        // `-F fmt` (#1160): each row's choose-tree text, expanded on the
+        // server where the format engine and the panes are.
+        let fmt = args.iter().position(|a| *a == "-F").and_then(|i| args.get(i + 1)).map(|s| s.to_string());
+        let (rtx, rrx) = mpsc::channel::<String>(); let _ = tx.send(CtrlReq::ListTree(fmt, rtx)); if let Ok(text) = rrx.recv() { if persistent { let _ = tx.send(CtrlReq::ShowTextPopup("list-tree".to_string(), text)); } else { write_listing(&mut write_stream, &text); } } if !persistent && pending_chain.is_empty() { break; } }
     "window-layout" => {
         // Issue #257: return simplified layout JSON for a given window id.
         // Usage: window-layout <window_id>
@@ -7060,11 +7064,12 @@ match cmd {
         // chosen row in place of the chooser's own switch.
         let kind = crate::choose_tree::chooser_kind(&args);
         let template = crate::choose_tree::chooser_template(&args);
+        let format = crate::choose_tree::chooser_format(&args);
         if persistent {
-            let line = crate::choose_tree::directive_line(kind, template.as_deref());
+            let line = crate::choose_tree::directive_line_with_format(kind, template.as_deref(), format.as_deref());
             let _ = crate::types::send_directive_to_client(client_id, &line);
         } else {
-            let _ = tx.send(CtrlReq::OpenChooser(kind, template));
+            let _ = tx.send(CtrlReq::OpenChooser(kind, template, format));
         }
         if !persistent && pending_chain.is_empty() { break; }
     }

@@ -670,7 +670,7 @@ fn chooser_focus_in_session(session: &str, focus: &str) {
 }
 
 /// What the tree chooser's kill question names. Its rows are built as
-/// `"  2: bash* (1 panes)"`, and tmux's own question carries the window index
+/// `"  2: bash*: \"title\""` (tmux's tree format, #1160), and tmux's own question carries the window index
 /// alone, `"Kill window 2? "` (`window-tree.c:1295`), so the part in front of
 /// the colon is what the question takes.
 pub(crate) fn chooser_kill_target(label: &str) -> String {
@@ -691,6 +691,44 @@ pub(crate) fn chooser_kill_session_prompt(current_session: &str, row: &str) -> S
 /// ` (attached)` on the client's own. `base` is the registry base, which reads
 /// `ns__name` under `-L ns`; the header shows the name, as choose-session and
 /// tmux's `#{session_name}` (window-tree.c) do.
+/// The `list-tree` line the tree chooser asks each session's server for:
+/// every row's text expanded from `format`, or from tmux's
+/// WINDOW_TREE_DEFAULT_FORMAT without `-F` (#1160).
+pub(crate) fn tree_rows_request(format: Option<&str>) -> String {
+    let fmt = format.unwrap_or(crate::util::WINDOW_TREE_DEFAULT_FORMAT);
+    format!("list-tree -F {}\n", crate::util::quote_arg(fmt))
+}
+
+/// One session's answer to [`tree_rows_request`]. `session` is `None` when
+/// the server is older and sent the bare window list, whose rows carry no
+/// text.
+pub(crate) struct TreeRowsReply {
+    pub session: Option<String>,
+    pub windows: Vec<WinTree>,
+}
+
+/// Read a `list-tree` answer: the `-F` object, or an older server's array.
+pub(crate) fn parse_tree_rows(json: &str) -> Option<TreeRowsReply> {
+    if let Ok(rows) = serde_json::from_str::<crate::util::TreeRows>(json) {
+        return Some(TreeRowsReply { session: Some(rows.session), windows: rows.windows });
+    }
+    serde_json::from_str::<Vec<WinTree>>(json)
+        .ok()
+        .map(|windows| TreeRowsReply { session: None, windows })
+}
+
+/// A tree row as tmux's mode_tree_draw writes it, `name: text`, indented by
+/// its depth (session 0, window 1, pane 2). The chooser draws rows as plain
+/// text, so `#[...]` style directives the format left in (`#[reverse]` on a
+/// marked row) are dropped rather than printed.
+pub(crate) fn tree_row_label(depth: usize, name: &str, text: &str) -> String {
+    let plain: String = crate::style::parse_inline_styles(text, ratatui::style::Style::default())
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    format!("{}{}: {}", "  ".repeat(depth), name, plain)
+}
+
 pub(crate) fn tree_session_header(ns: Option<&str>, base: &str, windows: usize, attached: bool) -> String {
     format!(
         "{}: {} windows{}",
@@ -3906,6 +3944,10 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // choose-tree's template argument (#912): run for the chosen row in
     // place of the chooser's own switch. None for prefix w / prefix s.
     let mut chooser_template: Option<String> = None;
+    // choose-tree's -F (#1160): the text of every tree row. None draws
+    // tmux's WINDOW_TREE_DEFAULT_FORMAT.
+    #[allow(unused_assignments)]
+    let mut tree_format: Option<String> = None;
     // Indices into tree_all that are collapsed. Seeded by
     // choose_tree::default_collapsed so every window starts collapsed, which is
     // what `choose-tree -w` (the command prefix+w runs) does in tmux.
@@ -4871,8 +4913,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             // sees another socket's sessions. Same rule `ls` applies
             // and the same predicate the session picker uses (ed52715).
             let tree_ns = crate::session::session_namespace(&current_session);
+            // Every row's text comes from the server, expanded from -F or
+            // tmux's default tree format (#1160).
+            let tree_request = tree_rows_request(tree_format.as_deref());
             if let Ok(entries) = std::fs::read_dir(&dir) {
-                let mut sessions: Vec<(String, Vec<(usize, String, bool, Vec<(usize, String)>, usize)>)> = Vec::new();
+                let mut sessions: Vec<(String, TreeRowsReply)> = Vec::new();
                 for e in entries.flatten() {
                     if let Some(fname) = e.file_name().to_str().map(|s| s.to_string()) {
                         if let Some((base, ext)) = fname.rsplit_once('.') {
@@ -4888,17 +4933,12 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         if let Some(tree_line) = crate::session::fetch_authed_response_multi(
                                             &sess_addr,
                                             &sess_key,
-                                            b"list-tree\n",
+                                            tree_request.as_bytes(),
                                             Duration::from_millis(50),
                                             Duration::from_millis(100),
                                         ) {
-                                            if let Ok(wins) = serde_json::from_str::<Vec<WinTree>>(tree_line.trim()) {
-                                                let mut win_data = Vec::new();
-                                                for w in &wins {
-                                                    let panes: Vec<(usize, String)> = w.panes.iter().map(|p| (p.id, p.title.clone())).collect();
-                                                    win_data.push((w.id, w.name.clone(), w.active, panes, w.idx));
-                                                }
-                                                sessions.push((base.to_string(), win_data));
+                                            if let Some(rows) = parse_tree_rows(tree_line.trim()) {
+                                                sessions.push((base.to_string(), rows));
                                             }
                                         }
                                     }
@@ -4917,14 +4957,17 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // hardcoded top row. The active window is also marked with `*`,
                 // glyph-adjacent, matching list_windows_tmux and real tmux.
                 let mut active_tree_row: Option<usize> = None;
-                for (sess_name, wins) in &sessions {
+                for (sess_name, reply) in &sessions {
                     let is_current = sess_name == &current_session;
+                    let wins = &reply.windows;
                     let nw = wins.len();
                     // The row keeps the base to switch to and to
                     // kill; the label shows the session's name.
-                    tree_all.push((true, usize::MAX, 0,
-                        tree_session_header(tree_ns, sess_name, nw, is_current),
-                        sess_name.clone()));
+                    let header = match &reply.session {
+                        Some(text) => tree_row_label(0, crate::session::display_session_name(tree_ns, sess_name), text),
+                        None => tree_session_header(tree_ns, sess_name, nw, is_current),
+                    };
+                    tree_all.push((true, usize::MAX, 0, header, sess_name.clone()));
                     tree_search_names.push(crate::session::display_session_name(tree_ns, sess_name).to_string());
                     // Every session's windows carry their panes, as
                     // tmux's window_tree_build_window builds pane items
@@ -4932,18 +4975,27 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     // current session's rows used to get them, so
                     // another session's windows had nothing to expand
                     // (discussion #776, note 3).
-                    for (wid, wname, active, panes, disp) in wins.iter() {
-                        tree_win_index.insert((sess_name.clone(), *wid), *disp);
-                        let marker = if *active { "*" } else { "" };
-                        if *active && is_current { active_tree_row = Some(tree_all.len()); }
-                        tree_all.push((true, *wid, 0,
-                            format!("  {}: {}{} ({} panes)", disp, wname, marker, panes.len()),
-                            sess_name.clone()));
-                        tree_search_names.push(wname.clone());
-                        for (pid, ptitle) in panes {
-                            tree_all.push((false, *wid, *pid,
-                                format!("    {}", ptitle),
-                                sess_name.clone()));
+                    for w in wins.iter() {
+                        let (wid, disp) = (w.id, w.idx);
+                        tree_win_index.insert((sess_name.clone(), wid), disp);
+                        if w.active && is_current { active_tree_row = Some(tree_all.len()); }
+                        let label = if reply.session.is_some() {
+                            tree_row_label(1, &disp.to_string(), &w.text)
+                        } else {
+                            // An older server answers list-tree without
+                            // row text: the old fixed row.
+                            let marker = if w.active { "*" } else { "" };
+                            format!("  {}: {}{} ({} panes)", disp, w.name, marker, w.panes.len())
+                        };
+                        tree_all.push((true, wid, 0, label, sess_name.clone()));
+                        tree_search_names.push(w.name.clone());
+                        for p in &w.panes {
+                            let label = if reply.session.is_some() {
+                                tree_row_label(2, &p.idx.to_string(), &p.text)
+                            } else {
+                                format!("    {}", p.title)
+                            };
+                            tree_all.push((false, wid, p.id, label, sess_name.clone()));
                             tree_search_names.push(String::new());
                         }
                     }
@@ -5193,7 +5245,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         let mut got_frame = false;
         let mut _nc_count = 0u32;
         let mut drained_oneshots = crate::frame_oneshot::OneShots::default();
-        let mut pending_chooser: Option<(crate::choose_tree::ChooserKind, Option<String>)> = None;
+        let mut pending_chooser: Option<(crate::choose_tree::ChooserKind, Option<String>, Option<String>)> = None;
         loop {
             match frame_rx.try_recv() {
                 Ok(line) => {
@@ -5247,7 +5299,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         // parent shell on exit (tmux -P parity, issue #275).
                         kill_parent_on_exit = true;
                         quit = true;
-                    } else if let Some(open) = crate::choose_tree::parse_directive(line.trim()) {
+                    } else if let Some(open) = crate::choose_tree::parse_directive_full(line.trim()) {
                         // choose-tree ran on the server (the command prompt,
                         // a root table binding, a hook, a menu, the CLI).
                         // Opened after the drain, as a key binding opens it.
@@ -5282,13 +5334,14 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         }
         // One chooser at a time, as a pane holds one mode in tmux.
         match pending_chooser {
-            Some((crate::choose_tree::ChooserKind::Tree, template)) => {
+            Some((crate::choose_tree::ChooserKind::Tree, template, format)) => {
                 session_chooser = false;
                 buffer_chooser = false;
+                tree_format = format;
                 open_tree_chooser!();
                 chooser_template = template;
             }
-            Some((crate::choose_tree::ChooserKind::Session, template)) => {
+            Some((crate::choose_tree::ChooserKind::Session, template, _format)) => {
                 tree_chooser = false;
                 buffer_chooser = false;
                 open_session_chooser!();
@@ -6722,6 +6775,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             // Dispatch pending flags for complex client-side UI commands.
                             // These are shared between synced_bindings dispatch and pre-sync fallback.
                             if do_choose_tree {
+                                tree_format = None;
                                 open_tree_chooser!();
                                 chooser_template = None;
                             }

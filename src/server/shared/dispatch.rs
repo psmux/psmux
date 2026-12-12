@@ -790,7 +790,13 @@ pub(crate) fn dispatch(
                 // copied from server/mod.rs run_server (line 4396 at 86a78100)
                 CtrlReq::ListWindowsFormat(resp, fmt) => { helpers::propagate_osc_titles(&mut app); let text = format_list_windows(&app, &fmt); let _ = resp.send(text); }
                 // copied from server/mod.rs run_server (line 4397 at 86a78100)
-                CtrlReq::ListTree(resp) => { let json = list_tree_json(&app)?; let _ = resp.send(json); }
+                CtrlReq::ListTree(fmt, resp) => {
+                    let json = match fmt.as_deref() {
+                        Some(fmt) => crate::util::list_tree_rows_json(&app, fmt)?,
+                        None => list_tree_json(&app)?,
+                    };
+                    let _ = resp.send(json);
+                }
                 // copied from server/mod.rs run_server (line 4498 at 86a78100)
                 CtrlReq::SendKeys(keys, literal) => {
                     // #828: tmux's send-keys hands its keys to the target
@@ -2795,8 +2801,8 @@ pub(crate) fn dispatch(
                     state_dirty = true;
                 }
                 // the same as server/mod.rs run_server
-                CtrlReq::OpenChooser(kind, template) => {
-                    crate::commands::open_client_chooser(&app, kind, template.as_deref());
+                CtrlReq::OpenChooser(kind, template, format) => {
+                    crate::commands::open_client_chooser(&app, kind, template.as_deref(), format.as_deref());
                 }
                 // copied from server/mod.rs run_server (line 4340 at 86a78100)
                 CtrlReq::MouseDown(cid,x,y) => { if app.mouse_enabled { let previous = crate::program_status::focused_identity(&app); app.latest_client_id = Some(cid); remote_mouse_down(&mut app, x, y); if crate::program_status::focused_identity(&app) != previous { crate::program_status::acknowledge_focused(&app); } state_dirty = true; meta_dirty = true; echo_pending_until = Some(Instant::now()); } }

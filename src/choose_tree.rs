@@ -137,6 +137,30 @@ impl ChooserKind {
 /// when there is one. The template goes as a JSON string after a space, so a
 /// newline or any quote in it cannot end the line or be misread.
 pub fn directive_line(kind: ChooserKind, template: Option<&str>) -> String {
+    directive_line_with_format(kind, template, None)
+}
+
+/// The choose-tree options a directive carries when `-F` is given (#1160):
+/// a JSON object after the directive word, `{"template":..,"format":..}`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DirectiveOpts {
+    #[serde(default)]
+    template: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// [`directive_line`] carrying the `-F` row format too. Without a format the
+/// line is the one [`directive_line`] has always written.
+pub fn directive_line_with_format(kind: ChooserKind, template: Option<&str>, format: Option<&str>) -> String {
+    if let Some(f) = format {
+        let opts = DirectiveOpts { template: template.map(str::to_string), format: Some(f.to_string()) };
+        return format!(
+            "{} {}",
+            kind.directive(),
+            serde_json::to_string(&opts).unwrap_or_else(|_| "{}".to_string())
+        );
+    }
     match template {
         Some(t) => format!(
             "{} {}",
@@ -150,6 +174,12 @@ pub fn directive_line(kind: ChooserKind, template: Option<&str>) -> String {
 /// The chooser and template a directive line carries, the reverse of
 /// [`directive_line`].
 pub fn parse_directive(line: &str) -> Option<(ChooserKind, Option<String>)> {
+    parse_directive_full(line).map(|(kind, template, _)| (kind, template))
+}
+
+/// The chooser, template and `-F` row format a directive line carries, the
+/// reverse of [`directive_line_with_format`].
+pub fn parse_directive_full(line: &str) -> Option<(ChooserKind, Option<String>, Option<String>)> {
     let (head, rest) = match line.split_once(' ') {
         Some((h, r)) => (h, Some(r)),
         None => (line, None),
@@ -160,9 +190,43 @@ pub fn parse_directive(line: &str) -> Option<(ChooserKind, Option<String>)> {
         _ => return None,
     };
     match rest {
-        None => Some((kind, None)),
-        Some(json) => serde_json::from_str::<String>(json).ok().map(|t| (kind, Some(t))),
+        None => Some((kind, None, None)),
+        Some(json) if json.starts_with('{') => serde_json::from_str::<DirectiveOpts>(json)
+            .ok()
+            .map(|o| (kind, o.template, o.format)),
+        Some(json) => serde_json::from_str::<String>(json).ok().map(|t| (kind, Some(t), None)),
     }
+}
+
+/// The `-F` row format of `choose-tree [flags] [template]`, the value tmux's
+/// window_tree_init keeps as `data->format` (`args_get(args, 'F')`, the
+/// last `-F` given), or `None` for WINDOW_TREE_DEFAULT_FORMAT.
+pub fn chooser_format<S: AsRef<str>>(args: &[S]) -> Option<String> {
+    let flags = crate::cli::expand_flag_clusters("choose-tree", args);
+    let mut found = None;
+    let mut i = 0;
+    while i < flags.len() {
+        let f = flags[i].as_str();
+        if f == "--" {
+            break;
+        }
+        let mut chars = f.chars();
+        if chars.next() != Some('-') {
+            break;
+        }
+        let Some(c) = chars.next() else { break };
+        if chars.next().is_some() {
+            break;
+        }
+        if crate::cli::flag_takes_value("choose-tree", c) {
+            if c == 'F' {
+                found = flags.get(i + 1).cloned();
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    found
 }
 
 /// The template argument of `choose-tree [flags] [template]` (and of the

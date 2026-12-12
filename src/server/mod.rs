@@ -5160,7 +5160,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::ListWindows(resp) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let json = list_windows_json(&app)?; let _ = resp.send(json); }
                 CtrlReq::ListWindowsTmux(resp) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let text = list_windows_tmux(&app); let _ = resp.send(text); }
                 CtrlReq::ListWindowsFormat(resp, fmt) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let text = format_list_windows(&app, &fmt); let _ = resp.send(text); }
-                CtrlReq::ListTree(resp) => { let json = list_tree_json(&app)?; let _ = resp.send(json); }
+                CtrlReq::ListTree(fmt, resp) => {
+                    let json = match fmt.as_deref() {
+                        Some(fmt) => crate::util::list_tree_rows_json(&app, fmt)?,
+                        None => list_tree_json(&app)?,
+                    };
+                    let _ = resp.send(json);
+                }
                 CtrlReq::WindowLayout(wid, resp) => {
                     let json = crate::util::window_layout_json(&app, wid)
                         .unwrap_or_else(|_| "{}".to_string());
@@ -9064,8 +9070,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     };
                     state_dirty = true;
                 }
-                CtrlReq::OpenChooser(kind, template) => {
-                    crate::commands::open_client_chooser(&app, kind, template.as_deref());
+                CtrlReq::OpenChooser(kind, template, format) => {
+                    crate::commands::open_client_chooser(&app, kind, template.as_deref(), format.as_deref());
                 }
                 CtrlReq::StatusMessage(msg) => {
                     app.status_message = Some((msg, std::time::Instant::now(), None));
