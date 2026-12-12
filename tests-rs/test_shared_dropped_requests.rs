@@ -182,11 +182,13 @@ fn the_ported_commands_run_as_one_shot_commands_too() {
 fn the_window_and_client_batch_runs_as_one_shot_commands() {
     // #798 step 3 item 3, second batch: refused by the router on master.
     for ok in ["respawn-window", "respawnw", "resize-window", "resizew", "find-window", "findw",
-        "list-clients", "lsc", "refresh-client", "refresh", "show-window-options", "showw"] {
+        "list-clients", "lsc", "refresh-client", "refresh", "show-window-options", "showw",
+        // round 26: detach-client is served (-s routed, -a and -t across sessions)
+        "detach-client", "detach"] {
         assert!(router::is_supported(ok), "BUG: {ok} is still refused");
     }
     // still refused: they need the server wide view or a design decision
-    for no in ["detach-client", "lock-client", "suspend-client", "link-window"] {
+    for no in ["lock-client", "suspend-client", "link-window"] {
         assert!(!router::is_supported(no), "{no}");
     }
 }
