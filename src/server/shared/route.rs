@@ -131,6 +131,26 @@ pub fn session_spec_of_line(line: &str) -> Option<String> {
     }
     let words = crate::commands::parse_command_line(&parts[0]);
     let name = words.first()?.as_str();
+    // #798 round 26: detach-client's -s is a SESSION (cmd-detach-client.c,
+    // CMD_FIND_SESSION), so `detach-client -s B` runs in B and detaches B's
+    // clients, wherever the line arrived. Its -t is a client, never routed.
+    if matches!(name, "detach-client" | "detach") {
+        let words = crate::cli::normalize_flag_equals(words.clone());
+        let mut it = words.iter().skip(1);
+        let mut spec = None;
+        while let Some(w) = it.next() {
+            if w == "-s" {
+                spec = it.next().cloned();
+            } else if let Some(v) = w.strip_prefix("-s").filter(|v| !v.is_empty()) {
+                spec = Some(v.to_string());
+            } else if w == "-t" || w == "-E" {
+                it.next();
+            }
+        }
+        let spec = spec?;
+        let session = spec.split_once(':').map(|(s, _)| s.to_string()).unwrap_or(spec);
+        return (!crate::cli::strip_exact_match_prefix(&session).is_empty()).then_some(session);
+    }
     if NOT_ROUTED.contains(&name) {
         return None;
     }
