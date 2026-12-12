@@ -20,6 +20,10 @@
 #              not move with what else the machine is doing (CPU sampling of a
 #              1 percent effect does; see test_idle_socket_traffic's header).
 #     cpu %    server CPU time over the window, percent of ONE core.
+#   Then, recorded only (r26): private and resident memory of the server, the
+#   client and the whole tree under the server, and one more window per
+#   THREAD (tests\thread_wakes.cs): wakes/s, CPU and the stack each thread
+#   waits in, so a wake rate that moves names its loop in the JSON.
 #   And afterwards that the client still works: a key typed into it shows up.
 #
 # GATES (medians over the windows)
@@ -93,9 +97,44 @@ function Measure-ServerWakes([int]$ProcId, [int]$Sec) {
     } catch { return $null }
 }
 
+# Per thread wakeups over $Sec seconds, busiest first, from thread_wakes.cs
+# (compiled here with the .NET Framework csc every Windows has). Each row:
+# tid, wakes/s, cpu ms, wait reason, and where it waits (the innermost frame,
+# then the innermost psmux frame). Empty when csc or the tool fails: the
+# summed wakes gate above does not depend on it.
+function Measure-ThreadWakes([int]$ProcId, [int]$Sec, [int]$Top = 6) {
+    $rows = @()
+    try {
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        $src = Join-Path $PSScriptRoot 'thread_wakes.cs'
+        if (-not (Test-Path $csc) -or -not (Test-Path $src)) { return $rows }
+        $exe = Join-Path $run 'thread_wakes.exe'
+        & $csc /nologo /optimize /platform:x64 "/out:$exe" $src 2>&1 | Out-Null
+        if (-not (Test-Path $exe)) { return $rows }
+        $lines = & $exe $ProcId $Sec (Split-Path $Binary) 2>&1
+        $cur = $null
+        foreach ($l in $lines) {
+            $l = "$l"
+            if ($l -match '^THREAD (\d+) wakes/s=([\d.]+) cpu_ms=([\d.]+) state=\S+ wait=(\S+)') {
+                $cur = [ordered]@{ tid = [int]$Matches[1]; wakes_per_sec = [double]$Matches[2]; cpu_ms = [double]$Matches[3]; wait = $Matches[4]; frames = @() }
+                $rows += $cur
+            } elseif ($cur -and $l -match '^\s{4}(\S.*)$') { $cur.frames += $Matches[1] }
+        }
+    } catch { return @() }
+    $out = @()
+    foreach ($r in ($rows | Sort-Object { $_.wakes_per_sec } -Descending | Select-Object -First $Top)) {
+        $inner = if ($r.frames.Count) { $r.frames[0] } else { '' }
+        $own = @($r.frames | Where-Object { $_ -match '^(psmux|tmux|pmux)' }) | Select-Object -First 3
+        $out += [ordered]@{ tid = $r.tid; wakes_per_sec = $r.wakes_per_sec; cpu_ms = $r.cpu_ms; wait = $r.wait
+            where = ((@($inner) + $own) -join ' <- '); frames = @($r.frames | Select-Object -First 12) }
+    }
+    return $out
+}
+
 Write-Host "=== Idle server CPU with one client attached ===" -ForegroundColor Cyan
 Add-PerfLoadSample "start" | Out-Null
 $client = $null
+$memory = $null; $threadTop = @()
 $wakes = @(); $cpus = @(); $clientCpus = @()
 try {
     $client = Start-PerfConsoleProcess -FilePath $Binary -ArgumentList @("-L", $ns, "new-session", "-s", $sess)
@@ -127,6 +166,20 @@ try {
         Write-Info ("window {0}: server {1}% of one core, {2} wakes/s; client {3}%" -f ($i + 1), $cpu, $(if ($null -ne $wk) { $wk } else { "n/a" }), $ccpu)
     }
     Add-PerfLoadSample "after windows" | Out-Null
+
+    # Memory of the idle session: server and client private bytes, and the
+    # whole tree under the server (panes' shells, conhost, warm spares).
+    $memory = Get-PerfMemorySummary (Get-PerfResourceSnapshot ([ordered]@{ server = $srv; client = $client.Id }))
+    $tree = Get-PerfTreeMemory $srv
+    $memory["server_tree"] = [ordered]@{ processes = $tree.processes; private_mb = $tree.private_mb; ws_mb = $tree.ws_mb; by_name = $tree.by_name }
+    Write-Info ("memory: server {0} MB private, client {1} MB private, server tree {2} MB private in {3} processes" -f `
+        $memory.server.private_mb, $memory.client.private_mb, $tree.private_mb, $tree.processes)
+
+    # Which thread wakes, and where it waits: one more window through
+    # thread_wakes.cs (context switches per thread and the stack each one
+    # waits in; symbol names when psmux.pdb sits next to the binary).
+    $threadTop = Measure-ThreadWakes $srv $WindowSec
+    foreach ($t in $threadTop) { Write-Info ("thread {0}: {1} wakes/s, {2} ms cpu, {3}, {4}" -f $t.tid, $t.wakes_per_sec, $t.cpu_ms, $t.wait, $t.where) }
 
     # The client still works after the quiet: the writer that now blocks must
     # still wake for a frame. A key typed into the pane shows up.
@@ -169,6 +222,8 @@ $json = Write-PerfMetrics -Suite "test_idle_attached_server_cpu" -Binary $Binary
     server_wakes_per_sec = $wk
     server_cpu_pct_one_core = $cp
     client_cpu_pct_one_core = $ccp
+    memory = $memory
+    threads_by_wakes = $threadTop
     samples = [ordered]@{ wakes = $wakes; server_cpu = $cpus; client_cpu = $clientCpus }
     passed = $script:TestsPassed; failed = $script:TestsFailed
 })
