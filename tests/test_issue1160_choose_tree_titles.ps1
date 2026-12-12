@@ -19,7 +19,7 @@
 # attached client's console screen (tests/conread.cs) after real key records
 # (tests/injector.cs). Own -L namespace and own PSMUX_DATA_DIR.
 
-param([string]$Bin = "")
+param([string]$Bin = "", [switch]$Shared)
 
 $ErrorActionPreference = "Continue"
 $script:pass = 0
@@ -38,6 +38,8 @@ if (-not $Bin) { Write-Error "psmux binary not found"; exit 1 }
     'bind-key F choose-tree -w -F "ROW<#{pane_title}>"',
     'bind-key T choose-tree'
 )
+# -Shared: the same checks against the #798 shared server (server/shared).
+if ($Shared) { $env:PSMUX_SERVER_MODE = "shared" } else { Remove-Item Env:PSMUX_SERVER_MODE -EA SilentlyContinue }
 
 $env:PSMUX_SESSION = ""
 $env:PSMUX_RUN_NOPAUSE = "1"
@@ -50,7 +52,7 @@ $S = "demo"
 Write-Host "`n=== #1160 choose-tree row text ===" -ForegroundColor Cyan
 Write-Host "  Binary:    $Bin"
 & $Bin -V
-Write-Host "  Namespace: $NS"
+Write-Host "  Namespace: $NS  shared mode: $([bool]$Shared)"
 
 function P { & $Bin -L $NS @args 2>&1 }
 
@@ -88,6 +90,14 @@ P select-window -t "${S}:0" | Out-Null
 P select-window -t "${S}:1" | Out-Null
 Start-Sleep -Milliseconds 800
 
+if ($Shared) {
+    # A second session: under the shared server both answer from ONE process.
+    P new-session -d -s side | Out-Null
+    Start-Sleep -Milliseconds 800
+    $pidA = (P display-message -p -t "${S}:" '#{pid}' | Out-String).Trim()
+    $pidB = (P display-message -p -t "side:" '#{pid}' | Out-String).Trim()
+    Add-Result "shared mode: demo and side served by one process" (($pidA -ne '') -and ($pidA -eq $pidB)) "pid $pidA / $pidB"
+}
 Write-Host "  host_short: [$host_short]"
 $wins = @(P list-windows -t $S -F '#{window_index}|#{window_name}#{window_flags}|#{window_panes}|#{pane_title}')
 $wins | ForEach-Object { Write-Host "  list-windows: $_" }
@@ -126,7 +136,9 @@ function Show-Rows($screen) {
 # have tree glyphs and a (key) lead before it)?
 function Has-Row($screen, $text) {
     foreach ($line in ($screen -split "`r?`n")) {
-        $t = $line.Trim().TrimEnd([char]0x2502).TrimEnd()
+        # Drop the chooser's right border glyph (read back as U+2502 or as
+        # U+FFFD, depending on the console code page) and the padding.
+        $t = ($line.TrimEnd() -replace '[^\x20-\x7E]\s*$', '').TrimEnd()
         if ($t.EndsWith($text)) { return $true }
     }
     return $false
@@ -149,12 +161,14 @@ $scr = Drive "^b{SLEEP:600}F{SLEEP:1500}"
 Show-Rows $scr
 Add-Result "-F window 0 row [0: ROW<first task>]" (Has-Row $scr "0: ROW<first task>") ""
 Add-Result "-F window 1 row [1: ROW<second task>]" (Has-Row $scr "1: ROW<second task>") ""
-Add-Result "-F window 2 row [2: ROW<pane a>]" (Has-Row $scr "2: ROW<pane a>") ""
+# A window row is expanded with its ACTIVE pane, which split-window made 2.1.
+Add-Result "-F window 2 row [2: ROW<$($w['2'][3])>]" (Has-Row $scr "2: ROW<$($w['2'][3])>") ""
 Add-Result "-F session row [${S}: ROW<second task>]" (Has-Row $scr "${S}: ROW<second task>") ""
 
 # ---- C: plain choose-tree, pane rows ------------------------------------
-Write-Test "choose-tree (expanded): pane rows carry command, flags and title"
-$scr = Drive "^b{SLEEP:600}T{SLEEP:1500}"
+Write-Test "choose-tree, window 2 expanded: pane rows carry command, flags and title"
+# The cursor starts on the current window (1): Down to window 2, Right expands it.
+$scr = Drive "^b{SLEEP:600}T{SLEEP:1500}{DOWN}{SLEEP:400}{RIGHT}{SLEEP:1000}"
 Show-Rows $scr
 Add-Result "pane 2.0 row [$expP0]" (Has-Row $scr $expP0) ""
 Add-Result "pane 2.1 row [$expP1]" (Has-Row $scr $expP1) ""

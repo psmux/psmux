@@ -184,8 +184,10 @@ Write-Host "`n--- b) paging by the list height ---" -ForegroundColor Cyan
 $c = Start-Client
 Send-Keys $c "^b{SLEEP:500}w{SLEEP:1500}"
 $scr = Read-Screen $c
-# Visible list rows: the session headers ("N windows") and window rows ("(N panes)").
-$H = @($scr | Where-Object { $_ -match '\d+ windows|\(\d+ panes\)' }).Count
+# Visible list rows: the session headers ("N windows") and window rows
+# ("  7: pwsh", tmux's default tree format since #1160; the status bar's
+# "7:pwsh" has no space after the colon).
+$H = @($scr | Where-Object { $_ -match '\d+ windows|\s\d+: \S' }).Count
 Write-Host "  list height on screen: $H rows"
 Add-Result "tree list taller than 10 rows on this console" ($H -gt 10) "height=$H"
 Write-Test "Page Down from window 0 moves one list height"
