@@ -159,9 +159,26 @@ function Get-NowStatus {
         $p = $l -split '\|' | ForEach-Object { $_.Trim() }
         $since = $null
         if ($p.Count -ge 3) { try { $since = [datetime]::ParseExact($p[2], 'yyyy-MM-dd HH:mm', $null) } catch { } }
-        $st.Jobs += [pscustomobject]@{ Name = $p[0]; VM = $(if ($p.Count -ge 2) { $p[1] } else { '' }); Since = $since; What = $(if ($p.Count -ge 4) { ($p[3..($p.Count - 1)] -join ' | ') } else { '' }) }
+        $st.Jobs += [pscustomobject]@{ Name = $p[0]; VM = $(if ($p.Count -ge 2) { $p[1] } else { '' }); Since = $since; What = $(if ($p.Count -ge 4) { ($p[3..($p.Count - 1)] -join ' | ') } else { '' }); Live = $false; Alive = $null }
     }
     return $st
+}
+
+# Jobs the farm scripts report themselves (status\jobs\*.json, written by
+# Set-FarmJobStatus in Get-FarmBuild and Invoke-InVM). Alive is checked from
+# the writer's PID, so a job whose process died shows as gone, not running.
+function Get-LiveJobs {
+    $d = Join-Path $StatusDir 'jobs'
+    $out = @()
+    if (-not (Test-Path $d)) { return $out }
+    foreach ($f in Get-ChildItem $d -Filter '*.json' -ErrorAction SilentlyContinue) {
+        try { $j = (Read-Shared $f.FullName) | ConvertFrom-Json } catch { continue }
+        $alive = [bool](Get-Process -Id $j.pid -ErrorAction SilentlyContinue)
+        # A dead job's file stays 15 minutes so its end is visible, then goes.
+        if (-not $alive -and $f.LastWriteTime -lt (Get-Date).AddMinutes(-15)) { Remove-Item $f.FullName -ErrorAction SilentlyContinue; continue }
+        $out += [pscustomobject]@{ Name = $j.job; VM = $j.vm; Since = $(try { [datetime]$j.since } catch { $null }); What = $j.what; Live = $true; Alive = $alive }
+    }
+    return $out
 }
 
 # VM states come from a background thread: Get-VM takes about 3 s here.
@@ -244,14 +261,26 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
         "$B$($_.Name -replace '^psmux-', '')$R $col$($_.State.ToLower())$extra$R" })
     $vmLine = if ($vmCells.Count) { ($vmCells -join "$($C.dim)  |  $R") } elseif ($vmState.Err) { "$($C.warn)Get-VM: $($vmState.Err)$R" } else { "$($C.dim)(reading Hyper-V...)$R" }
     $jobRows = @()
-    foreach ($j in $ns.Jobs) {
+    $live = @(Get-LiveJobs)
+    $liveNames = @($live | Where-Object Alive | ForEach-Object Name)
+    # Live rows first: what the build and VM scripts say they are doing now.
+    # Then the hand written notes from now.txt, labelled as notes: a note says
+    # what an agent meant to do, not that anything is running.
+    foreach ($j in @($live | Sort-Object { -not $_.Alive }, Name) + @($ns.Jobs | Where-Object { $_.Name -notin $liveNames })) {
         $age = if ($j.Since) { Format-Span ($now - $j.Since).TotalSeconds } else { '?' }
         $flag = ''
+        if ($j.Live) {
+            $st = if ($j.Alive) { "$($C.ok)live   $R" } else { "$($C.bad)gone   $R" }
+            if (-not $j.Alive) { $flag = "  $($C.bad)(its process ended)$R" }
+        } else {
+            $st = "$($C.dim)note   $R"
+            $flag = "  $($C.dim)(no live job)$R"
+        }
         if ($j.VM -and $vmByName.Count) {
             $vmn = if ($vmByName.ContainsKey($j.VM)) { $j.VM } elseif ($vmByName.ContainsKey("psmux-$($j.VM)")) { "psmux-$($j.VM)" } else { $null }
-            if ($vmn -and $vmByName[$vmn].State -ne 'Running') { $flag = "  $($C.bad)VM $($vmByName[$vmn].State.ToLower())$R" }
+            if ($vmn -and $vmByName[$vmn].State -ne 'Running' -and $j.Live -and $j.Alive -and $j.What -notmatch '^(restoring|starting)') { $flag += "  $($C.warn)VM $($vmByName[$vmn].State.ToLower())$R" }
         }
-        $jobRows += ("$($C.acc){0,-12}$R {1,-10} $($C.dim)running$R {2,-7} {3}{4}" -f $j.Name, $j.VM, $age, $j.What, $flag)
+        $jobRows += ("$($C.acc){0,-12}$R {1,-10} {2}{3,-7} {4}{5}" -f $j.Name, $j.VM, $st, $age, $j.What, $flag)
     }
     $phaseTxt = if ($ns.Phase) { $ns.Phase } else { "$($C.dim)(no now.txt in $StatusDir)$R" }
     $stale = if ($null -ne $ns.Age -and $ns.Age -gt 3600) { "  $($C.warn)(status not updated for $(Format-Span $ns.Age))$R" } else { '' }

@@ -78,8 +78,32 @@ logged on, so restoring it is a few seconds and lands on a ready desktop.
 
 ```powershell
 cd tests\vmfarm
+.\Invoke-InVM.ps1 -VMName any -Job r26-1161 -Ref master -Script ..\test_foo.ps1
+.\Invoke-InVM.ps1 -VMName psmux-s1 -Job r26-1161 -BuildFrom C:\work\psmux-r26-1161 -AllowDirty -Script ..\test_foo.ps1
 .\Invoke-InVM.ps1 -VMName psmux-w10 -Script ..\test_foo.ps1 -BinDir <dir with psmux.exe, tmux.exe, pmux.exe>
 ```
+
+**Builds are shared.** Do not run cargo for a VM test. `-Ref` (commit, branch
+or tag) or `-BuildFrom` (a worktree's HEAD, plus its uncommitted diff with
+`-AllowDirty`) goes through `Get-FarmBuild.ps1`, which builds each commit once
+for every caller under the mutex `Global\psmux-farm-build`, in one checkout
+(`.psmux-test-data\vmfarm\builds\src`) with one incremental target folder, and
+caches the binaries in `builds\<sha12>\`. Five agents testing master cost one
+release build (lto, codegen-units 1), not five; a caller arriving mid build
+waits and takes the cached result. Only a branch with a real change gets its
+own build.
+
+**VMs are leased.** Invoke-InVM holds `Global\psmux-farm-vm-<name>` for the
+whole run, so two callers never collide on one VM; `-VMName any` takes the
+first free `psmux-s*`. A caller that dies leaves the mutex abandoned and the
+next one takes it, so a dead agent never blocks a VM. Unless `-KeepState`,
+the VM is restored to `clean` before the run.
+
+**Status is reported, not typed.** Get-FarmBuild and Invoke-InVM write each
+step (queued for the build, compiling, waiting for a VM, restoring, running,
+copying back) to `%USERPROFILE%\.psmux-test-data\status\jobs\<job>.json` with
+their PID. The progress window shows those as `live`, a job whose process died
+as `gone`, and hand written now.txt lines only as `note (no live job)`.
 
 The script runs on the VM's interactive desktop as the logged on user, elevated
 and at Normal priority, with `-BinDir`'s copy first on PATH. Its stdout and

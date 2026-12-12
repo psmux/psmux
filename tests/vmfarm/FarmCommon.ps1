@@ -54,6 +54,76 @@ function New-FarmVM {
     return $vm
 }
 
+# Live job status for the progress window. The farm scripts (Get-FarmBuild,
+# Invoke-InVM) write status\jobs\<job>.json themselves at every step, with
+# their own PID, so the board shows what is really happening (queued for the
+# build lock, compiling, waiting for a VM, running in a VM) and a job whose
+# process died is shown as gone instead of "running" for ever. Hand written
+# lines in status\now.txt are only notes.
+function Get-FarmJobDir {
+    $d = Join-Path $env:USERPROFILE '.psmux-test-data\status\jobs'
+    New-Item -ItemType Directory -Force $d | Out-Null
+    return $d
+}
+function Set-FarmJobStatus {
+    param([Parameter(Mandatory)] [string]$Job, [Parameter(Mandatory)] [string]$What, [string]$VM = '')
+    $f = Join-Path (Get-FarmJobDir) (($Job -replace '[^\w.-]', '_') + '.json')
+    $since = (Get-Date).ToString('s')
+    $old = $null
+    try { $old = Get-Content $f -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+    # Keep the start time while the same step continues (a queued build that
+    # rewrites its line every 5 s still shows how long it has waited).
+    if ($old -and $old.what -eq $What -and $old.vm -eq $VM) { $since = $old.since }
+    elseif ($old -and $old.pid -eq $PID -and $old.what -and $What -match '^(\S+ \S+ \S+)' -and $old.what.StartsWith($Matches[1])) { $since = $old.since }
+    [ordered]@{ job = $Job; vm = $VM; what = $What; since = $since; updated = (Get-Date).ToString('s'); pid = $PID } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath $f -Encoding utf8NoBOM
+}
+function Clear-FarmJobStatus {
+    param([Parameter(Mandatory)] [string]$Job, [string]$OnlyIfWhatMatches)
+    $f = Join-Path (Get-FarmJobDir) (($Job -replace '[^\w.-]', '_') + '.json')
+    if (-not (Test-Path $f)) { return }
+    if ($OnlyIfWhatMatches) {
+        try { $j = Get-Content $f -Raw | ConvertFrom-Json; if ($j.pid -ne $PID -or $j.what -notmatch $OnlyIfWhatMatches) { return } } catch { return }
+    }
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+}
+
+# One caller per VM at a time: Invoke-InVM holds Global\psmux-farm-vm-<name>
+# for the whole run. A process that dies leaves the mutex abandoned, which the
+# next caller simply takes, so a dead agent never blocks a VM. -Name 'any'
+# (or a wildcard) takes the first free VM matching -Pool.
+function Enter-FarmVM {
+    param([Parameter(Mandatory)] [string]$Name, [string]$Pool = 'psmux-s*', [string]$Job = '', [int]$TimeoutSec = 3600)
+    $cands = if ($Name -eq 'any') { @(Get-VM -Name $Pool | Sort-Object Name | ForEach-Object Name) }
+             elseif ($Name -match '[*?]') { @(Get-VM -Name $Name | Sort-Object Name | ForEach-Object Name) }
+             else { @($Name) }
+    if (-not $cands.Count) { throw "no VM matches $Name" }
+    $mx = @{}; foreach ($c in $cands) { $mx[$c] = [Threading.Mutex]::new($false, "Global\psmux-farm-vm-$c") }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        foreach ($c in $cands) {
+            $got = $false
+            try { $got = $mx[$c].WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+            if ($got) {
+                foreach ($o in $cands) { if ($o -ne $c) { $mx[$o].Dispose() } }
+                $holder = Join-Path (Get-FarmJobDir) "vm-$c.holder"
+                Set-Content $holder "$Job pid $PID since $(Get-Date -Format 'HH:mm:ss')"
+                return [pscustomobject]@{ Name = $c; Mutex = $mx[$c]; Holder = $holder }
+            }
+        }
+        $who = @($cands | ForEach-Object { "$_ ($(Get-Content (Join-Path (Get-FarmJobDir) "vm-$_.holder") -ErrorAction SilentlyContinue))" }) -join ', '
+        if ($Job) { Set-FarmJobStatus -Job $Job -What "waiting for a VM: $who" }
+        if ((Get-Date) -gt $deadline) { throw "no VM free after $TimeoutSec s: $who" }
+        Start-Sleep -Seconds 5
+    }
+}
+function Exit-FarmVM {
+    param([Parameter(Mandatory)] $Lease)
+    Remove-Item $Lease.Holder -ErrorAction SilentlyContinue
+    try { $Lease.Mutex.ReleaseMutex() } catch { }
+    $Lease.Mutex.Dispose()
+}
+
 # Wait until PowerShell Direct answers and the first logon script has finished.
 # Opens the one progress window (Show-SweepDashboard.ps1 in its own console)
 # unless the window named in <status>\tui.pid is still up, so every sweep shows

@@ -15,6 +15,23 @@ PowerShell Direct alone is a non interactive logon: windows it opens are not on
 the desktop and console input injection does not work, so use this for any
 suite that opens a window. Use -NoDesktop for plain CLI checks.
 
+Do not build psmux yourself for a VM run. Pass -Ref (a commit, branch or tag)
+or -BuildFrom (a worktree: its HEAD, plus its uncommitted diff with
+-AllowDirty). Get-FarmBuild.ps1 builds each commit once for every caller and
+caches it, so several agents testing the same commit share one build.
+
+The VM is leased for the whole run (Enter-FarmVM): a second caller for the
+same VM waits instead of colliding, and -VMName any takes the first free
+psmux-s* VM. Unless -KeepState, the VM is restored to its clean checkpoint
+first, so every run starts from the same state and the disk never grows.
+Every step is written to the live status board under -Job.
+
+.EXAMPLE
+.\Invoke-InVM.ps1 -VMName any -Job r26-1161 -Ref master -Script ..\test_issue1161_copy_mode_e.ps1
+
+.EXAMPLE
+.\Invoke-InVM.ps1 -VMName psmux-s1 -Job r26-1161 -BuildFrom C:\work\psmux-r26-1161 -AllowDirty -Script ..\test_issue1161.ps1
+
 .EXAMPLE
 .\Invoke-InVM.ps1 -VMName psmux-w10 -Script ..\test_issue1077_foo.ps1 -BinDir C:\work\mybuild\target\release
 
@@ -29,6 +46,15 @@ param(
     [string]$Arguments = '',
     [string[]]$CopyIn = @(),
     [string]$BinDir,
+    # Build (once, cached, shared) and use this commit/branch/tag.
+    [string]$Ref,
+    # Build (once, cached, shared) and use this worktree's HEAD.
+    [string]$BuildFrom,
+    [switch]$AllowDirty,
+    # Label on the live status board (default: the script name).
+    [string]$Job,
+    # Do not restore the clean checkpoint before the run.
+    [switch]$KeepState,
     [int]$TimeoutSec = 1800,
     [switch]$NoDesktop,
     [string]$OutDir,
@@ -41,7 +67,28 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'FarmCommon.ps1')
 
-if ((Get-VM -Name $VMName).State -ne 'Running') { Start-VM -Name $VMName; Wait-FarmGuest -Name $VMName -TimeoutSec 600 | Out-Null }
+if (-not $Job) { $Job = [IO.Path]::GetFileNameWithoutExtension($Script) }
+if ($BinDir -and ($Ref -or $BuildFrom)) { throw 'pass either -BinDir or -Ref/-BuildFrom' }
+if ($Ref -or $BuildFrom) {
+    $ga = @{ Job = $Job; AllowDirty = $AllowDirty }
+    if ($BuildFrom) { $ga.Path = $BuildFrom }
+    if ($Ref) { $ga.Ref = $Ref }
+    $BinDir = & (Join-Path $PSScriptRoot 'Get-FarmBuild.ps1') @ga | Select-Object -Last 1
+}
+
+$lease = Enter-FarmVM -Name $VMName -Job $Job -TimeoutSec $TimeoutSec
+$VMName = $lease.Name
+$code = $null
+try {
+if (-not $KeepState -and (Get-VMSnapshot -VMName $VMName -Name clean -ErrorAction SilentlyContinue)) {
+    Set-FarmJobStatus -Job $Job -VM $VMName -What 'restoring clean checkpoint'
+    Restore-VMSnapshot -VMName $VMName -Name clean -Confirm:$false
+}
+if ((Get-VM -Name $VMName).State -ne 'Running') {
+    Set-FarmJobStatus -Job $Job -VM $VMName -What 'starting VM'
+    Start-VM -Name $VMName; Wait-FarmGuest -Name $VMName -TimeoutSec 600 | Out-Null
+}
+Set-FarmJobStatus -Job $Job -VM $VMName -What "copying in $(Split-Path $Script -Leaf)$(if ($BinDir) { ' + ' + (Split-Path $BinDir -Leaf) })"
 # Unplug the NIC as Invoke-ShardedSweep does; PowerShell Direct does not use it
 # and the suites only use loopback. Reconnect with Connect-VMNetworkAdapter
 # -SwitchName 'Default Switch' (the sweep does that when it finishes).
@@ -76,6 +123,7 @@ try {
         $envs['PSMUX_VMFARM_BIN'] = "$gwork\bin"
     }
     $gscript = "$gwork\$($scriptItem.Name)"
+    Set-FarmJobStatus -Job $Job -VM $VMName -What "running $($scriptItem.Name)$(if ($BinDir) { ' on build ' + (Split-Path $BinDir -Leaf) })"
 
     if ($NoDesktop) {
         $code = Invoke-Command -Session $s -ArgumentList $gscript, $gwork, $Arguments, $BinDir -ScriptBlock {
@@ -96,9 +144,14 @@ try {
         if ($null -eq $code) { Write-Warning "timed out after $TimeoutSec s; the guest process may still be running (task folder $gwork)" }
     }
 
+    Set-FarmJobStatus -Job $Job -VM $VMName -What 'copying results back'
     New-Item -ItemType Directory -Force $OutDir | Out-Null
     Copy-Item -FromSession $s -Path "$gwork\*" -Destination $OutDir -Recurse -Force -Exclude 'bin'
 } finally { Remove-PSSession $s }
+} finally {
+    Exit-FarmVM $lease
+    Clear-FarmJobStatus -Job $Job
+}
 
 foreach ($f in 'out.log', 'err.log') {
     $p = Join-Path $OutDir $f
