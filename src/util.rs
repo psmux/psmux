@@ -511,10 +511,61 @@ pub struct WinInfo {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct PaneInfo { pub id: usize, pub title: String }
+pub struct PaneInfo {
+    pub id: usize,
+    pub title: String,
+    /// The pane's index (`#{pane_index}`), the name its choose-tree row shows.
+    #[serde(default)] pub idx: usize,
+    /// The pane's choose-tree row text, its format expanded for it
+    /// (`list-tree -F`); empty from a plain `list-tree`.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub text: String,
+}
 
 #[derive(Serialize, Deserialize)]
-pub struct WinTree { pub id: usize, pub name: String, pub active: bool, pub panes: Vec<PaneInfo>, #[serde(default)] pub idx: usize }
+pub struct WinTree {
+    pub id: usize,
+    pub name: String,
+    pub active: bool,
+    pub panes: Vec<PaneInfo>,
+    #[serde(default)] pub idx: usize,
+    /// The window's choose-tree row text (`list-tree -F`); empty from a plain
+    /// `list-tree`.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub text: String,
+}
+
+/// What `list-tree -F fmt` answers: the session's own choose-tree row text
+/// and its windows, each window and pane carrying its row text. tmux's
+/// window_tree_build_session, _window and _pane expand the tree's format once
+/// per row (`format_single(NULL, data->format, NULL, s, wl, wp)`), with the
+/// session alone, the session and window, or all three.
+#[derive(Serialize, Deserialize)]
+pub struct TreeRows {
+    pub session: String,
+    pub windows: Vec<WinTree>,
+}
+
+/// tmux's WINDOW_TREE_DEFAULT_FORMAT (window-tree.c), the row text of
+/// `choose-tree` without `-F`.
+pub const WINDOW_TREE_DEFAULT_FORMAT: &str = concat!(
+    "#{?pane_format,",
+        "#{?pane_marked,#[reverse],}",
+        "#{pane_current_command}#{?pane_active,*,}#{?pane_marked,M,}",
+        "#{?#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}},: \"#{pane_title}\",}",
+    ",",
+        "#{?window_format,",
+            "#{?window_marked_flag,#[reverse],}",
+            "#{window_name}#{window_flags}",
+            "#{?#{&&:#{==:#{window_panes},1},#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}}},: \"#{pane_title}\",}",
+        ",",
+            "#{session_windows} windows",
+            "#{?session_grouped, ",
+                "(group #{session_group}: ",
+                "#{session_group_list}),",
+            "}",
+            "#{?session_attached, (attached),}",
+        "}",
+    "}"
+);
 
 /// Lightweight layout description for cross-session preview rendering
 /// (issue #257). Mirrors the structural part of `LayoutJson` without any
@@ -560,9 +611,29 @@ pub fn list_windows_tmux(app: &AppState) -> String {
 }
 
 pub fn list_tree_json(app: &AppState) -> io::Result<String> {
+    let v = list_tree(app, None);
+    let s = serde_json::to_string(&v).map_err(|e| io::Error::new(io::ErrorKind::Other, format!("json error: {e}")))?;
+    Ok(s)
+}
+
+/// `list-tree -F fmt`: the tree with every row's text expanded from `fmt`
+/// (see [`TreeRows`]). Expanded without the strftime pass, as tmux's
+/// format_single is.
+pub fn list_tree_rows_json(app: &AppState, fmt: &str) -> io::Result<String> {
+    use crate::format::{with_format_type, FormatType};
+    let windows = list_tree(app, Some(fmt));
+    let session = with_format_type(FormatType::Session, || {
+        crate::format::expand_format_untimed(fmt, app)
+    });
+    serde_json::to_string(&TreeRows { session, windows })
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("json error: {e}")))
+}
+
+fn list_tree(app: &AppState, fmt: Option<&str>) -> Vec<WinTree> {
+    use crate::format::{with_format_type, FormatType};
     fn collect_panes(node: &Node, out: &mut Vec<PaneInfo>) {
         match node {
-            Node::Leaf(p) => { out.push(PaneInfo { id: p.id, title: p.title.clone() }); }
+            Node::Leaf(p) => { out.push(PaneInfo { id: p.id, title: p.title.clone(), idx: 0, text: String::new() }); }
             Node::Split { children, .. } => { for c in children.iter() { collect_panes(c, out); } }
         }
     }
@@ -576,11 +647,28 @@ pub fn list_tree_json(app: &AppState) -> io::Result<String> {
         panes.extend(w.floating.iter().map(|fp| PaneInfo {
             id: fp.pane.id,
             title: if fp.title.is_empty() { fp.pane.title.clone() } else { fp.title.clone() },
+            idx: 0,
+            text: String::new(),
         }));
-        v.push(WinTree { id: w.id, name: w.name.clone(), active: i == app.active_idx, panes, idx: app.win_display_index(i) });
+        // Floats follow the tiled panes, as pane_index counts them (#767).
+        let base = app.pane_base_index_of(i);
+        for (pos, p) in panes.iter_mut().enumerate() {
+            p.idx = base + pos;
+            if let Some(fmt) = fmt {
+                p.text = with_format_type(FormatType::Pane, || {
+                    crate::format::with_untimed(|| crate::format::expand_format_for_pane(fmt, app, i, pos))
+                });
+            }
+        }
+        let text = match fmt {
+            Some(fmt) => with_format_type(FormatType::Window, || {
+                crate::format::with_untimed(|| crate::format::expand_format_for_window(fmt, app, i))
+            }),
+            None => String::new(),
+        };
+        v.push(WinTree { id: w.id, name: w.name.clone(), active: i == app.active_idx, panes, idx: app.win_display_index(i), text });
     }
-    let s = serde_json::to_string(&v).map_err(|e| io::Error::new(io::ErrorKind::Other, format!("json error: {e}")))?;
-    Ok(s)
+    v
 }
 
 /// Build a simplified layout tree for a specific window (issue #257
@@ -1752,3 +1840,7 @@ mod tests_forward_split_word;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1152_session_start_dir.rs"]
 mod tests_issue1152_session_start_dir;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1160_choose_tree_rows.rs"]
+mod tests_issue1160_choose_tree_rows;

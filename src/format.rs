@@ -28,6 +28,33 @@ thread_local! {
     static NO_STRFTIME: Cell<bool> = const { Cell::new(false) };
     // Set while a held standby answers a client (see `with_sessionless`).
     static SESSIONLESS: Cell<bool> = const { Cell::new(false) };
+    // The kind of object a format is expanded for (see `with_format_type`).
+    static FORMAT_TYPE: Cell<Option<FormatType>> = const { Cell::new(None) };
+}
+
+/// What a format is expanded for, tmux's `ft->type` (format.c
+/// format_defaults): a pane when one was given, else a window, else a
+/// session. It answers `#{pane_format}`, `#{window_format}` and
+/// `#{session_format}`, which tmux's tree format (window-tree.c
+/// WINDOW_TREE_DEFAULT_FORMAT) branches on to draw each kind of row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatType {
+    Session,
+    Window,
+    Pane,
+}
+
+/// Run `f` with formats expanded for an object of kind `t`. Outside it the
+/// three `*_format` variables keep their old answers.
+pub fn with_format_type<R>(t: FormatType, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<FormatType>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORMAT_TYPE.set(self.0);
+        }
+    }
+    let _restore = Restore(FORMAT_TYPE.replace(Some(t)));
+    f()
 }
 
 /// Run `f` with formats expanded as on a server that has no session.
@@ -211,8 +238,14 @@ pub fn expand_format(fmt: &str, app: &AppState) -> String {
 /// cmd-run-shell.c:144, cmd-set-option.c). A shell command is full of `%`
 /// that is not strftime: cmd's `%VAR%`, PowerShell's `%` alias, `100%`.
 pub fn expand_format_untimed(fmt: &str, app: &AppState) -> String {
+    with_untimed(|| expand_format(fmt, app))
+}
+
+/// Run `f` with formats expanded without the strftime pass (see
+/// [`expand_format_untimed`]).
+pub fn with_untimed<R>(f: impl FnOnce() -> R) -> R {
     let prev = NO_STRFTIME.replace(true);
-    let out = expand_format(fmt, app);
+    let out = f();
     NO_STRFTIME.set(prev);
     out
 }
@@ -1742,6 +1775,9 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             if app.session_group.is_some() { "1".into() } else { "0".into() }
         }
         "session_grouped" => if app.session_group.is_some() { "1".into() } else { "0".into() },
+        "session_format" if FORMAT_TYPE.get().is_some() => {
+            if FORMAT_TYPE.get() == Some(FormatType::Session) { "1".into() } else { "0".into() }
+        }
         "session_format" | "session_many_attached" => if app.attached_clients > 1 { "1".into() } else { "0".into() },
         "session_path" => std::env::current_dir()
             .map(|d| d.to_string_lossy().into_owned())
@@ -1765,7 +1801,10 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
         "window_visible_layout" => crate::control::window_visible_layout_string(win, win.area),
         "window_width" => win.area.width.to_string(),
         "window_height" => win.area.height.to_string(),
-        "window_format" => "1".into(),
+        "window_format" => match FORMAT_TYPE.get() {
+            Some(t) if t != FormatType::Window => "0".into(),
+            _ => "1".into(),
+        },
         "window_activity" => app.created_at.timestamp().as_second().to_string(),
         "window_silence_flag" => if win.silence_flag { "1".into() } else { "0".into() },
         "window_bell_flag" => if win.bell_flag { "1".into() } else { "0".into() },
@@ -2134,7 +2173,10 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             .map(|info| info.time.as_second().to_string())
             .unwrap_or_default(),
         "pane_dead_signal" => String::new(),
-        "pane_format" => "1".into(),
+        "pane_format" => match FORMAT_TYPE.get() {
+            Some(t) if t != FormatType::Pane => "0".into(),
+            _ => "1".into(),
+        },
         // select-pane -d / -e (tmux format.c format_cb_pane_input_off:
         // `wp->flags & PANE_INPUTOFF`).
         "pane_input_off" => {

@@ -40,6 +40,8 @@ fn the_question_names_the_window_index() {
     // question carries the index alone, "Kill window 2? ".
     assert_eq!(chooser_kill_target("  2: bash* (1 panes)"), "2");
     assert_eq!(chooser_kill_target("  10: pwsh (3 panes)"), "10");
+    // tmux's tree format rows (#1160): a pane title may hold its own colons.
+    assert_eq!(chooser_kill_target("  3: claude*: \"Fix: login bug\""), "3");
 }
 
 #[test]

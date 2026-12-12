@@ -743,7 +743,8 @@ fn choose_tree_s_opens_the_session_list_and_w_the_tree() {
         ("choose-tree -s", "CHOOSE-SESSION"),
         ("choose-tree -Zs", "CHOOSE-SESSION"),
         ("choose-tree -w -s", "CHOOSE-SESSION"),
-        ("choose-tree -F '#{session_name}'", "CHOOSE-TREE"),
+        // -F reaches the chooser as the text of every row (#1160).
+        ("choose-tree -F '#{session_name}'", "CHOOSE-TREE {\"template\":null,\"format\":\"#{session_name}\"}"),
         ("choose-window", "CHOOSE-TREE"),
         ("choose-window -s", "CHOOSE-SESSION"),
         ("choose-session", "CHOOSE-SESSION"),
@@ -1318,7 +1319,8 @@ fn parse_action_direct_commands() {
     assert!(matches!(parse_command_to_action("choose-tree -Zs"), Some(Action::SessionChooser)));
     assert!(matches!(parse_command_to_action("choose-tree -sZ"), Some(Action::SessionChooser)));
     assert!(matches!(parse_command_to_action("choose-tree -Zw"), Some(Action::WindowChooser)));
-    assert!(matches!(parse_command_to_action("choose-tree -F '#{s}'"), Some(Action::WindowChooser)));
+    // -F stays a whole command so its row format reaches the chooser (#1160).
+    assert!(matches!(parse_command_to_action("choose-tree -F '#{s}'"), Some(Action::Command(_))));
     assert!(matches!(parse_command_to_action("zoom-pane"), Some(Action::ZoomPane)));
     assert!(matches!(parse_command_to_action("resize-pane -Z"), Some(Action::ZoomPane)));
 }
