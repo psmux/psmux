@@ -458,6 +458,13 @@ pub(crate) fn local_chooser(cmd: &str) -> Option<crate::choose_tree::ChooserKind
     plain.then(|| crate::choose_tree::chooser_kind(args))
 }
 
+/// Whether a binding [`local_chooser`] opens shows every window expanded:
+/// a plain `choose-tree` does, `choose-tree -Zw` (prefix w) does not.
+pub(crate) fn local_chooser_expands(cmd: &str) -> bool {
+    let words = crate::commands::parse_command_line(cmd);
+    crate::choose_tree::chooser_expands_windows(words.get(1..).unwrap_or(&[]))
+}
+
 /// What a `command-prompt` binding's flags asked the client to do: the text the
 /// prompt opens with (`-I`), the overlay heading (`-p`), and the command to run
 /// with `%%` replaced by whatever the user typed. A bare `command-prompt`
@@ -3948,6 +3955,10 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // tmux's WINDOW_TREE_DEFAULT_FORMAT.
     #[allow(unused_assignments)]
     let mut tree_format: Option<String> = None;
+    // A plain choose-tree (no -s, no -w) opens with every window expanded,
+    // tmux's WINDOW_TREE_PANE; prefix w's `choose-tree -Zw` collapsed.
+    #[allow(unused_assignments)]
+    let mut tree_expand_windows = false;
     // Indices into tree_all that are collapsed. Seeded by
     // choose_tree::default_collapsed so every window starts collapsed, which is
     // what `choose-tree -w` (the command prefix+w runs) does in tmux.
@@ -5019,8 +5030,13 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             // the session headers and their windows and nothing else.
             // That is what makes the jump digit line up with the window
             // number in the status bar however many panes a window holds.
+            // A plain choose-tree (WINDOW_TREE_PANE) adds them expanded.
             let kinds = tree_row_kinds(&tree_all);
-            tree_collapsed = crate::choose_tree::default_collapsed(&kinds);
+            tree_collapsed = if tree_expand_windows {
+                std::collections::HashSet::new()
+            } else {
+                crate::choose_tree::default_collapsed(&kinds)
+            };
             let model_cursor = tree_selected;
             let (rows, map) = tree_rebuild_visible(&tree_all, &tree_collapsed);
             tree_entries = rows;
@@ -5245,7 +5261,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         let mut got_frame = false;
         let mut _nc_count = 0u32;
         let mut drained_oneshots = crate::frame_oneshot::OneShots::default();
-        let mut pending_chooser: Option<(crate::choose_tree::ChooserKind, Option<String>, Option<String>)> = None;
+        let mut pending_chooser: Option<(crate::choose_tree::ChooserKind, Option<String>, Option<String>, bool)> = None;
         loop {
             match frame_rx.try_recv() {
                 Ok(line) => {
@@ -5299,7 +5315,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         // parent shell on exit (tmux -P parity, issue #275).
                         kill_parent_on_exit = true;
                         quit = true;
-                    } else if let Some(open) = crate::choose_tree::parse_directive_full(line.trim()) {
+                    } else if let Some(open) = crate::choose_tree::parse_directive_opts(line.trim()) {
                         // choose-tree ran on the server (the command prompt,
                         // a root table binding, a hook, a menu, the CLI).
                         // Opened after the drain, as a key binding opens it.
@@ -5334,14 +5350,15 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         }
         // One chooser at a time, as a pane holds one mode in tmux.
         match pending_chooser {
-            Some((crate::choose_tree::ChooserKind::Tree, template, format)) => {
+            Some((crate::choose_tree::ChooserKind::Tree, template, format, expand)) => {
                 session_chooser = false;
                 buffer_chooser = false;
                 tree_format = format;
+                tree_expand_windows = expand;
                 open_tree_chooser!();
                 chooser_template = template;
             }
-            Some((crate::choose_tree::ChooserKind::Session, template, _format)) => {
+            Some((crate::choose_tree::ChooserKind::Session, template, _format, _expand)) => {
                 tree_chooser = false;
                 buffer_chooser = false;
                 open_session_chooser!();
@@ -6492,6 +6509,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             // Pending flags for complex client-side UI commands
                             // (shared between synced_bindings dispatch and pre-sync hardcoded fallback)
                             let mut do_choose_tree = false;
+                            // A bound plain `choose-tree` opens expanded;
+                            // prefix w's default `choose-tree -Zw` does not.
+                            let mut choose_tree_expand = false;
                             let mut do_choose_session = false;
                             let mut do_choose_buffer = false;
                             let mut do_session_nav: Option<bool> = None; // Some(true)=next, Some(false)=prev
@@ -6619,7 +6639,10 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     open_command_prompt!(spec.prompts(), spec.template, spec.key, spec.single, spec.numeric, spec.search);
                                 } else if let Some(kind) = local_chooser(cmd) {
                                     match kind {
-                                        crate::choose_tree::ChooserKind::Tree => do_choose_tree = true,
+                                        crate::choose_tree::ChooserKind::Tree => {
+                                            do_choose_tree = true;
+                                            choose_tree_expand = local_chooser_expands(cmd);
+                                        }
                                         crate::choose_tree::ChooserKind::Session => do_choose_session = true,
                                     }
                                 } else if cmd == "choose-buffer" || cmd == "chooseb" {
@@ -6776,6 +6799,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             // These are shared between synced_bindings dispatch and pre-sync fallback.
                             if do_choose_tree {
                                 tree_format = None;
+                                tree_expand_windows = choose_tree_expand;
                                 open_tree_chooser!();
                                 chooser_template = None;
                             }
@@ -10680,8 +10704,24 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     .max()
                     .unwrap_or(0);
                 let tree_kinds_now = tree_row_kinds(&tree_all);
+                // Window and pane names right aligned per depth over every
+                // visible line, as tmux's mode_tree_align draws them.
+                let aligned_labels = crate::choose_tree::align_row_labels(
+                    &tree_entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, _, _, label, _))| {
+                            let kind = tree_vis_map
+                                .get(i)
+                                .and_then(|&m| tree_kinds_now.get(m).copied())
+                                .unwrap_or(crate::choose_tree::RowKind::Session);
+                            (kind, label.as_str())
+                        })
+                        .collect::<Vec<_>>(),
+                );
                 let mut lines: Vec<Line> = Vec::new();
-                for (i, (is_win, wid, _pid, label, _sess)) in tree_entries.iter().enumerate().skip(tree_scroll).take(visible_h) {
+                for (i, (is_win, wid, _pid, _label, _sess)) in tree_entries.iter().enumerate().skip(tree_scroll).take(visible_h) {
+                    let label = &aligned_labels[i];
                     let key_label = crate::choose_tree::line_key_label(i);
                     // tmux marks an expandable row with + when collapsed and -
                     // when expanded (MODE_TREE_PREFIX_STYLE in mode-tree.c).

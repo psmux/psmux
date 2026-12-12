@@ -4991,7 +4991,8 @@ pub enum CtrlReq {
     /// a choose-tree that came from the CLI, on the client switch-client
     /// would pick.
     /// The chooser, its template (#912) and its -F row format (#1160).
-    OpenChooser(crate::choose_tree::ChooserKind, Option<String>, Option<String>),
+    /// And whether every window opens expanded (plain choose-tree).
+    OpenChooser(crate::choose_tree::ChooserKind, Option<String>, Option<String>, bool),
     /// Set status bar message (fire-and-forget, no response channel needed).
     StatusMessage(String),
     /// Clear the command prompt history.

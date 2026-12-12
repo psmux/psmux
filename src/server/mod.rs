@@ -9070,8 +9070,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     };
                     state_dirty = true;
                 }
-                CtrlReq::OpenChooser(kind, template, format) => {
-                    crate::commands::open_client_chooser(&app, kind, template.as_deref(), format.as_deref());
+                CtrlReq::OpenChooser(kind, template, format, expand) => {
+                    crate::commands::open_client_chooser(&app, kind, template.as_deref(), format.as_deref(), expand);
                 }
                 CtrlReq::StatusMessage(msg) => {
                     app.status_message = Some((msg, std::time::Instant::now(), None));

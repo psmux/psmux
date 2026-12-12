@@ -1299,8 +1299,12 @@ pub fn parse_command_to_action(cmd: &str) -> Option<Action> {
             // actions cannot carry, so that command stays whole and runs
             // through execute_command_string like any other (#912). So
             // does a -F row format (#1160).
+            // And so does a plain choose-tree (no -s, no -w), which opens
+            // every window expanded: the bare WindowChooser action is the
+            // collapsed `choose-tree -w`.
             if crate::choose_tree::chooser_template(words.get(1..).unwrap_or(&[])).is_some()
                 || crate::choose_tree::chooser_format(words.get(1..).unwrap_or(&[])).is_some()
+                || crate::choose_tree::chooser_expands_windows(words.get(1..).unwrap_or(&[]))
             {
                 return Some(Action::Command(cmd.to_string()));
             }
@@ -1434,7 +1438,9 @@ pub fn format_action(action: &Action) -> String {
         Action::Paste => "paste-buffer".to_string(),
         Action::Detach => "detach-client".to_string(),
         Action::RenameWindow => "rename-window".to_string(),
-        Action::WindowChooser => "choose-tree".to_string(),
+        // The collapsed tree, tmux's prefix w: a bare `choose-tree` opens
+        // every window expanded, so it is not this action.
+        Action::WindowChooser => "choose-tree -Zw".to_string(),
         Action::SessionChooser => "choose-tree -s".to_string(),
         Action::ZoomPane => "resize-pane -Z".to_string(),
         Action::MoveFocus(dir) => {
@@ -1462,8 +1468,11 @@ pub fn format_action(action: &Action) -> String {
 /// for the chosen row in place of its own switch.
 ///
 /// `format` is choose-tree's `-F` (#1160): the text of every row.
-pub fn open_client_chooser(app: &AppState, kind: crate::choose_tree::ChooserKind, template: Option<&str>, format: Option<&str>) {
-    let directive = crate::choose_tree::directive_line_with_format(kind, template, format);
+///
+/// `expand` opens every window expanded, as a plain `choose-tree` (no -s,
+/// no -w) does in tmux (see choose_tree::chooser_expands_windows).
+pub fn open_client_chooser(app: &AppState, kind: crate::choose_tree::ChooserKind, template: Option<&str>, format: Option<&str>, expand: bool) {
+    let directive = crate::choose_tree::directive_line_opts(kind, template, format, expand);
     if let Some(cid) = app.latest_client_id {
         if crate::types::send_directive_to_client(cid, &directive) {
             return;
@@ -1891,8 +1900,8 @@ pub fn execute_action(app: &mut AppState, action: &Action) -> io::Result<bool> {
         Action::RenameWindow => {
             app.mode = Mode::RenamePrompt { input: String::new() };
         }
-        Action::WindowChooser => open_client_chooser(app, crate::choose_tree::ChooserKind::Tree, None, None),
-        Action::SessionChooser => open_client_chooser(app, crate::choose_tree::ChooserKind::Session, None, None),
+        Action::WindowChooser => open_client_chooser(app, crate::choose_tree::ChooserKind::Tree, None, None, false),
+        Action::SessionChooser => open_client_chooser(app, crate::choose_tree::ChooserKind::Session, None, None, false),
         Action::ZoomPane => {
             toggle_zoom(app);
         }
@@ -4097,7 +4106,8 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             let kind = crate::choose_tree::chooser_kind(args);
             let template = crate::choose_tree::chooser_template(args);
             let format = crate::choose_tree::chooser_format(args);
-            open_client_chooser(app, kind, template.as_deref(), format.as_deref());
+            let expand = crate::choose_tree::chooser_expands_windows(args);
+            open_client_chooser(app, kind, template.as_deref(), format.as_deref(), expand);
         }
         "command-prompt" if app.mode.in_copy() => {
             // A copy mode key table binding (tmux's own `:`, `/`, `f`, ... are

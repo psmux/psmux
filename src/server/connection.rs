@@ -7065,11 +7065,12 @@ match cmd {
         let kind = crate::choose_tree::chooser_kind(&args);
         let template = crate::choose_tree::chooser_template(&args);
         let format = crate::choose_tree::chooser_format(&args);
+        let expand = crate::choose_tree::chooser_expands_windows(&args);
         if persistent {
-            let line = crate::choose_tree::directive_line_with_format(kind, template.as_deref(), format.as_deref());
+            let line = crate::choose_tree::directive_line_opts(kind, template.as_deref(), format.as_deref(), expand);
             let _ = crate::types::send_directive_to_client(client_id, &line);
         } else {
-            let _ = tx.send(CtrlReq::OpenChooser(kind, template, format));
+            let _ = tx.send(CtrlReq::OpenChooser(kind, template, format, expand));
         }
         if !persistent && pending_chain.is_empty() { break; }
     }

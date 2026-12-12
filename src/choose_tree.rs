@@ -148,13 +148,27 @@ struct DirectiveOpts {
     template: Option<String>,
     #[serde(default)]
     format: Option<String>,
+    /// Plain `choose-tree` (no -s, no -w): every window opens expanded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    expand: bool,
 }
 
 /// [`directive_line`] carrying the `-F` row format too. Without a format the
 /// line is the one [`directive_line`] has always written.
 pub fn directive_line_with_format(kind: ChooserKind, template: Option<&str>, format: Option<&str>) -> String {
-    if let Some(f) = format {
-        let opts = DirectiveOpts { template: template.map(str::to_string), format: Some(f.to_string()) };
+    directive_line_opts(kind, template, format, false)
+}
+
+/// [`directive_line_with_format`] carrying whether the windows open expanded
+/// (see [`chooser_expands_windows`]). Without a format and without `expand`
+/// the line is the one [`directive_line`] has always written.
+pub fn directive_line_opts(kind: ChooserKind, template: Option<&str>, format: Option<&str>, expand: bool) -> String {
+    if format.is_some() || expand {
+        let opts = DirectiveOpts {
+            template: template.map(str::to_string),
+            format: format.map(str::to_string),
+            expand,
+        };
         return format!(
             "{} {}",
             kind.directive(),
@@ -180,6 +194,12 @@ pub fn parse_directive(line: &str) -> Option<(ChooserKind, Option<String>)> {
 /// The chooser, template and `-F` row format a directive line carries, the
 /// reverse of [`directive_line_with_format`].
 pub fn parse_directive_full(line: &str) -> Option<(ChooserKind, Option<String>, Option<String>)> {
+    parse_directive_opts(line).map(|(kind, template, format, _)| (kind, template, format))
+}
+
+/// The chooser, template, `-F` row format and window expansion a directive
+/// line carries, the reverse of [`directive_line_opts`].
+pub fn parse_directive_opts(line: &str) -> Option<(ChooserKind, Option<String>, Option<String>, bool)> {
     let (head, rest) = match line.split_once(' ') {
         Some((h, r)) => (h, Some(r)),
         None => (line, None),
@@ -190,11 +210,11 @@ pub fn parse_directive_full(line: &str) -> Option<(ChooserKind, Option<String>, 
         _ => return None,
     };
     match rest {
-        None => Some((kind, None, None)),
+        None => Some((kind, None, None, false)),
         Some(json) if json.starts_with('{') => serde_json::from_str::<DirectiveOpts>(json)
             .ok()
-            .map(|o| (kind, o.template, o.format)),
-        Some(json) => serde_json::from_str::<String>(json).ok().map(|t| (kind, Some(t), None)),
+            .map(|o| (kind, o.template, o.format, o.expand)),
+        Some(json) => serde_json::from_str::<String>(json).ok().map(|t| (kind, Some(t), None, false)),
     }
 }
 
@@ -326,6 +346,80 @@ pub fn chooser_kind<S: AsRef<str>>(args: &[S]) -> ChooserKind {
         i += 1;
     }
     ChooserKind::Tree
+}
+
+/// Whether `choose-tree [flags]` opens with every window expanded. tmux
+/// window_tree_init makes a choose-tree without -s or -w a WINDOW_TREE_PANE
+/// tree, and window_tree_build_window adds a window row expanded unless the
+/// type is SESSION or WINDOW. So plain `choose-tree` shows every pane at once,
+/// while prefix w (`choose-tree -Zw`) opens with the windows collapsed.
+pub fn chooser_expands_windows<S: AsRef<str>>(args: &[S]) -> bool {
+    let flags = crate::cli::expand_flag_clusters("choose-tree", args);
+    let mut i = 0;
+    while i < flags.len() {
+        let f = flags[i].as_str();
+        if f == "--" {
+            break;
+        }
+        let mut chars = f.chars();
+        if chars.next() != Some('-') {
+            break;
+        }
+        let Some(c) = chars.next() else { break };
+        if chars.next().is_some() {
+            break;
+        }
+        if c == 's' || c == 'w' {
+            return false;
+        }
+        if crate::cli::flag_takes_value("choose-tree", c) {
+            i += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// tmux mode_tree_draw with mode_tree_align (tmux 3.6, window-tree.c aligns
+/// window and pane items, not sessions): the name of a window or pane row is
+/// right aligned to the widest name of its depth among the visible lines, so
+/// " 0: pwsh" lines up with "10: pwsh". `rows` are the visible lines with
+/// their kind; a label is `depth*2 spaces` + name + `: ` + text, as
+/// client::tree_row_label builds it. A label whose name is not a number (an
+/// older server's bare pane title) is left as it is.
+pub fn align_row_labels(rows: &[(RowKind, &str)]) -> Vec<String> {
+    fn split(kind: RowKind, label: &str) -> Option<(usize, &str, &str)> {
+        if kind == RowKind::Session {
+            return None;
+        }
+        let indent = label.len() - label.trim_start_matches(' ').len();
+        let rest = &label[indent..];
+        let end = rest.find(':')?;
+        let name = &rest[..end];
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some((indent, name, &rest[end..]))
+    }
+    let mut widest: [usize; 3] = [0; 3];
+    for &(kind, label) in rows {
+        if let Some((_, name, _)) = split(kind, label) {
+            let d = depth(kind);
+            widest[d] = widest[d].max(name.len());
+        }
+    }
+    rows.iter()
+        .map(|&(kind, label)| match split(kind, label) {
+            Some((indent, name, rest)) => format!(
+                "{}{:>w$}{}",
+                &label[..indent],
+                name,
+                rest,
+                w = widest[depth(kind)]
+            ),
+            None => label.to_string(),
+        })
+        .collect()
 }
 
 /// tmux `window_tree_build_window` under `choose-tree -w`: every window row
@@ -679,3 +773,7 @@ mod tests_choose_tree_kind;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue912_choose_tree_template.rs"]
 mod tests_issue912_choose_tree_template;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1160_expand_align.rs"]
+mod tests_issue1160_expand_align;
