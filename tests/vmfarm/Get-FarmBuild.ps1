@@ -68,11 +68,34 @@ $out = Join-Path $root $key
 
 function Test-Built([string]$d) { (Test-Path (Join-Path $d 'build.json')) -and (Test-Path (Join-Path $d 'psmux.exe')) }
 
-if (Test-Built $out) {
-    Write-Host "build $key cached: $out"
+# The product depends only on the build inputs, not on tests, docs, CI or
+# packaging. Hash the git tree of everything else, so a commit that changes
+# only tests (a new suite, farm tooling) reuses the build of its parent
+# instead of a full LTO rebuild. The reused binary reports the older commit
+# in `psmux -V`; build.json records both.
+$nonInputs = '^(tests|tests-rs|docs|\.github|scripts|installer|choco-pkg|scoop|packages|docker|examples|website)/|\.md$'
+$tree = git -C $Path ls-tree -r $sha | Where-Object { ($_ -split "`t", 2)[1] -notmatch $nonInputs }
+$inputs = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($tree -join "`n")))).Substring(0, 16).ToLower()
+if ($patch) {
+    # Only the parts of the diff that touch build inputs matter.
+    $touched = @(git -C $Path diff HEAD --name-only | Where-Object { $_ -notmatch $nonInputs })
+    if ($touched.Count) { $inputs += '-' + $key.Split('-')[1] }
+}
+function Find-SameInputs {
+    foreach ($d in Get-ChildItem $root -Directory -ErrorAction SilentlyContinue) {
+        $bj = Join-Path $d.FullName 'build.json'
+        if (-not (Test-Built $d.FullName)) { continue }
+        try { if ((Get-Content $bj -Raw | ConvertFrom-Json).inputs -eq $inputs) { return $d.FullName } } catch { }
+    }
+    return $null
+}
+
+$hit = if (Test-Built $out) { $out } else { Find-SameInputs }
+if ($hit) {
+    Write-Host "build $key cached: $hit$(if ($hit -ne $out) { ' (same build inputs, only tests/docs differ)' })"
     if ($patch) { Remove-Item $patch -Force }
-    (Get-Item $out).LastWriteTime = Get-Date
-    return $out
+    (Get-Item $hit).LastWriteTime = Get-Date
+    return $hit
 }
 
 $mutex = [Threading.Mutex]::new($false, 'Global\psmux-farm-build')
@@ -87,7 +110,8 @@ try {
         if ((Get-Date) -gt $deadline) { throw "build lock not free after $TimeoutMinutes min (held by: $owner)" }
     }
     # Someone may have built this exact key while we waited.
-    if (Test-Built $out) { Write-Host "build $key finished by another caller: $out"; return $out }
+    $hit = if (Test-Built $out) { $out } else { Find-SameInputs }
+    if ($hit) { Write-Host "build $key finished by another caller: $hit"; return $hit }
 
     Set-Content (Join-Path $root 'building.txt') "$key for $Job (pid $PID) since $(Get-Date -Format 'HH:mm:ss')"
     Set-FarmJobStatus -Job $Job -What "build $key compiling (cargo build --release)"
@@ -127,7 +151,7 @@ try {
     $tmp = "$out.tmp-$PID"
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $target "release\$b") $tmp }
-    [ordered]@{ sha = $sha; key = $key; ref = $Ref; dirty = [bool]$patch; from = $Path; by = $Job
+    [ordered]@{ sha = $sha; key = $key; inputs = $inputs; ref = $Ref; dirty = [bool]$patch; from = $Path; by = $Job
         built = (Get-Date).ToString('s'); seconds = [int]((Get-Date) - $t0).TotalSeconds } |
         ConvertTo-Json | Set-Content (Join-Path $tmp 'build.json')
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
