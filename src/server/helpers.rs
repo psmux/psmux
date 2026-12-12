@@ -301,6 +301,18 @@ pub(crate) fn serialize_bindings_json(app: &AppState) -> String {
 /// Handles backslashes, double-quotes, and control characters.
 /// Append the copy-mode-line-numbers state fields to a JSON object buffer that
 /// currently ends with `}`. Emits nothing when the option is unset or `off`.
+/// Append `pane_border_type` to a frame when it is not the default `joined`.
+/// The client lays the panes out with it (`tree::tiled_area`), so a frame that
+/// leaves it out means joined borders.
+pub(crate) fn append_pane_border_type_json(app: &AppState, buf: &mut String) {
+    let Some(pbt) = app.builtin_text_options.get("pane-border-type") else { return };
+    if pbt == "joined" || !buf.ends_with('}') { return; }
+    buf.pop();
+    buf.push_str(",\"pane_border_type\":\"");
+    buf.push_str(&json_escape_string(pbt));
+    buf.push_str("\"}");
+}
+
 /// Ships the option value, the active pane's scrollback size (for absolute /
 /// hybrid numbering), and the optional gutter styles.
 ///

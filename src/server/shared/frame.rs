@@ -134,6 +134,7 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     crate::pane_style::append_frame_json(app, buf);
     // pane-border-status, -format and -lines: the shown window's (#1175).
     crate::pane_style::append_border_frame_json(app, buf);
+    helpers::append_pane_border_type_json(app, buf);
     helpers::append_copy_ln_json(app, buf);
     helpers::append_floats_json(app, buf);
     if let Some(title) = sf.host_title.as_deref() {

@@ -1256,6 +1256,8 @@ fn effective_when_unset(name: &str) -> Option<&'static str> {
         // Consumed by the client renderer; missing means border_lines::DEFAULT.
         "pane-border-lines" => crate::border_lines::DEFAULT,
         "pane-border-indicators" => crate::pane_border::INDICATORS_DEFAULT,
+        // Missing means `tree::separate_borders` is off.
+        "pane-border-type" => "joined",
         // Consumed at src/server/helpers.rs, a missing entry disables the gutter.
         "copy-mode-line-numbers" => "off",
         // crate::conpty_host: a missing entry is the inbox host.
@@ -1961,6 +1963,12 @@ pub(crate) fn apply_set_option(
             }
         }
         "mode-keys" => { app.mode_keys = value.to_string(); }
+        // Every layout walk in this process reads the flag; the callers
+        // resize the panes after this returns.
+        "pane-border-type" => {
+            crate::tree::set_border_type(value);
+            app.builtin_text_options.insert(option.to_string(), value.trim().to_string());
+        }
         "status" => {
             // Handle numeric values for multi-line status bar (tmux 3.2+)
             if let Ok(n) = value.parse::<usize>() {

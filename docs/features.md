@@ -48,7 +48,8 @@ psmux brings the tmux feature set to Windows natively: sessions that outlive the
 - **Styled underscores** : double, curly (undercurl), dotted and dashed underlines from `ESC[4:2m` through `ESC[4:5m`, plus the SGR 58 underline colour, are parsed and passed on to the outer terminal
 - **Status bar** : fully customizable left/right content with format variables
 - **Window tab styling** : separate styles for active, inactive, activity, bell, and last-used tabs
-- **Pane border line styles** : `set -g pane-border-lines double` picks the glyph set (`single`, `double`, `heavy`, `simple`, `number`, `spaces`, `none`), and a post-pass upgrades straight runs to proper junction glyphs where borders meet. See [configuration.md](configuration.md)
+- **Pane border line styles** : `set -g pane-border-lines double` picks the glyph set (`single`, `rounded`, `double`, `heavy`, `simple`, `number`, `spaces`, `none`), and a post-pass upgrades straight runs to proper junction glyphs where borders meet. See [configuration.md](configuration.md)
+- **Separate pane borders** : `set -g pane-border-type separate` draws a box around every pane instead of one line between neighbours, as in tmux 3.9. See [configuration.md](configuration.md#pane-border-type)
 - Compatible with existing tmux theme configs
 
 ## Copy Mode (Vim Keybindings)

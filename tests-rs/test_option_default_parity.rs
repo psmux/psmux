@@ -225,6 +225,7 @@ fn window_option_listing_preserves_its_supported_surface() {
         "pane-border-format",
         "pane-border-lines",
         "pane-border-status",
+        "pane-border-type",
         "main-pane-width",
         "main-pane-height",
         "window-size",

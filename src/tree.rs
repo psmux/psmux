@@ -4,6 +4,101 @@ use ratatui::prelude::*;
 use crate::types::{AppState, Pane, Node, LayoutKind, DragState};
 use crate::platform::process_kill;
 
+/// Whether `pane-border-type` is `separate` (or `separate-active`) in this
+/// process.
+///
+/// tmux `pane-border-type separate` draws a full box around every tiled pane
+/// instead of one shared line between neighbours (tmux layout.c
+/// `layout_apply_borders`).  The value is process wide because every layout
+/// walk in psmux starts from a bare `Node`/`LayoutJson` and an area: the
+/// server updates it when the option is applied, the client from each frame.
+/// 0 joined, 1 separate, 2 separate-active.
+#[cfg(not(test))]
+static BORDER_TYPE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+// Unit tests run in parallel threads of one process; a test that turns
+// separate borders on must not move the panes of every other test.
+#[cfg(test)]
+thread_local! {
+    static BORDER_TYPE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(not(test))]
+fn border_type_mode() -> u8 {
+    BORDER_TYPE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn border_type_mode() -> u8 {
+    BORDER_TYPE.with(std::cell::Cell::get)
+}
+
+/// Record the `pane-border-type` value; anything unknown is joined.
+pub fn set_border_type(value: &str) {
+    let mode = match value.trim() {
+        "separate" => 1,
+        "separate-active" => 2,
+        _ => 0,
+    };
+    #[cfg(not(test))]
+    BORDER_TYPE.store(mode, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    BORDER_TYPE.with(|cell| cell.set(mode));
+}
+
+/// Whether panes are laid out with a box each (`separate` or
+/// `separate-active`; tmux `window_border_type_is_separate`).
+pub fn separate_borders() -> bool {
+    border_type_mode() != 0
+}
+
+/// `separate-active`: the same layout, but only the active pane's box is
+/// drawn (tmux screen-redraw.c skips the others).
+pub fn separate_active_only() -> bool {
+    border_type_mode() == 2
+}
+
+/// The area the tiled layout is cut from.
+///
+/// Under separate borders the window's last column and row are the right and
+/// bottom borders of the panes on that edge, so the cells are laid out over
+/// the rest.  Every cell then owns the column and row after it (a separator,
+/// or that edge), which makes a pane's box `cell` grown by one to the right
+/// and bottom and its content `cell` less its first column and row, the same
+/// geometry tmux gets by reserving L/T always and R/B on the window edge.
+pub fn tiled_area(area: Rect) -> Rect {
+    if !separate_borders() || area.width < 2 || area.height < 2 {
+        return area;
+    }
+    Rect::new(area.x, area.y, area.width - 1, area.height - 1)
+}
+
+/// The box drawn around a pane under separate borders (see [`tiled_area`]).
+pub fn separate_box(cell: Rect) -> Rect {
+    Rect::new(cell.x, cell.y, cell.width.saturating_add(1), cell.height.saturating_add(1))
+}
+
+/// A pane's content rect inside its layout cell: the cell itself, or under
+/// separate borders the cell less its left border column and top border row.
+/// tmux only takes the border when the pane keeps `PANE_MINIMUM` (layout.c
+/// `layout_apply_borders`), so a cell too small for it keeps its full size.
+pub fn cell_content(cell: Rect) -> Rect {
+    if !separate_borders() {
+        return cell;
+    }
+    let (mut x, mut width) = (cell.x, cell.width);
+    if width >= 1 + crate::pane::MIN_PTY_COLS {
+        x += 1;
+        width -= 1;
+    }
+    let (mut y, mut height) = (cell.y, cell.height);
+    if height >= 2 {
+        y += 1;
+        height -= 1;
+    }
+    Rect::new(x, y, width, height)
+}
+
 /// Split an area into sub-rects with 1px gaps between them for separator lines.
 /// Matches tmux-style gapless panes with single-character separators.
 pub fn split_with_gaps(is_horizontal: bool, sizes: &[u16], area: Rect) -> Vec<Rect> {
@@ -114,7 +209,7 @@ pub fn normalize_window_sizes(win: &mut crate::types::Window) {
     let area = win.area;
     // A zoomed window's weights are the 100/0 zoom mask, not its layout.
     if area.width == 0 || area.height == 0 || win.zoom_saved.is_some() { return; }
-    normalize_sizes_to_cells(&mut win.root, area);
+    normalize_sizes_to_cells(&mut win.root, tiled_area(area));
 }
 
 /// tmux `layout_split_sizes` (layout.c): `ss` is the cell being split, `size`
@@ -161,6 +256,7 @@ pub fn split_leaf_tmux(root: &mut Node, path: &[usize], area: Rect, kind: Layout
         kill_node(new_leaf);
         return None;
     }
+    let area = tiled_area(area);
     normalize_sizes_to_cells(root, area);
     let is_h = matches!(kind, LayoutKind::Horizontal);
     let cell = node_rect(root, area, path).unwrap_or(area);
@@ -206,6 +302,7 @@ pub fn split_leaf_tmux(root: &mut Node, path: &[usize], area: Rect, kind: Layout
 /// new cell joins it (its children are resized into the old share first);
 /// otherwise the root is wrapped in a new split. Returns the new leaf's path.
 pub fn split_full_tmux(root: &mut Node, area: Rect, kind: LayoutKind, new_leaf: Node, size: Option<(u16, bool)>, before: bool) -> Vec<usize> {
+    let area = tiled_area(area);
     normalize_sizes_to_cells(root, area);
     let is_h = matches!(kind, LayoutKind::Horizontal);
     let ss = if is_h { area.width } else { area.height };
@@ -581,7 +678,10 @@ pub fn extract_node(root: Node, path: &[usize]) -> (Option<Node>, Option<Node>) 
     }
 }
 
+/// The layout cell of every leaf, cut from the window `area` (see
+/// [`tiled_area`] for what separate borders take off it first).
 pub fn compute_rects(node: &Node, area: Rect, out: &mut Vec<(Vec<usize>, Rect)>) {
+    let area = tiled_area(area);
     fn rec(node: &Node, area: Rect, path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, Rect)>) {
         match node {
             Node::Leaf(_) => { out.push((path.clone(), area)); }
@@ -611,7 +711,18 @@ pub fn compute_rects(node: &Node, area: Rect, out: &mut Vec<(Vec<usize>, Rect)>)
 /// The weights during a zoom are the 100/0 mask, so computing from them put
 /// the zoomed pane at x 3 and squeezed the hidden ones into two column
 /// slivers at the edge.
+///
+/// These are content rects: under separate borders tmux reports a pane's
+/// offset and size without its box (format.c `format_cb_pane_left` reads
+/// `wp->xoff`, which `layout_apply_borders` moved past the border).
 pub fn format_rects(win: &crate::types::Window, out: &mut Vec<(Vec<usize>, Rect)>) {
+    format_cells(win, out);
+    for (_, rect) in out.iter_mut() {
+        *rect = cell_content(*rect);
+    }
+}
+
+fn format_cells(win: &crate::types::Window, out: &mut Vec<(Vec<usize>, Rect)>) {
     let Some(saved) = win.zoom_saved.as_ref() else {
         compute_rects(&win.root, win.area, out);
         return;
@@ -631,9 +742,10 @@ pub fn format_rects(win: &crate::types::Window, out: &mut Vec<(Vec<usize>, Rect)
         }
     }
     let mut path = Vec::new();
-    rec(&win.root, win.area, &mut path, saved, out);
+    let area = tiled_area(win.area);
+    rec(&win.root, area, &mut path, saved, out);
     if let Some((_, r)) = out.iter_mut().find(|(p, _)| *p == win.active_path) {
-        *r = win.area;
+        *r = area;
     }
 }
 
@@ -662,7 +774,13 @@ pub fn format_rects(win: &crate::types::Window, out: &mut Vec<(Vec<usize>, Rect)
 /// one). `split_with_gaps` applies the same floor to the cell, so the slot and
 /// the pane still agree.
 #[must_use]
+///
+/// Under separate borders the slot is the layout cell and the pane is its
+/// content (`cell_content`); the label then sits on the box's own top or
+/// bottom edge, so it takes no row.
 pub fn pane_inner_size(rect: Rect, border_rows: u16) -> (u16, u16) {
+    let border_rows = if separate_borders() { 0 } else { border_rows };
+    let rect = cell_content(rect);
     let height = rect.height.saturating_sub(border_rows).max(crate::pane::MIN_PTY_DIM);
     let width = rect.width.max(crate::pane::MIN_PTY_COLS);
     (height, width)
@@ -769,7 +887,8 @@ pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) 
     let zoom_active_path = if win.zoom_saved.is_some() {
         let active_path = win.active_path.clone();
         if let Some((_, rect)) = rects.iter_mut().find(|(p, _)| *p == active_path) {
-            *rect = area;
+            // A zoomed pane under separate borders keeps its box, as in tmux.
+            *rect = tiled_area(area);
         }
         Some(active_path)
     } else {
@@ -824,6 +943,7 @@ pub fn kill_all_children_batch(windows: &mut [crate::types::Window]) {
 
 /// Returns borders as (path, kind, idx, pixel_pos, total_pixels_along_axis).
 pub fn compute_split_borders(node: &Node, area: Rect, out: &mut Vec<(Vec<usize>, LayoutKind, usize, u16, u16)>) {
+    let area = tiled_area(area);
     fn rec(node: &Node, area: Rect, path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, LayoutKind, usize, u16, u16)>) {
         match node {
             Node::Leaf(_) => {}

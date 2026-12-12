@@ -12,6 +12,7 @@
 //! | value    | line    | cross | tees                     |
 //! |----------|---------|-------|--------------------------|
 //! | single   | │ ─     | ┼     | ├ ┤ ┬ ┴                  |
+//! | rounded  | │ ─     | ┼     | ├ ┤ ┬ ┴, corners ╭ ╮ ╰ ╯  |
 //! | double   | ║ ═     | ╬     | ╠ ╣ ╦ ╩                  |
 //! | heavy    | ┃ ━     | ╋     | ┣ ┫ ┳ ┻                  |
 //! | simple   | \| -    | +     | + + + +                  |
@@ -21,6 +22,9 @@
 //! `number` is accepted (tmux draws single-line borders plus pane-number
 //! indicators); psmux renders it with the single-line glyph set. Unknown
 //! values fall back to single, matching tmux's choice-option default.
+//!
+//! Corners are only drawn by `pane-border-type separate`, which boxes every
+//! pane, so `rounded` looks like `single` with joined borders.
 
 /// The seven glyphs psmux needs to draw and join pane separators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,18 +45,22 @@ pub struct BorderChars {
     pub bottom_tee: char,
     /// Whether junction glyphs differ from straight-line glyphs.
     pub has_distinct_junction_glyphs: bool,
+    /// Box corners for `pane-border-type separate`: top left, top right,
+    /// bottom left, bottom right.
+    pub corners: [char; 4],
 }
 
 /// The default `pane-border-lines` value (tmux `PANE_LINES_SINGLE`).
 pub const DEFAULT: &str = "single";
 
 /// The valid choice values, for validation / customize-mode.
-pub const CHOICES: &[&str] = &["single", "double", "heavy", "simple", "number", "spaces", "none"];
+pub const CHOICES: &[&str] = &["single", "rounded", "double", "heavy", "simple", "number", "spaces", "none"];
 
 const SINGLE: BorderChars = BorderChars {
     vertical: '│', horizontal: '─', cross: '┼',
     left_tee: '├', right_tee: '┤', top_tee: '┬', bottom_tee: '┴',
     has_distinct_junction_glyphs: true,
+    corners: ['┌', '┐', '└', '┘'],
 };
 
 /// Resolve a `pane-border-lines` value to its glyph set.
@@ -62,25 +70,30 @@ const SINGLE: BorderChars = BorderChars {
 pub fn border_chars(name: &str) -> Option<BorderChars> {
     match name.trim() {
         "none" => None,
+        "rounded" => Some(BorderChars { corners: ['╭', '╮', '╰', '╯'], ..SINGLE }),
         "double" => Some(BorderChars {
             vertical: '║', horizontal: '═', cross: '╬',
             left_tee: '╠', right_tee: '╣', top_tee: '╦', bottom_tee: '╩',
             has_distinct_junction_glyphs: true,
+            corners: ['╔', '╗', '╚', '╝'],
         }),
         "heavy" => Some(BorderChars {
             vertical: '┃', horizontal: '━', cross: '╋',
             left_tee: '┣', right_tee: '┫', top_tee: '┳', bottom_tee: '┻',
             has_distinct_junction_glyphs: true,
+            corners: ['┏', '┓', '┗', '┛'],
         }),
         "simple" => Some(BorderChars {
             vertical: '|', horizontal: '-', cross: '+',
             left_tee: '+', right_tee: '+', top_tee: '+', bottom_tee: '+',
             has_distinct_junction_glyphs: true,
+            corners: ['+', '+', '+', '+'],
         }),
         "spaces" => Some(BorderChars {
             vertical: ' ', horizontal: ' ', cross: ' ',
             left_tee: ' ', right_tee: ' ', top_tee: ' ', bottom_tee: ' ',
             has_distinct_junction_glyphs: false,
+            corners: [' ', ' ', ' ', ' '],
         }),
         // "single", "default", "number", and any unknown value.
         _ => Some(SINGLE),
@@ -109,6 +122,14 @@ mod tests {
         assert!(bc.has_distinct_junction_glyphs);
         // The catalog default resolves to the single glyph set.
         assert_eq!(border_chars(DEFAULT), Some(bc));
+    }
+
+    #[test]
+    fn rounded_is_single_with_round_corners() {
+        let bc = border_chars("rounded").unwrap();
+        assert_eq!(bc.corners, ['╭', '╮', '╰', '╯']);
+        assert_eq!(BorderChars { corners: SINGLE.corners, ..bc }, SINGLE);
+        assert!(is_valid("rounded"));
     }
 
     #[test]

@@ -273,7 +273,8 @@ As in tmux, a name that is neither in this table, nor in tmux's own options tabl
 | `pane-active-border-style` | Str | `fg=green` | Active border style |
 | `pane-border-hover-style` | Str | `fg=yellow` | Border style while the mouse hovers a draggable pane border |
 | `pane-border-indicators` | Str | `colour` | How the active pane is marked on its borders: `off` (no cue), `colour`, `arrows`, `both`. See [Pane Border Indicators](#pane-border-indicators) |
-| `pane-border-lines` | Str | `single` | Border glyph set: `single`, `double`, `heavy`, `simple`, `number`, `spaces`, `none`. See [Pane Border Lines](#pane-border-lines) |
+| `pane-border-lines` | Str | `single` | Border glyph set: `single`, `rounded`, `double`, `heavy`, `simple`, `number`, `spaces`, `none`. See [Pane Border Lines](#pane-border-lines) |
+| `pane-border-type` | Str | `joined` | `joined` (one line between neighbours), `separate` (a box around every pane), `separate-active` (the same layout, only the active pane boxed). Server wide in psmux. See [Pane Border Type](#pane-border-type) |
 | `pane-border-format` | Str | | Pane border format string (e.g. `#{pane_index}: #{pane_title}`) |
 | `pane-border-status` | Str | | Pane border status position (`top`/`bottom`/`off`) |
 | `copy-mode-line-number-style` | Str | `fg=brightblack` | Style of the copy-mode line number gutter |
@@ -369,7 +370,29 @@ set -g pane-border-lines spaces
 set -g pane-border-lines none
 ```
 
-`number` is accepted for tmux compatibility and renders the same as `single`. Any unrecognised value also falls back to `single`.
+`number` is accepted for tmux compatibility and renders the same as `single`. Any unrecognised value also falls back to `single`. `rounded` is `single` with round corners, which only show on boxes drawn by `pane-border-type separate`.
+
+### Pane Border Type
+
+`pane-border-type separate` gives every pane its own box instead of one line shared with its neighbour, as in tmux 3.9:
+
+```tmux
+set -g pane-border-type separate
+set -g pane-border-lines rounded
+```
+
+```text
+╭────────────────────────────╮╭────────────────────────────╮
+│~ >                         ││~ >                         │
+│                            │╰────────────────────────────╯
+│                            │╭────────────────────────────╮
+│                            ││~ >                         │
+╰────────────────────────────╯╰────────────────────────────╯
+```
+
+Each box is drawn in the active border style when its pane is the active one, and in `pane-border-style` otherwise. Pane contents sit inside the box, so `#{pane_left}`, `#{pane_width}` and the other geometry formats report the content, like tmux; a `pane-border-status` label is written on the box's top or bottom edge and takes no row. A zoomed pane keeps its box. `separate-active` keeps the same layout but draws only the active pane's box.
+
+Unlike tmux, where it is a window option, psmux applies `pane-border-type` to every window of the server. Changing it resizes the panes at once.
 
 ### Pane Border Indicators
 

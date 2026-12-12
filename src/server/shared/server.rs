@@ -1520,7 +1520,7 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
     for option in std::mem::take(&mut app.in_process_option_writes) {
         let sync = crate::warm_pane_sync::for_option_change(&option, app);
         crate::warm_pane_sync::apply(app, pty_system, sync);
-        if option == "pane-border-status" {
+        if option == "pane-border-status" || option == "pane-border-type" {
             resize_all_panes(app);
         }
         if option == "window-size" && crate::resize_window::refresh_dynamic_window_sizes(app) {
