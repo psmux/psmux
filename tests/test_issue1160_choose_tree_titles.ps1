@@ -101,7 +101,7 @@ if ($Shared) {
 Write-Host "  host_short: [$host_short]"
 $wins = @(P list-windows -t $S -F '#{window_index}|#{window_name}#{window_flags}|#{window_panes}|#{pane_title}')
 $wins | ForEach-Object { Write-Host "  list-windows: $_" }
-$panes = @(P list-panes -t "${S}:2" -F '#{pane_index}|#{pane_current_command}#{pane_flags}|#{pane_title}')
+$panes = @(P list-panes -t "${S}:2" -F '#{pane_index}|#{pane_current_command}#{?pane_active,*,}|#{pane_title}')
 $panes | ForEach-Object { Write-Host "  list-panes :2: $_" }
 
 $w = @{}

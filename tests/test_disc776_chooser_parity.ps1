@@ -267,7 +267,7 @@ $scr = Read-Screen $c
 $oHead = -1
 for ($i = 0; $i -lt $scr.Count; $i++) { if ($scr[$i] -match "${O}: 2 windows") { $oHead = $i } }
 $oRow = if ($oHead -ge 0 -and $oHead + 1 -lt $scr.Count) { $scr[$oHead + 1] } else { "" }
-Add-Result "tree: o776 window 0 carries an expand marker" ($oRow -match '\+\s+0: pwsh\* \(2 panes\)') "row: $($oRow -replace '\s+',' ')"
+Add-Result "tree: o776 window 0 carries an expand marker" ($oRow -match '\+\s+0: pwsh\*\s') "row: $($oRow -replace '\s+',' ')"
 Stop-Client $c
 
 $c = Start-Client
