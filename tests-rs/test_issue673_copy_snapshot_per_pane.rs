@@ -166,6 +166,7 @@ fn parked_copy_state(offset: usize) -> CopyModeState {
         last_jump: None,
         last_col: (0, 0),
         hide_position: false,
+        scroll_exit: false,
         in_search: false,
         search_input: String::new(),
         search_input_forward: true,

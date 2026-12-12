@@ -2655,6 +2655,9 @@ fn run_copy_mode_command_by_name(app: &mut AppState, cmd: &str) {
         "refresh-on" => { crate::copy_mode::refresh_on(app); }
         "refresh-off" => { crate::copy_mode::refresh_off(app); }
         "toggle-position" => { crate::copy_mode::toggle_position(app); }
+        "scroll-exit-on" => { crate::copy_mode::set_scroll_exit(app, Some(true)); }
+        "scroll-exit-off" => { crate::copy_mode::set_scroll_exit(app, Some(false)); }
+        "scroll-exit-toggle" => { crate::copy_mode::set_scroll_exit(app, None); }
         "next-paragraph" => {
             crate::copy_mode::move_next_paragraph(app);
         }

@@ -1774,6 +1774,8 @@ pub struct CopyModeState {
     /// `toggle-position` is pane-local too, so a pane parked in copy mode keeps
     /// its own answer while another pane is focused (#704)
     pub hide_position: bool,
+    /// `copy-mode -e` (tmux's `scroll_exit`), pane-local like `hide_position`
+    pub scroll_exit: bool,
     /// true when the pane was in CopySearch (not CopyMode)
     pub in_search: bool,
     /// search input buffer (only meaningful when in_search == true)
@@ -2052,6 +2054,12 @@ pub struct AppState {
     /// on the mode the way tmux's `hide_position` does, so leaving copy mode
     /// and coming back shows the indicator again.
     pub copy_hide_position: bool,
+    /// tmux's `scroll_exit`: set when the mode is created by `copy-mode -e`
+    /// (or later by `send -X scroll-exit-on`). While set, page-down,
+    /// halfpage-down and scroll-down leave copy mode once the view is back at
+    /// the bottom with no selection (window-copy.c window_copy_pagedown1 and
+    /// window_copy_cmd_scroll_down, #1161).
+    pub copy_scroll_exit: bool,
     /// Set by a copy-mode command that changes only how the mode is drawn, with
     /// nothing in the pane or the layout to notice. The server loop turns it
     /// into one frame and clears it. tmux says the same thing by returning
@@ -3613,6 +3621,7 @@ impl AppState {
             copy_search_history_pos: None,
             copy_search_marks: false,
             copy_hide_position: false,
+            copy_scroll_exit: false,
             copy_needs_redraw: false,
             in_process_option_writes: Vec::new(),
             named_registers: std::collections::HashMap::new(),

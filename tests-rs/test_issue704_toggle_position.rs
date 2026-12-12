@@ -211,8 +211,9 @@ fn copy_mode_flags_parse_like_getopt() {
     assert_eq!(flags(&["-t", "-Hq"]), CopyModeFlags::default());
     assert_eq!(flags(&["-t%3", "-H"]), CopyModeFlags { hide_position: true, ..Default::default() });
     assert_eq!(flags(&["-ut", "x", "-q"]), CopyModeFlags { page_up: true, quit: true, ..Default::default() });
-    // Flags that change neither the indicator nor the mode leave it plain.
-    assert_eq!(flags(&["-e", "-t", "s:0.1"]), CopyModeFlags::default());
+    // `-e` is read now (#1161); a flag the command does not use leaves it plain.
+    assert_eq!(flags(&["-e", "-t", "s:0.1"]), CopyModeFlags { scroll_exit: true, ..Default::default() });
+    assert_eq!(flags(&["-k", "-t", "s:0.1"]), CopyModeFlags::default());
 }
 
 #[test]

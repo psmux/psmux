@@ -75,6 +75,9 @@ pub fn enter_copy_mode(app: &mut AppState) {
     // shows the indicator. `enter_copy_mode_hidden` is the `-H` path.
     if fresh {
         app.copy_hide_position = false;
+        // `scroll_exit` too comes from the creating command only; the
+        // `copy-mode -e` path sets it after this (#1161).
+        app.copy_scroll_exit = false;
     }
     // Mark the active pane as being in copy mode (pane-local state).
     save_copy_state_to_pane(app);
@@ -105,6 +108,11 @@ pub struct CopyModeFlags {
     pub hide_position: bool,
     /// `-u`: page up after entering.
     pub page_up: bool,
+    /// `-d`: page down after entering.
+    pub page_down: bool,
+    /// `-e`: a fresh entry leaves copy mode when a scroll down reaches the
+    /// bottom (tmux's `scroll_exit`, #1161).
+    pub scroll_exit: bool,
 }
 
 impl CopyModeFlags {
@@ -124,6 +132,8 @@ impl CopyModeFlags {
                     'q' => flags.quit = true,
                     'H' => flags.hide_position = true,
                     'u' => flags.page_up = true,
+                    'd' => flags.page_down = true,
+                    'e' => flags.scroll_exit = true,
                     't' | 's' => {
                         // The value is the rest of this argument, or the next one.
                         if pos + 1 == a.len() - 1 { i += 1; }
@@ -181,13 +191,25 @@ pub fn run_copy_mode_command(app: &mut AppState, flags: CopyModeFlags) -> CopyMo
     if flags.page_up && !app.scroll_enter_copy_mode {
         return CopyModeOutcome::ForwardPageUp;
     }
+    let fresh = !in_copy_mode(app);
     if flags.hide_position {
         enter_copy_mode_hidden(app);
     } else {
         enter_copy_mode(app);
     }
+    // Like `-H`, `-e` only counts when the mode is created: tmux reads it in
+    // `window_copy_init`, which a pane already in copy mode does not run.
+    if fresh && flags.scroll_exit {
+        app.copy_scroll_exit = true;
+        save_copy_state_to_pane(app);
+    }
     if flags.page_up {
         page_scroll(app, true, false);
+    }
+    // `-d` pages down, exiting at the bottom on this command's own `-e`
+    // (cmd-copy-mode.c passes `args_has(args, 'e')`, not the mode's flag).
+    if flags.page_down {
+        page_scroll_with_exit(app, false, false, flags.scroll_exit);
     }
     CopyModeOutcome::ModeChanged
 }
@@ -298,6 +320,7 @@ fn live_copy_state(app: &AppState) -> CopyModeState {
         last_jump: app.copy_last_jump,
         last_col: app.copy_last_col,
         hide_position: app.copy_hide_position,
+        scroll_exit: app.copy_scroll_exit,
         in_search,
         search_input,
         search_input_forward,
@@ -330,6 +353,7 @@ pub fn restore_copy_state_from_pane(app: &mut AppState) {
         app.copy_last_jump = s.last_jump;
         app.copy_last_col = s.last_col;
         app.copy_hide_position = s.hide_position;
+        app.copy_scroll_exit = s.scroll_exit;
         if s.in_search {
             app.mode = Mode::CopySearch { input: s.search_input, forward: s.search_input_forward };
             // The saved state carries the typed text, not a C-w cut, so C-y
@@ -1197,7 +1221,31 @@ pub fn scroll_copy_up(app: &mut AppState, lines: usize) {
 /// `scroll-down`, tmux's window_copy_cmd_scroll_down: `scroll_copy_up` the
 /// other way. At the bottom nothing changes.
 pub fn scroll_copy_down(app: &mut AppState, lines: usize) {
+    // A repeat after the exit below must not act on a pane out of the mode.
+    if !in_copy_mode(app) {
+        return;
+    }
     scroll_copy_lines(app, lines, false);
+    // tmux checks this even when the view was already at the bottom and
+    // nothing moved (window_copy_cmd_scroll_down returns CANCEL at oy == 0).
+    let exit = app.copy_scroll_exit;
+    leave_if_scrolled_to_bottom(app, exit);
+}
+
+/// tmux's `scroll_exit && data->oy == 0 && data->screen.sel == NULL`: with
+/// `exit` set, a scroll down that leaves the view at the bottom of the history
+/// with no selection leaves copy mode (#1161).
+fn leave_if_scrolled_to_bottom(app: &mut AppState, exit: bool) {
+    if exit && in_copy_mode(app) && app.copy_scroll_offset == 0 && app.copy_anchor.is_none() {
+        exit_copy_mode(app);
+    }
+}
+
+/// `scroll-exit-on`, `scroll-exit-off` and `scroll-exit-toggle`: change the
+/// mode's `scroll_exit` after entry, as tmux's window_copy_cmd_scroll_exit_*.
+pub fn set_scroll_exit(app: &mut AppState, on: Option<bool>) {
+    app.copy_scroll_exit = on.unwrap_or(!app.copy_scroll_exit);
+    save_copy_state_to_pane(app);
 }
 
 fn scroll_copy_lines(app: &mut AppState, lines: usize, up: bool) {
@@ -1320,7 +1368,21 @@ fn active_pane_scroll_offset(app: &AppState) -> usize {
 /// The column is tmux's too: the one the run of vertical moves started from,
 /// or the end of the line when that is past the text.
 pub fn page_scroll(app: &mut AppState, up: bool, half_page: bool) {
+    let exit = app.copy_scroll_exit;
+    page_scroll_with_exit(app, up, half_page, exit);
+}
+
+/// `page_scroll` with tmux's `scroll_exit` given explicitly: `copy-mode -d`
+/// passes its own `-e`, every key passes the mode's (window_copy_pagedown1).
+fn page_scroll_with_exit(app: &mut AppState, up: bool, half_page: bool, exit: bool) {
+    if !up && !in_copy_mode(app) {
+        // A repeat after an exit at the bottom (`send -X -N 3 page-down`).
+        return;
+    }
     vertical_move(app, true, |app| page_scroll_rows(app, up, half_page));
+    if !up {
+        leave_if_scrolled_to_bottom(app, exit);
+    }
 }
 
 fn page_scroll_rows(app: &mut AppState, up: bool, half_page: bool) {
@@ -3641,6 +3703,10 @@ mod test_issue687_copy_mode_keyboard_selection;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue704_toggle_position.rs"]
 mod test_issue704_toggle_position;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1161_copy_mode_scroll_exit.rs"]
+mod test_issue1161_copy_mode_scroll_exit;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue712_copy_search_utf8.rs"]
