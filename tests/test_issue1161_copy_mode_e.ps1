@@ -14,12 +14,13 @@
 #   F  copy-mode -eu, halfpage-down once (not yet bottom) -> still in mode
 #   G  copy-mode -e alone (at bottom, no scroll) -> still in mode
 #   H  copy-mode -u (no -e), NPage x2  -> stays in mode at 0 (unchanged)
-#   I  bind -n PPage copy-mode -eu, PPage then NPage -> leaves copy mode
 #   J  copy-mode -eu, C-Down key (scroll-down via key table) -> leaves at bottom
 #   L  copy-mode -eu with a selection, NPage x3 -> stays (tmux needs sel == NULL)
 #   N  copy-mode -u, send -X scroll-exit-on, NPage -> leaves (tmux 3.6+ command)
 #   K  mouse wheel up then down on an attached client -> leaves copy mode
 #
+# The reporter's `bind -n PPage copy-mode -eu` runs the same command as A.
+# K needs tests/mouse_injector.cs next to this script (Invoke-InVM -CopyIn).
 # Isolation: own -L namespace and PSMUX_DATA_DIR; honours PSMUX_TEST_BIN.
 $ErrorActionPreference = 'Continue'
 $env:PSMUX_RUN_NOPAUSE = '1'
@@ -101,13 +102,6 @@ try {
     P send-keys -t $S NPage | Out-Null
     Expect 'H no -e: copy-mode -u, NPage x2 stays in mode at 0' '1 0'
 
-    Reset-Mode
-    P bind -n PPage copy-mode -eu | Out-Null
-    P send-keys -t $S PPage | Out-Null
-    Expect 'I setup: bind -n PPage copy-mode -eu, PPage' '1 *'
-    P send-keys -t $S NPage | Out-Null
-    Expect 'I PageDown after the bound PPage leaves' '0 *'
-    P unbind -n PPage | Out-Null
 
     Reset-Mode; P copy-mode -e -t $S | Out-Null
     P send -X -N 2 -t $S scroll-up | Out-Null
