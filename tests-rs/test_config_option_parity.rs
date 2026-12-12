@@ -138,6 +138,9 @@ fn non_default_value(name: &str) -> Option<&'static str> {
         "pane-border-style" => "fg=red",
         "pane-active-border-style" => "fg=blue",
         "pane-border-lines" => "double",
+        // Sets the border type every layout walk reads; under cfg(test) that
+        // switch is per thread (tree::BORDER_TYPE), so it stays in this test.
+        "pane-border-type" => "separate",
         "pane-border-hover-style" => "fg=cyan",
         "extended-keys" => "always",
         "extended-keys-format" => "csi-u",
