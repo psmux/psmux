@@ -427,7 +427,7 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     OptionDef { name: "word-separators", scope: Session, option_type: OptionType::String, default: crate::grid_reader::DEFAULT_WORD_SEPARATORS, description: "Characters treated as word boundaries" },
     OptionDef { name: "allow-passthrough", scope: Session, option_type: UNVALIDATED_CHOICE, default: "off", description: "Allow passthrough escape sequences" },
     OptionDef { name: "sixel", scope: Session, option_type: Choice(ChoiceKind::Sixel), default: "auto", description: "When to draw the sixel images panes write (off/on/auto): auto draws only when the terminal's DA1 reply lists sixel, as tmux does; on always draws (issue #431)" },
-    OptionDef { name: "allow-rename", scope: Session, option_type: Boolean, default: "on", description: "Allow programs to rename windows" },
+    OptionDef { name: "allow-rename", scope: Session, option_type: Boolean, default: "off", description: "Allow programs to rename windows" },
     OptionDef { name: "allow-set-title", scope: Session, option_type: Boolean, default: "off", description: "Allow programs to set pane title via escape sequences" },
     // The default array (option_array::ARRAY_OPTIONS, tmux 3.8's
     // options-table.c:1210-1220) as `#{update-environment}` reads it, the

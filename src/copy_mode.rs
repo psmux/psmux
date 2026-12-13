@@ -3678,7 +3678,7 @@ mod test_copy_mode_resize_reanchor;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_copy_mode_snapshot.rs"]
-mod test_copy_mode_snapshot;
+pub(crate) mod test_copy_mode_snapshot;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_clear_history_keeps_screen.rs"]

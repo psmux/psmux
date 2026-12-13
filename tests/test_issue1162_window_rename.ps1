@@ -11,7 +11,7 @@
 # Cases (stand in programs from issue1162_standin.cs; farx sets a title like Far):
 #   C1 auto off, attached new session: name stays pwsh (issue: became the pwsh.exe path)
 #   C2 auto on, nvimx then q: nvimx, then back to pwsh
-#   C3 auto on, `fzfx; farx` then q in fzfx: farx without a key press
+#   C3 auto on, `fzfx && farx` then q in fzfx: farx without a key press
 #   C4 auto off, fzfx: stays pwsh
 #   C5 auto off, nvimx: stays pwsh
 #   C6 auto off, farx sets title "Far Title": name stays pwsh, pane_title is the title
@@ -59,7 +59,12 @@ function Name($ns) { ((& $PSMUX -L $ns display -p -t s '#{window_name}') | Out-S
 function Expect($ns, [string]$label, [string]$want, [int]$quietMs = 2500) {
     Start-Sleep -Milliseconds $quietMs
     $got = Name $ns
-    if ($got -eq $want) { Write-Pass "${label}: '$got'" } else { Write-Fail "${label}: '$got', want '$want'" }
+    if ($got -eq $want) { Write-Pass "${label}: '$got'" } else {
+        Write-Fail "${label}: '$got', want '$want'"
+        $cc = ((& $PSMUX -L $ns display -p -t s '#{pane_current_command}|#{automatic-rename}|#{pane_pid}') | Out-String).Trim()
+        Write-Info "  pane_current_command|automatic-rename|pane_pid: $cc"
+        & $PSMUX -L $ns capture-pane -p -t s 2>$null | Where-Object { "$_".Trim() } | Select-Object -Last 4 | ForEach-Object { Write-Info "  | $_" }
+    }
 }
 function Run($ns, [string]$cmd) { & $PSMUX -L $ns send-keys -t s $cmd Enter | Out-Null }
 function Stop-Case($ns) { & $PSMUX -L $ns kill-server 2>&1 | Out-Null }
@@ -92,7 +97,8 @@ try {
     # C3: automatic-rename on, fzfx then farx in one command line.
     $ns = Start-Case 'c3' @('set -g automatic-rename on')
     Wait-Prompt $ns
-    Run $ns "& '$bin\fzfx.exe'; & '$bin\farx.exe' --title 'Far Title'"
+    # `;` would split the send-keys argument; pwsh's `&&` runs farx after fzfx.
+    Run $ns "& '$bin\fzfx.exe' && & '$bin\farx.exe' --title 'Far Title'"
     Expect $ns 'C3 fzfx running' 'fzfx'
     & $PSMUX -L $ns send-keys -t s q | Out-Null
     Expect $ns 'C3 farx after fzfx, no key pressed' 'farx' 3000

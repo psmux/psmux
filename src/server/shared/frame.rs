@@ -292,7 +292,7 @@ pub(crate) fn push(app: &mut AppState, lp: &mut SessionLoop) -> io::Result<()> {
 
 /// automatic-rename / allow-rename, copied from the DumpState arm. True when
 /// a window name changed.
-fn auto_rename_windows(app: &mut AppState) -> bool {
+pub(super) fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
     let in_copy = app.mode.in_copy();
     let global_auto_rename = app.automatic_rename;

@@ -3774,6 +3774,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
             for event in &alerts.hooks {
                 crate::commands::fire_hooks(&mut app, event);
             }
+            // A name check skipped by the throttle is owed now (#1162).
+            if helpers::window_name_check_pending(&app) {
+                auto_rename_owed = true;
+            }
         }
         // A paste waiting for a busy clipboard: finish it once the read is
         // done or overdue, then release what was held behind it.

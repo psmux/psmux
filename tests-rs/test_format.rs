@@ -227,8 +227,9 @@ fn test_window_activity_flag_var_off() {
 
 #[test]
 fn test_appstate_defaults_allow_rename() {
+    // tmux's default is off (#1162).
     let app = mock_app();
-    assert!(app.allow_rename);
+    assert!(!app.allow_rename);
 }
 
 // ── Per-window zoom flag tests (issue #125 follow-up) ──────────────

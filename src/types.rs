@@ -3689,7 +3689,9 @@ impl AppState {
             word_separators: crate::grid_reader::DEFAULT_WORD_SEPARATORS.to_string(),
             renumber_windows: false,
             automatic_rename: true,
-            allow_rename: true,
+            // tmux's default (options-table.c): a program may not rename the
+            // window unless the user allows it (#1162).
+            allow_rename: false,
             allow_set_title: false,
             program_status: false,
             monitor_activity: false,

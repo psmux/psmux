@@ -766,6 +766,34 @@ pub(crate) fn window_name_check_due(
     last_check.elapsed().as_millis() >= throttle_ms
 }
 
+/// Is a window's name check owed now? The same conditions the rename loop
+/// applies before its process table walk, without the walk, so the server
+/// loop can ask this every second.
+///
+/// The rename runs when a client asks for a frame, and a check that comes
+/// within the throttle of the previous one is skipped. A program that draws
+/// once and then waits (nvim at startup, the shell prompt after nvim exits)
+/// left no later trigger, so the name stayed stale until the next output,
+/// usually the next key press (#1162). tmux queues a timer for the skipped
+/// check (names.c `name_time_callback`); the server's one second tick asks
+/// this instead.
+pub(crate) fn window_name_check_pending(app: &AppState) -> bool {
+    if app.mode.in_copy() {
+        return false;
+    }
+    let global_auto = app.automatic_rename;
+    app.windows.iter().any(|w| {
+        if w.manual_rename {
+            return false;
+        }
+        if !crate::server::options::win_flag(w, "automatic-rename", global_auto) && !app.allow_rename {
+            return false;
+        }
+        crate::tree::active_pane(&w.root, &w.active_path)
+            .is_some_and(|p| !p.dead && window_name_check_due(w.last_output_time, p.last_title_check, 1000))
+    })
+}
+
 pub(crate) fn combined_data_version(app: &AppState) -> u64 {
     let mut v = crate::program_status::version(app);
     v = v.wrapping_add(((!app.host_events.is_empty()) as u64).wrapping_mul(0x7501_9001));
@@ -1995,3 +2023,7 @@ mod test_stale_confirm;
 #[cfg(test)]
 #[path = "../../tests-rs/test_disc694_other_end_frame.rs"]
 mod test_disc694_other_end_frame;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_issue1162_window_rename.rs"]
+mod test_issue1162_window_rename;
