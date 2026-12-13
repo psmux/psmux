@@ -702,14 +702,24 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                     // the #658 idle floor made every attached
                     // client cost one walk per window per second.
                     if !due { continue; }
-                    p.last_title_check = std::time::Instant::now();
+                    let now = std::time::Instant::now();
+                    p.last_title_check = now;
+                    // #1162: the process table this lookup reads may predate
+                    // the output that made the check due (the render path
+                    // serves the old table and refreshes behind it). Date
+                    // the check by that table, so a check made on a stale
+                    // table stays owed and runs again once the refresh has
+                    // landed, at most every 100 ms.
+                    let table_at = crate::platform::process_info::process_table_stamp();
                     if p.child_pid.is_none() {
                         p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);
                     }
                     let new_name = if auto_rename {
                         // automatic-rename: use foreground process name
                         if let Some(pid) = p.child_pid {
-                            match crate::platform::process_info::get_foreground_process_name(pid) {
+                            let found = crate::platform::process_info::get_foreground_process_name(pid);
+                            p.last_title_check = helpers::name_check_dated_by_table(now, table_at);
+                            match found {
                                 Some(name) => name,
                                 None => {
                                     // No foreground child found.  Keep the current

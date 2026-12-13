@@ -5681,6 +5681,20 @@ pub mod process_info {
         walk_process_table()
     }
 
+    /// When the cached process table was taken, read BEFORE a render-path
+    /// lookup (automatic-rename). The lookup is served that table or a newer
+    /// one, so this is never later than the data the answer came from.
+    /// `None`: no table cached yet, the lookup walks inline and is fresh.
+    ///
+    /// automatic-rename needs it because the render path may hand back a
+    /// table from before the program started (see `process_table`) and,
+    /// unlike a status bar, a rename is not re-asked on the next frame: it
+    /// waits for new output. Knowing the table's age lets the caller keep the
+    /// check owed until a table newer than the output arrives (#1162).
+    pub fn process_table_stamp() -> Option<std::time::Instant> {
+        PROC_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(at, _)| *at)
+    }
+
     /// Like [`process_table`], but an entry older than `max_age` is never
     /// SERVED: the refresh happens inline, on the calling thread, and the
     /// caller gets the result of it.
@@ -6438,6 +6452,7 @@ pub mod process_info {
     pub fn pin_on_first_walk() -> LazyPin { LazyPin }
     pub fn get_process_cwd(_pid: u32) -> Option<String> { None }
     pub fn get_foreground_process_name(_pid: u32) -> Option<String> { None }
+    pub fn process_table_stamp() -> Option<std::time::Instant> { None }
     pub fn get_deepest_foreground_process_name(_pid: u32) -> Option<String> { None }
     pub fn get_deepest_foreground_process_name_fresh(_pid: u32) -> Option<String> { None }
     pub fn get_foreground_cwd(_pid: u32) -> Option<String> { None }

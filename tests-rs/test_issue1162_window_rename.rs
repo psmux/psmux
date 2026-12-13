@@ -130,3 +130,42 @@ fn output_the_activity_check_has_not_seen_counts() {
     }
     assert!(super::window_name_check_pending(&app), "the pane printed since the last check");
 }
+
+#[test]
+fn a_check_counts_from_the_table_it_read() {
+    // The render path served a table from 600 ms ago, before nvim started:
+    // the check is dated then, so output since then keeps it owed.
+    let now = Instant::now();
+    let at = now.checked_sub(Duration::from_millis(600)).unwrap();
+    assert_eq!(super::name_check_dated_by_table(now, Some(at)), at);
+    // A fresh walk (no cached table) is now.
+    assert_eq!(super::name_check_dated_by_table(now, None), now);
+    // A table older than 900 ms is clamped, so a stale table retries every
+    // 100 ms at most instead of every loop iteration.
+    let old = now.checked_sub(Duration::from_millis(5000)).unwrap();
+    let dated = super::name_check_dated_by_table(now, Some(old));
+    assert_eq!(now.duration_since(dated), Duration::from_millis(900));
+    // A table from the future (clock edge) is never later than now.
+    assert_eq!(super::name_check_dated_by_table(now, Some(now + Duration::from_millis(5))), now);
+}
+
+#[test]
+fn a_check_made_on_a_stale_table_stays_owed() {
+    // Output 300 ms ago; the check just ran but read a table from 950 ms
+    // ago, so it is dated 900 ms ago and is due again 100 ms from now,
+    // and still sees the output as newer than the check.
+    let mut app = app_with_pane();
+    app.automatic_rename = true;
+    let now = Instant::now();
+    let dated = super::name_check_dated_by_table(now, now.checked_sub(Duration::from_millis(950)));
+    {
+        let win = &mut app.windows[0];
+        win.last_output_time = ago(300);
+        win.last_seen_version = super::window_data_version(win);
+        let p = crate::tree::active_pane_mut(&mut win.root, &win.active_path).unwrap();
+        p.last_title_check = dated;
+    }
+    assert!(app.windows[0].last_output_time > dated, "the output is newer than the table");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(super::window_name_check_pending(&app), "owed again once 1 s from the table has passed");
+}

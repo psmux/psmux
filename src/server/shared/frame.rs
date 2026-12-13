@@ -313,13 +313,19 @@ pub(super) fn auto_rename_windows(app: &mut AppState) -> bool {
             if let Some(p) = crate::tree::active_pane_mut(&mut win.root, &win.active_path) {
                 if p.dead { continue; }
                 if !due { continue; }
-                p.last_title_check = std::time::Instant::now();
+                let now = std::time::Instant::now();
+                p.last_title_check = now;
+                // #1162: date the check by the process table it reads
+                // (see the same block in server/mod.rs).
+                let table_at = crate::platform::process_info::process_table_stamp();
                 if p.child_pid.is_none() {
                     p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);
                 }
                 let new_name = if auto_rename {
                     if let Some(pid) = p.child_pid {
-                        match crate::platform::process_info::get_foreground_process_name(pid) {
+                        let found = crate::platform::process_info::get_foreground_process_name(pid);
+                        p.last_title_check = helpers::name_check_dated_by_table(now, table_at);
+                        match found {
                             Some(name) => name,
                             None => continue,
                         }

@@ -777,6 +777,26 @@ pub(crate) fn window_name_check_due_for(win: &Window, last_check: std::time::Ins
     win.last_output_time > last_check || window_data_version(win) != win.last_seen_version
 }
 
+/// When a name check counts as made: the time of the process table it read,
+/// not the time it ran (#1162). A check on a table older than the pane's
+/// output then stays owed (`window_name_check_due_for`) and runs again once
+/// the background refresh has landed. Never earlier than 900 ms ago, so a
+/// table that stays stale (a failing refresh) costs a retry every 100 ms at
+/// most, not one per loop iteration. `None` (no table cached, the lookup
+/// walked inline) is fresh: `now`.
+pub(crate) fn name_check_dated_by_table(
+    now: std::time::Instant,
+    table_at: Option<std::time::Instant>,
+) -> std::time::Instant {
+    match table_at {
+        Some(at) => {
+            let floor = now.checked_sub(std::time::Duration::from_millis(900)).unwrap_or(now);
+            at.max(floor).min(now)
+        }
+        None => now,
+    }
+}
+
 /// Is a window's name check owed now? The same conditions the rename loop
 /// applies before its process table walk, without the walk, so the server
 /// loop can ask this every second.
