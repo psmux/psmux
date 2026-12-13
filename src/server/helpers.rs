@@ -777,6 +777,31 @@ pub(crate) fn window_name_check_due_for(win: &Window, last_check: std::time::Ins
     win.last_output_time > last_check || window_data_version(win) != win.last_seen_version
 }
 
+/// automatic-rename's answer for a pane from its foreground lookup (#1162).
+///
+/// `found` is the child program, if any. With one, the window takes its name
+/// and the pane is remembered as named after a child. With none, a window
+/// that was named after a child goes back to the pane's own process (`own`,
+/// asked only then): the program exited and the shell is in front again,
+/// which tmux shows. A window never named after a child keeps its name, so a
+/// session started with a command does not flash to the shell name before
+/// that command's process appears (#229). `None`: leave the name alone.
+pub(crate) fn auto_rename_answer(
+    named_from_child: &mut std::collections::HashSet<usize>,
+    pane_id: usize,
+    found: Option<String>,
+    own: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match found {
+        Some(name) => {
+            named_from_child.insert(pane_id);
+            Some(name)
+        }
+        None if named_from_child.remove(&pane_id) => own(),
+        None => None,
+    }
+}
+
 /// When a name check counts as made: the time of the process table it read,
 /// not the time it ran (#1162). A check on a table older than the pane's
 /// output then stays owed (`window_name_check_due_for`) and runs again once

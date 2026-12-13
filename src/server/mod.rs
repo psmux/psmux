@@ -673,6 +673,8 @@ fn ensure_session_registry_files(app: &AppState) {
 /// 14.5 ms of a 100 ms warm launch to prompt.
 fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
+    // Out of `app` for the loop, which borrows the windows (#1162).
+    let mut named_from_child = std::mem::take(&mut app.auto_named_from_child);
     {
         let in_copy = app.mode.in_copy();
         let global_auto_rename = app.automatic_rename;
@@ -719,16 +721,14 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                         if let Some(pid) = p.child_pid {
                             let found = crate::platform::process_info::get_foreground_process_name(pid);
                             p.last_title_check = helpers::name_check_dated_by_table(now, table_at);
-                            match found {
+                            // No child: keep the name (#229) unless it came from a
+                            // child that has now exited (#1162).
+                            match helpers::auto_rename_answer(
+                                &mut named_from_child, p.id, found,
+                                || crate::platform::process_info::get_process_name(pid),
+                            ) {
                                 Some(name) => name,
-                                None => {
-                                    // No foreground child found.  Keep the current
-                                    // window name to avoid flashing to the shell
-                                    // name before a child process spawns (#229).
-                                    // Once a child appears, auto-rename will pick
-                                    // it up on the next tick.
-                                    continue;
-                                }
+                                None => continue,
                             }
                         } else if allow_rename && !p.title.is_empty() {
                             p.title.clone()
@@ -762,6 +762,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
             }
         }
     }
+    app.auto_named_from_child = named_from_child;
     changed
 }
 

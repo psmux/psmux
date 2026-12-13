@@ -169,3 +169,33 @@ fn a_check_made_on_a_stale_table_stays_owed() {
     std::thread::sleep(Duration::from_millis(150));
     assert!(super::window_name_check_pending(&app), "owed again once 1 s from the table has passed");
 }
+
+#[test]
+fn back_to_the_shell_after_the_program_exits() {
+    // Case 2 of the issue: nvim, then exit nvim. tmux shows the shell again.
+    let mut set = std::collections::HashSet::new();
+    let a = super::auto_rename_answer(&mut set, 7, Some("nvim".into()), || panic!("not asked while a child runs"));
+    assert_eq!(a.as_deref(), Some("nvim"));
+    let b = super::auto_rename_answer(&mut set, 7, None, || Some("pwsh".into()));
+    assert_eq!(b.as_deref(), Some("pwsh"), "the child is gone, the shell is in front");
+    // Already back: further checks with no child leave the name alone.
+    let c = super::auto_rename_answer(&mut set, 7, None, || panic!("not asked again"));
+    assert_eq!(c, None);
+}
+
+#[test]
+fn no_child_yet_keeps_the_name_issue_229() {
+    // `new-session ping`: before ping's process appears there is no child,
+    // and the window must keep "ping" instead of flashing to the shell.
+    let mut set = std::collections::HashSet::new();
+    let a = super::auto_rename_answer(&mut set, 3, None, || panic!("never asked: no child name to undo"));
+    assert_eq!(a, None);
+}
+
+#[test]
+fn panes_are_tracked_separately() {
+    let mut set = std::collections::HashSet::new();
+    super::auto_rename_answer(&mut set, 1, Some("nvim".into()), || None);
+    assert_eq!(super::auto_rename_answer(&mut set, 2, None, || panic!("pane 2 never had a child name")), None);
+    assert_eq!(super::auto_rename_answer(&mut set, 1, None, || Some("pwsh".into())).as_deref(), Some("pwsh"));
+}
