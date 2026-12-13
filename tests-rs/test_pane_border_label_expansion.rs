@@ -97,9 +97,9 @@ fn two_pane_app(border_status: Option<&str>) -> AppState {
     });
     app.active_idx = 0;
     if let Some(status) = border_status {
-        app.user_options.insert("pane-border-status".to_string(), status.to_string());
+        app.builtin_text_options.insert("pane-border-status".to_string(), status.to_string());
     }
-    app.user_options.insert(
+    app.builtin_text_options.insert(
         "pane-border-format".to_string(),
         "#[bold]#{?pane_active,ACTIVE ,}#P #D #{pane_title}".to_string(),
     );

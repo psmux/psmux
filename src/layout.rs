@@ -663,11 +663,11 @@ fn sync_copy_freeze(app: &mut AppState, in_copy_mode: bool) {
 /// `#{?pane_active,...}`, any pane variable, and `#[...]` styles; the client
 /// only parses the styles. Empty when `pane-border-status` hides the label row.
 fn border_labels(app: &AppState, win_idx: usize) -> Vec<(usize, String)> {
-    let status = app.user_options.get("pane-border-status").map(String::as_str).unwrap_or("off");
+    let status = app.builtin_text_options.get("pane-border-status").map(String::as_str).unwrap_or("off");
     if status == "off" {
         return Vec::new();
     }
-    let fmt = app.user_options.get("pane-border-format").map(String::as_str)
+    let fmt = app.builtin_text_options.get("pane-border-format").map(String::as_str)
         .unwrap_or(crate::client::DEFAULT_PANE_BORDER_FORMAT);
     if fmt.is_empty() {
         return Vec::new();
