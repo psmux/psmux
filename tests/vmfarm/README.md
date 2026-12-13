@@ -93,6 +93,15 @@ release build (lto, codegen-units 1), not five; a caller arriving mid build
 waits and takes the cached result. Only a branch with a real change gets its
 own build.
 
+Waiting callers are served first come, first served. Each one takes a
+numbered ticket in `builds\queue\`, and only the first live ticket waits on
+the mutex. A ticket whose process died is dropped by the next caller that sees
+it. A waiter whose build inputs are finished by a caller ahead of it leaves
+with the cached result at once. The status board shows each waiter's place
+(`queued, position 2 of 3, behind: <building.txt>`).
+`Test-FarmBuildQueue.ps1` checks all of this on the host with stub builds
+(no cargo, no VMs, a private lock and a temp profile).
+
 **VMs are leased.** Invoke-InVM holds `Global\psmux-farm-vm-<name>` for the
 whole run, so two callers never collide on one VM; `-VMName any` takes the
 first free `psmux-s*`. A caller that dies leaves the mutex abandoned and the
