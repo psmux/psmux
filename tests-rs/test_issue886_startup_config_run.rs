@@ -365,7 +365,7 @@ fn issue1164_a_user_option_after_a_run_shell_still_waits_for_it() {
     let mouse_default = app.mouse_enabled;
     let flip = if mouse_default { "off" } else { "on" };
     startup_parse(&mut app, &format!("run-shell 'exit 0'\nset -g @after on\nset -g mouse {}\n", flip));
-    assert!(app.user_options.get("@after").is_none());
+    assert!(app.global_session_user_options.get("@after").is_none());
     assert_eq!(app.mouse_enabled, mouse_default, "a behaviour option waits too");
     assert_eq!(kept_lines(&app).len(), 3);
 }
