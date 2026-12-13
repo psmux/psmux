@@ -7,7 +7,9 @@ using System.Threading;
 
 // Per thread wakeups of one process, and where each thread waits.
 //
-//   thread_wakes.exe <pid> <seconds> [symbol path]
+//   thread_wakes.exe <pid> <seconds> [symbol path, or - for no stacks]
+//
+// With - no thread is suspended: the counts only, for a gate.
 //
 // Two NtQuerySystemInformation(SystemProcessInformation) snapshots <seconds>
 // apart give every thread's context switch count and CPU time delta (an
@@ -145,7 +147,7 @@ class ThreadWakes {
         var s2 = Snap(pid);
         double el = sw.Elapsed.TotalSeconds;
         SymSetOptions(0x2 | 0x4 | 0x10); // UNDNAME | DEFERRED_LOADS | LOAD_LINES
-        SymInitialize(proc, symPath, true);
+        if (symPath != "-") SymInitialize(proc, symPath, true);
         var rows = new List<KeyValuePair<double, string>>();
         double tw = 0, tc = 0;
         foreach (var kv in s2) {
@@ -157,7 +159,7 @@ class ThreadWakes {
             var sb = new StringBuilder();
             sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "THREAD {0} wakes/s={1:F2} cpu_ms={2:F1} state={3} wait={4}{5}\n",
                 b.Tid, w, c, b.State, b.Wait < WaitNames.Length ? WaitNames[b.Wait] : b.Wait.ToString(), x == null ? " (new)" : "");
-            foreach (var f in Stack(proc, b.Tid)) sb.Append("    ").Append(f).Append('\n');
+            if (symPath != "-") foreach (var f in Stack(proc, b.Tid)) sb.Append("    ").Append(f).Append('\n');
             rows.Add(new KeyValuePair<double, string>(w, sb.ToString()));
         }
         rows.Sort((p, q) => q.Key.CompareTo(p.Key));

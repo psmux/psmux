@@ -16,7 +16,7 @@
 #   One attached client (its own console window), default shell at its prompt,
 #   settled, then $Windows quiet windows of $WindowSec seconds. Per window:
 #     wakes/s  context switches per second summed over the server's threads,
-#              from the Thread performance counters. An event count, so it does
+#              from per thread snapshots by pid (tests\thread_wakes.cs). An event count, so it does
 #              not move with what else the machine is doing (CPU sampling of a
 #              1 percent effect does; see test_idle_socket_traffic's header).
 #     cpu %    server CPU time over the window, percent of ONE core.
@@ -76,24 +76,34 @@ New-Item -ItemType Directory -Force $env:PSMUX_DATA_DIR | Out-Null
 $ns = "iac$PID"
 $sess = "idle"
 
-# Context switches per second of every thread of one process, over $Sec
-# seconds, from the Thread counter set. $null when the counters cannot be read
-# (localised names, counters disabled): the CPU gate still runs then.
+# thread_wakes.cs compiled once with the .NET Framework csc every Windows has.
+# $null when it cannot be built: the wakes gate is then not judged.
+function Get-ThreadWakesExe {
+    if ($script:TwExe) { return $script:TwExe }
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $src = Join-Path $PSScriptRoot 'thread_wakes.cs'
+    if (-not (Test-Path $csc) -or -not (Test-Path $src)) { return $null }
+    $exe = Join-Path $run 'thread_wakes.exe'
+    & $csc /nologo /optimize /platform:x64 "/out:$exe" $src 2>&1 | Out-Null
+    if (Test-Path $exe) { $script:TwExe = $exe }
+    return $script:TwExe
+}
+
+# Context switches per second summed over every thread of ONE process, over
+# $Sec seconds, from two NtQuerySystemInformation snapshots (thread_wakes.cs,
+# no stacks, nothing suspended). r26: this used the Thread perf counters, whose
+# instances ("psmux/0", "psmux/1", ...) are named by image and thread index,
+# so the server's and the attached client's threads collide on one name and
+# the pid pairing picks the wrong half: in one window the counters read 51.7
+# wakes/s over 14 threads while the server's main thread alone woke 270 times
+# a second. $null when the tool is not available.
 function Measure-ServerWakes([int]$ProcId, [int]$Sec) {
     try {
-        $exe = [IO.Path]::GetFileNameWithoutExtension($Binary)
-        $paths = @("\Thread($exe*)\Context Switches/sec", "\Thread($exe*)\ID Process")
-        $s = Get-Counter -Counter $paths -SampleInterval $Sec -MaxSamples 1 -ErrorAction Stop
-        $byInst = @{}
-        foreach ($cs in $s.CounterSamples) {
-            $inst = $cs.InstanceName
-            if (-not $byInst.ContainsKey($inst)) { $byInst[$inst] = @{} }
-            if ($cs.Path -match 'id process$') { $byInst[$inst].pid = [int]$cs.CookedValue } else { $byInst[$inst].cs = [double]$cs.CookedValue }
-        }
-        $sum = 0.0; $n = 0
-        foreach ($v in $byInst.Values) { if ($v.pid -eq $ProcId -and $null -ne $v.cs) { $sum += $v.cs; $n++ } }
-        if ($n -eq 0) { return $null }
-        return [math]::Round($sum, 1)
+        $exe = Get-ThreadWakesExe
+        if (-not $exe) { return $null }
+        $t = (& $exe $ProcId $Sec '-' 2>&1 | Where-Object { "$_" -match '^TOTAL wakes/s=([\d.]+)' } | Select-Object -First 1)
+        if (-not $t -or "$t" -notmatch '^TOTAL wakes/s=([\d.]+)') { return $null }
+        return [math]::Round([double]$Matches[1], 1)
     } catch { return $null }
 }
 
@@ -208,7 +218,7 @@ if ($cpus.Count -gt 0) {
     if ($wakes.Count -gt 0) {
         if ($wk.p50 -le $MaxWakesPerSec) { Write-Pass "idle server wakes p50 $($wk.p50)/s within $MaxWakesPerSec/s" }
         else { Write-Fail "idle server wakes p50 $($wk.p50)/s exceeds $MaxWakesPerSec/s: a connection thread is polling" }
-    } else { Write-Info "thread counters unreadable here; wakes not judged" }
+    } else { Write-Info "thread_wakes.exe unavailable here (no csc?); wakes not judged" }
     if ($cp.p50 -le $MaxCpuPct) { Write-Info "idle server cpu p50 $($cp.p50)% of one core (warn above $MaxCpuPct%)" }
     else { Write-Warn "idle server cpu p50 $($cp.p50)% of one core is above $MaxCpuPct% (recorded, not judged)" }
 } elseif ($script:TestsFailed -eq 0) {
