@@ -89,7 +89,7 @@ if ($r.rc -eq 1 -and $r.err -match 'unknown flag -x') { Write-Pass "unknown flag
 else { Write-Fail "unknown-flag guard regressed: rc=$($r.rc) err=[$($r.err)]" }
 
 $r = Invoke-Psmux @('set-option','-gq','@z583','zz')
-if ($r.rc -eq 0 -and (Invoke-Psmux @('show-options','-qv','-t',$SESSION,'@z583')).out -eq 'zz') {
+if ($r.rc -eq 0 -and (Invoke-Psmux @('show-options','-gqv','-t',$SESSION,'@z583')).out -eq 'zz') {
     Write-Pass "combined flag tokens (-gq) still parse in the flag region"
 } else { Write-Fail "combined flags regressed (rc=$($r.rc))" }
 Invoke-Psmux @('set-option','-gu','@z583') | Out-Null

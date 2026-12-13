@@ -56,7 +56,9 @@ function Invoke-Psmux([string[]]$ArgList) {
         err = "$(Get-Content $se -Raw -ErrorAction SilentlyContinue)".Trim()
     }
 }
-function Read-Opt($sess, $name) { (Invoke-Psmux @('show-options','-qv','-t',$sess,$name)).out }
+# -A: a user option only the global table holds shows through it, and the
+# server table is asked for with -s (#1153).
+function Read-Opt($sess, $name, $flags = '-Aqv') { (Invoke-Psmux @('show-options',$flags,'-t',$sess,$name)).out }
 
 # Raw TCP straight to the server, bypassing the CLI guard entirely, so the
 # server-side request handler is measured on its own.
@@ -128,12 +130,13 @@ function Test-UnsetThenOnlyIfUnset {
     $unsetArgs += @('-t', $SESSION, $Option)
     $onlyArgs  += @('-t', $SESSION, $Option, $Second)
 
+    $read = if ($SetFlag -eq '-s') { '-sqv' } else { '-Aqv' }
     $r1 = Invoke-Psmux $setArgs
-    $v1 = Read-Opt $SESSION $Option
+    $v1 = Read-Opt $SESSION $Option $read
     $r2 = Invoke-Psmux $unsetArgs
-    $v2 = Read-Opt $SESSION $Option
+    $v2 = Read-Opt $SESSION $Option $read
     $r3 = Invoke-Psmux $onlyArgs
-    $v3 = Read-Opt $SESSION $Option
+    $v3 = Read-Opt $SESSION $Option $read
 
     Write-Info "$Label : set=[$v1] after-u=[$v2] after-o=[$v3] rc=$($r1.rc)/$($r2.rc)/$($r3.rc)"
     if ($v3 -eq $Second) {
@@ -228,7 +231,7 @@ if (-not $r.ok) {
     Send-TcpCommand $SESSION 'set-option -gu @i619tcp' | Out-Null
     Send-TcpCommand $SESSION 'set-option -go @i619tcp two' | Out-Null
     Start-Sleep -Milliseconds 400
-    $v = "$((Send-TcpCommand $SESSION 'show-options -qv @i619tcp').resp)".Trim()
+    $v = "$((Send-TcpCommand $SESSION 'show-options -gqv @i619tcp').resp)".Trim()
     if ($v -eq 'two') { Write-Pass "TCP: -go after -gu applied on a @user option" }
     else { Write-Fail "TCP @user option: read back [$v], expected two" }
 

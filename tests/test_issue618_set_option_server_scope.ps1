@@ -50,7 +50,8 @@ function Invoke-Psmux([string[]]$ArgList) {
         err = "$(Get-Content $se -Raw -ErrorAction SilentlyContinue)".Trim()
     }
 }
-function Read-Opt($sess, $name) { (Invoke-Psmux @('show-options','-qv','-t',$sess,$name)).out }
+# -s for a user option's server table (#1153); a built in option has the one store.
+function Read-Opt($sess, $name) { (Invoke-Psmux @('show-options','-sqv','-t',$sess,$name)).out }
 
 # Raw TCP straight to the server, bypassing the CLI guard entirely, so the
 # server-side parser is measured on its own.
@@ -182,7 +183,7 @@ Write-Host "[Arm 4] raw TCP to the server" -ForegroundColor Yellow
 $r = Send-TcpCommand $SESSION 'set-option -s @i618tcp tcpval'
 if ($r.ok) {
     Start-Sleep -Milliseconds 400
-    $v = (Send-TcpCommand $SESSION 'show-options -qv @i618tcp').resp
+    $v = (Send-TcpCommand $SESSION 'show-options -sqv @i618tcp').resp
     if ("$v".Trim() -eq 'tcpval') { Write-Pass "set-option -s over TCP stored the value" }
     else { Write-Fail "TCP set -s: read back [$v]" }
 } else { Write-Fail "TCP connect failed: $($r.err)" }

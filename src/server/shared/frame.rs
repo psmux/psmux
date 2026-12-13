@@ -121,7 +121,7 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     helpers::append_key_table_json(app.current_key_table.as_deref(), &mut c.combined_buf);
     helpers::append_default_key_table_json(helpers::default_key_table(app), &mut c.combined_buf);
     let buf = &mut c.combined_buf;
-    if let Some(cc) = app.user_options.get("clock-mode-colour") {
+    if let Some(cc) = app.builtin_text_options.get("clock-mode-colour") {
         if buf.ends_with('}') {
             buf.pop();
             buf.push_str(",\"clock_colour\":\"");
@@ -131,13 +131,13 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     }
     // clock-mode-style, the active window's or the global one.
     crate::clock_style::append_frame_json(app, buf);
-    if let Some(pbs) = app.user_options.get("pane-border-status") {
+    if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
         if buf.ends_with('}') {
             buf.pop();
             buf.push_str(",\"pane_border_status\":\"");
             buf.push_str(&json_escape_string(pbs));
             buf.push('"');
-            if let Some(pbf) = app.user_options.get("pane-border-format") {
+            if let Some(pbf) = app.builtin_text_options.get("pane-border-format") {
                 buf.push_str(",\"pane_border_format\":\"");
                 buf.push_str(&json_escape_string(pbf));
                 buf.push('"');
@@ -145,7 +145,7 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
             buf.push('}');
         }
     }
-    if let Some(pbl) = app.user_options.get("pane-border-lines") {
+    if let Some(pbl) = app.builtin_text_options.get("pane-border-lines") {
         if buf.ends_with('}') {
             buf.pop();
             buf.push_str(",\"pane_border_lines\":\"");

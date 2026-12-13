@@ -97,7 +97,7 @@ fn unset_restores_the_default_and_leaves_no_override() {
     reset_option_to_default(&mut app, "input-buffer-size");
     assert_eq!(get_option_value(&app, "input-buffer-size"), "1048576");
     assert_eq!(vt100::input_buffer_size(), DEFAULT);
-    assert!(!app.user_options.contains_key("input-buffer-size"));
+    assert!(!app.builtin_text_options.contains_key("input-buffer-size"));
 }
 
 #[test]

@@ -169,7 +169,7 @@ fn config_file_lines_end_to_end() {
     ] {
         parse_config_line(&mut app, line);
     }
-    let get = |k: &str| app.user_options.get(k).cloned().unwrap_or_default();
+    let get = |k: &str| app.global_session_user_options.get(k).cloned().unwrap_or_default();
     assert_eq!(get("@o1"), "a'b");
     assert_eq!(get("@o2"), r"C:\new\temp\bin");
     assert_eq!(get("@o3"), r"C:\Users\x\new");

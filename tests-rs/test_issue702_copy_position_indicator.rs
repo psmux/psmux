@@ -100,7 +100,7 @@ fn server_sends_nothing_outside_copy_mode_with_option_off() {
 #[test]
 fn server_keeps_line_number_fields_when_option_on() {
     let mut app = AppState::new("i702".to_string());
-    app.user_options.insert("copy-mode-line-numbers".to_string(), "absolute".to_string());
+    app.builtin_text_options.insert("copy-mode-line-numbers".to_string(), "absolute".to_string());
     let mut buf = String::from("{\"x\":1}");
     crate::server::helpers::append_copy_ln_json(&app, &mut buf);
     let v: serde_json::Value = serde_json::from_str(&buf).expect("valid json");

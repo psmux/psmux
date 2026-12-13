@@ -2506,6 +2506,29 @@ fn forwarded_set_to_other_session(
     reply_receiver.recv().unwrap_or(Ok(false))
 }
 
+/// The user option lines of a `show-options` listing (#1153).
+fn user_option_listing(
+    tx: &TargetedSender<'_>,
+    table: crate::server::options::UserOptionTable,
+    values_only: bool,
+) -> String {
+    let (reply_sender, reply_receiver) = mpsc::channel::<String>();
+    let _ = tx.send(CtrlReq::UserOptionListing(reply_sender, table, values_only));
+    reply_receiver.recv_timeout(Duration::from_millis(2000)).unwrap_or_default()
+}
+
+/// The table whose user options a session listing prints: the global one
+/// with `-g`, otherwise the session's own. `-A` adds none, as a listing in
+/// tmux takes user options from the one table (cmd-show-options.c
+/// cmd_show_options_all).
+fn session_listing_table(global: bool) -> crate::server::options::UserOptionTable {
+    if global {
+        crate::server::options::UserOptionTable::GlobalSession
+    } else {
+        crate::server::options::UserOptionTable::Session { inherited: false }
+    }
+}
+
 /// Handle a single TCP connection from a client.
 /// Parses auth, optional TARGET/PERSISTENT flags, then dispatches commands
 /// to the main server event loop via the `tx` channel.
@@ -5848,10 +5871,9 @@ match cmd {
         let has_o = flag_chars.contains('o');
         // `-F` expands the value as a format before it is stored (tmux parity).
         let has_f = flag_chars.contains('F');
-        // -s is the server scope flag (#618). psmux runs one server per session
-        // and keeps a single option store, so -s selects the same store as -g;
-        // it is NOT genuine cross-session server-option storage, it just puts
-        // the write where a tool passing tmux 3.2+ syntax expects to find it.
+        // -s is the server scope flag (#618). A built in option has the one
+        // store, so -s selects the same one as -g; a user option has a
+        // server table of its own (#1153).
         let global = flag_chars.contains('g') || flag_chars.contains('s');
         // tmux parity (#580): `-p` is a bare PANE-SCOPE flag like `-w`; it
         // never consumes the next argument.
@@ -5877,7 +5899,45 @@ match cmd {
                 name,
             )
         }) && !pane_scope;
-        if window_option || global_window_user {
+        // #1153: `set -s @k` writes the server table and `set @k` the
+        // session's own. `set -g @k` stays with the global requests below.
+        let user_scope = non_flag_args
+            .first()
+            .filter(|name| name.starts_with('@'))
+            .and_then(|_| {
+                crate::server::options::user_option_scope(
+                    &flag_chars,
+                    matches!(cmd, "set-window-option" | "setw"),
+                )
+            })
+            .filter(|scope| *scope != crate::server::options::UserOptionScope::GlobalSession);
+        if let Some(scope) = user_scope {
+            // A name with no value is "empty value", which the CLI reported.
+            if has_u || non_flag_args.len() >= 2 {
+                let value = if has_u {
+                    String::new()
+                } else {
+                    expand_set_option_value(&tx, has_f, non_flag_args[1..].join(" "))
+                };
+                let (rtx, rrx) = mpsc::channel::<String>();
+                let _ = tx.send(CtrlReq::SetUserOption {
+                    scope,
+                    option: non_flag_args[0].to_string(),
+                    value,
+                    unset: has_u,
+                    append: has_a,
+                    only_if_unset: has_o,
+                    quiet: has_q,
+                    resp: rtx,
+                });
+                if let Ok(reply) = rrx.recv_timeout(Duration::from_millis(2000)) {
+                    if !reply.is_empty() {
+                        let _ = write!(write_stream, "{}\n", reply);
+                        let _ = write_stream.flush();
+                    }
+                }
+            }
+        } else if window_option || global_window_user {
             let raw_target = if global_window_user {
                 crate::server::options::GLOBAL_WINDOW_TABLE.to_string()
             } else {
@@ -6085,6 +6145,9 @@ match cmd {
                     }
                 }
             }
+            out.push_str(&user_option_listing(
+                tx, crate::server::options::UserOptionTable::Server, values_only,
+            ));
             out
         };
         // pane-colours has a window, a pane and the global table (#980).
@@ -6198,8 +6261,12 @@ match cmd {
         // `-q` silences (cmd-show-options.c). It used to print the bare name
         // at rc 0, and `-q` with a name printed the whole listing.
         if let Some(name) = opt_name.filter(|n| n.starts_with('@')) {
-            let table = if !window_scope {
-                crate::server::options::UserOptionTable::Session
+            let table = if has_s {
+                crate::server::options::UserOptionTable::Server
+            } else if !window_scope && has_g {
+                crate::server::options::UserOptionTable::GlobalSession
+            } else if !window_scope {
+                crate::server::options::UserOptionTable::Session { inherited: has_a }
             } else if has_g {
                 crate::server::options::UserOptionTable::GlobalWindow
             } else {
@@ -6239,13 +6306,19 @@ match cmd {
         // #803: a session listing answers for the table the flags pick: `-g`
         // prints the global values the session may be overriding, `-A` marks
         // every session option the session inherits with `*`.
+        // Its user options are those of that table (#1153).
         let scope_listing = |text: String| -> String {
-            if window_scope || !(has_g || has_a) {
+            if window_scope {
                 return text;
             }
-            let (rtx, rrx) = mpsc::channel::<String>();
-            let _ = tx.send(CtrlReq::ScopeSessionListing(rtx, text.clone(), has_g, has_a));
-            rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or(text)
+            let text = if has_g || has_a {
+                let (rtx, rrx) = mpsc::channel::<String>();
+                let _ = tx.send(CtrlReq::ScopeSessionListing(rtx, text.clone(), has_g, has_a));
+                rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or(text)
+            } else {
+                text
+            };
+            text + &user_option_listing(tx, session_listing_table(has_g), false)
         };
         let session_query = opt_name.filter(|name| {
             !window_scope && (has_g || has_a) && crate::server::options::is_session_option(name)
@@ -8380,7 +8453,7 @@ fn dispatch_control_command(
             // one-shot handler above.
             let unset = flag_chars.contains('u') || flag_chars.contains('U');
             let append = flag_chars.contains('a');
-            // -s resolves to the same single option store as -g.
+            // -s resolves to the same store as -g for a built in option.
             let global = flag_chars.contains('g') || flag_chars.contains('s');
             let only_if_unset = flag_chars.contains('o');
             // `-p` is a bare pane-scope flag (#580), like `-w`: it never
@@ -8388,6 +8461,39 @@ fn dispatch_control_command(
             let pane_scope = flag_chars.contains('p');
             // `-F` expands the value as a format before it is stored.
             let format_expand = flag_chars.contains('F');
+            // #1153: the server's and the session's own user options, as on
+            // the one-shot route above.
+            let user_scope = positional
+                .first()
+                .filter(|name| name.starts_with('@'))
+                .and_then(|_| crate::server::options::user_option_scope(&flag_chars, window_command))
+                .filter(|scope| *scope != crate::server::options::UserOptionScope::GlobalSession);
+            if let Some(scope) = user_scope {
+                if !unset && positional.len() < 2 {
+                    let _ = resp_tx.send(String::new());
+                    return true;
+                }
+                let value = if unset {
+                    String::new()
+                } else {
+                    let val = positional[1..].join(" ").trim_matches('"').to_string();
+                    expand_set_option_value(tx, format_expand, val)
+                };
+                let (rtx, rrx) = mpsc::channel::<String>();
+                let _ = tx.send(CtrlReq::SetUserOption {
+                    scope,
+                    option: positional[0].to_string(),
+                    value,
+                    unset,
+                    append,
+                    only_if_unset,
+                    quiet,
+                    resp: rtx,
+                });
+                let reply = rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or_default();
+                let _ = resp_tx.send(reply);
+                return true;
+            }
             if pane_scope {
                 let raw = pane_scope_target(
                     extract_flag_value(&args, "-t")
@@ -8626,8 +8732,12 @@ fn dispatch_control_command(
             // A user option the chosen table does not hold is "invalid
             // option" like tmux; `-q` silences it. Same as the one-shot route.
             if let Some(name) = opt_name.as_deref().filter(|n| n.starts_with('@')) {
-                let table = if !window_scope2 {
-                    crate::server::options::UserOptionTable::Session
+                let table = if combined_has2('s') {
+                    crate::server::options::UserOptionTable::Server
+                } else if !window_scope2 && combined_has2('g') {
+                    crate::server::options::UserOptionTable::GlobalSession
+                } else if !window_scope2 {
+                    crate::server::options::UserOptionTable::Session { inherited: combined_has2('A') }
                 } else if combined_has2('g') {
                     crate::server::options::UserOptionTable::GlobalWindow
                 } else {
@@ -8665,6 +8775,9 @@ fn dispatch_control_command(
                         }
                     }
                 }
+                text.push_str(&user_option_listing(
+                    tx, crate::server::options::UserOptionTable::Server, value_only,
+                ));
                 let _ = resp_tx.send(text);
                 return true;
             }
@@ -8753,6 +8866,11 @@ fn dispatch_control_command(
                     let (lrtx, lrrx) = mpsc::channel::<String>();
                     let _ = tx.send(CtrlReq::ScopeSessionListing(lrtx, text.clone(), has_g2, has_a2));
                     lrrx.recv_timeout(Duration::from_millis(2000)).unwrap_or(text)
+                } else {
+                    text
+                };
+                let text = if !window_scope2 && !has_opt_name {
+                    text + &user_option_listing(tx, session_listing_table(has_g2), false)
                 } else {
                     text
                 };

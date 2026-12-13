@@ -218,7 +218,7 @@ fn hook_set_option_naming_another_session_reaches_that_server() {
     // The bare name goes out as `B:`, so B's server never reads it as a window.
     assert_eq!(lines_sent(&other), Some(vec!["AUTH keyB".to_string(), "set -t B: @x 1".to_string()]));
     assert_eq!(lines_sent(&own), None);
-    assert!(app.user_options.get("@x").is_none(), "@x is not set on A");
+    assert!(app.global_session_user_options.get("@x").is_none(), "@x is not set on A");
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn explicit_session_part_that_does_not_exist_is_an_error() {
     execute_command_string(&mut app, "set -t D: @x 1").unwrap();
     assert_eq!(status(&app), Some("can't find session: D"));
     assert_eq!(lines_sent(&own), None);
-    assert!(app.user_options.get("@x").is_none());
+    assert!(app.global_session_user_options.get("@x").is_none());
 }
 
 #[test]

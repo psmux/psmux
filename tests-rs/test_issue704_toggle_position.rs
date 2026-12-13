@@ -114,7 +114,7 @@ fn server_does_not_ship_the_flag_outside_copy_mode() {
 
     // With the gutter on, the line number fields still ship and the hidden
     // flag still does not, because the pane is not in copy mode.
-    app.user_options.insert("copy-mode-line-numbers".to_string(), "absolute".to_string());
+    app.builtin_text_options.insert("copy-mode-line-numbers".to_string(), "absolute".to_string());
     let mut buf = String::from("{\"x\":1}");
     crate::server::helpers::append_copy_ln_json(&app, &mut buf);
     let v: serde_json::Value = serde_json::from_str(&buf).expect("valid json");

@@ -203,7 +203,7 @@ fn a_run_shell_starts_the_queue_and_the_next_line_waits_for_it() {
     let mut app = app_with_window();
     let lines = source_runtime(&mut app, &f.path()).lines;
     assert_eq!(kinds(&lines), vec![command("run-shell \"echo hi\""), directive("set -g @after on")]);
-    assert_eq!(app.user_options.get("@after"), None, "not before the shell has run");
+    assert_eq!(app.global_session_user_options.get("@after"), None, "not before the shell has run");
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn a_background_run_shell_before_the_first_command_starts_in_place() {
     let mut app = app_with_window();
     let lines = source_runtime(&mut app, &f.path()).lines;
     assert!(lines.is_empty(), "{:?}", kinds(&lines));
-    assert_eq!(app.user_options.get("@after").map(String::as_str), Some("on"));
+    assert_eq!(app.global_session_user_options.get("@after").map(String::as_str), Some("on"));
 }
 
 #[test]
@@ -246,5 +246,5 @@ fn a_server_with_no_window_keeps_nothing() {
     let mut app = AppState::new("rsw".to_string());
     let lines = source_runtime(&mut app, &f.path()).lines;
     assert!(lines.is_empty());
-    assert_eq!(app.user_options.get("@after").map(String::as_str), Some("on"));
+    assert_eq!(app.global_session_user_options.get("@after").map(String::as_str), Some("on"));
 }

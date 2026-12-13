@@ -105,9 +105,9 @@ fn set_option_flag_u_unset_resets_default() {
     // (#619, tmux options_remove_or_default), not blanked in place, so that a
     // later `set -o` sees nothing set and applies.
     execute_command_string(&mut app, "set-option -g @unset-probe hello").unwrap();
-    assert_eq!(app.user_options.get("@unset-probe").map(|s| s.as_str()), Some("hello"));
+    assert_eq!(app.global_session_user_options.get("@unset-probe").map(|s| s.as_str()), Some("hello"));
     execute_command_string(&mut app, "set-option -gu @unset-probe").unwrap();
-    assert_eq!(app.user_options.get("@unset-probe").map(|s| s.as_str()), None,
+    assert_eq!(app.global_session_user_options.get("@unset-probe").map(|s| s.as_str()), None,
         "-u flag: should remove the user option");
 }
 
@@ -158,9 +158,9 @@ fn set_option_combined_flags_gu() {
     let mut app = mock_app_with_window();
     // Combined -gu: global unset. For user options the key is removed (#619).
     execute_command_string(&mut app, "set-option -g @gu-probe value").unwrap();
-    assert_eq!(app.user_options.get("@gu-probe").map(|s| s.as_str()), Some("value"));
+    assert_eq!(app.global_session_user_options.get("@gu-probe").map(|s| s.as_str()), Some("value"));
     execute_command_string(&mut app, "set-option -gu @gu-probe").unwrap();
-    assert_eq!(app.user_options.get("@gu-probe").map(|s| s.as_str()), None,
+    assert_eq!(app.global_session_user_options.get("@gu-probe").map(|s| s.as_str()), None,
         "combined -gu: should remove the user option");
 }
 
@@ -184,7 +184,7 @@ fn set_option_flag_t_target_consumed() {
 fn set_option_user_at_option() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, "set-option -g @my-plugin value1").unwrap();
-    assert_eq!(app.user_options.get("@my-plugin").map(|s| s.as_str()), Some("value1"));
+    assert_eq!(app.global_session_user_options.get("@my-plugin").map(|s| s.as_str()), Some("value1"));
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn set_option_user_at_option_unset() {
     execute_command_string(&mut app, "set-option -gu @test-opt").unwrap();
     // -u removes the key, matching tmux (#619). It used to blank it in place,
     // which kept the option looking set to the `-o` guard for ever.
-    assert_eq!(app.user_options.get("@test-opt").map(|s| s.as_str()), None,
+    assert_eq!(app.global_session_user_options.get("@test-opt").map(|s| s.as_str()), None,
         "@option unset should remove the key");
 }
 
@@ -203,7 +203,7 @@ fn set_option_user_at_option_append() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, "set-option -g @list one").unwrap();
     execute_command_string(&mut app, "set-option -ga @list ,two").unwrap();
-    let val = app.user_options.get("@list").unwrap();
+    let val = app.global_session_user_options.get("@list").unwrap();
     assert!(val.contains("one") && val.contains("two"), "@option append should combine");
 }
 
@@ -772,7 +772,7 @@ fn if_shell_true_condition() {
 fn if_shell_false_condition_with_else() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, r#"if-shell "false" "set-option -g @bad yes" "set-option -g @else-result yes""#).unwrap();
-    assert_eq!(app.user_options.get("@else-result").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@else-result").map(|s| s.as_str()), Some("yes"),
         "false condition should run else branch");
 }
 
@@ -788,7 +788,7 @@ fn if_shell_flag_F_format_condition() {
 fn if_shell_flag_F_empty_is_false() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, r#"if-shell -F "" "set-option -g @should-not set" "set-option -g @empty-false yes""#).unwrap();
-    assert_eq!(app.user_options.get("@empty-false").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@empty-false").map(|s| s.as_str()), Some("yes"),
         "-F with empty string should be false");
 }
 
@@ -796,7 +796,7 @@ fn if_shell_flag_F_empty_is_false() {
 fn if_shell_flag_F_zero_is_false() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, r#"if-shell -F "0" "set-option -g @shouldnot set" "set-option -g @zero-false yes""#).unwrap();
-    assert_eq!(app.user_options.get("@zero-false").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@zero-false").map(|s| s.as_str()), Some("yes"),
         "-F with '0' should be false");
 }
 
@@ -804,7 +804,7 @@ fn if_shell_flag_F_zero_is_false() {
 fn if_shell_literal_1_is_true() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, r#"if-shell "1" "set-option -g @one-true yes""#).unwrap();
-    assert_eq!(app.user_options.get("@one-true").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@one-true").map(|s| s.as_str()), Some("yes"),
         "literal '1' should be true");
 }
 
@@ -2178,8 +2178,8 @@ fn switch_client_flag_T_key_table() {
 fn command_chain_two_commands() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, r#"set-option -g @chain1 v1 \; set-option -g @chain2 v2"#).unwrap();
-    assert_eq!(app.user_options.get("@chain1").map(|s| s.as_str()), Some("v1"));
-    assert_eq!(app.user_options.get("@chain2").map(|s| s.as_str()), Some("v2"));
+    assert_eq!(app.global_session_user_options.get("@chain1").map(|s| s.as_str()), Some("v1"));
+    assert_eq!(app.global_session_user_options.get("@chain2").map(|s| s.as_str()), Some("v2"));
 }
 
 #[test]
@@ -2187,9 +2187,9 @@ fn command_chain_three_commands() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app,
         r#"set-option -g @a 1 \; set-option -g @b 2 \; set-option -g @c 3"#).unwrap();
-    assert_eq!(app.user_options.get("@a").map(|s| s.as_str()), Some("1"));
-    assert_eq!(app.user_options.get("@b").map(|s| s.as_str()), Some("2"));
-    assert_eq!(app.user_options.get("@c").map(|s| s.as_str()), Some("3"));
+    assert_eq!(app.global_session_user_options.get("@a").map(|s| s.as_str()), Some("1"));
+    assert_eq!(app.global_session_user_options.get("@b").map(|s| s.as_str()), Some("2"));
+    assert_eq!(app.global_session_user_options.get("@c").map(|s| s.as_str()), Some("3"));
 }
 
 /// The in-process path (command prompt, key bindings with no server) splits

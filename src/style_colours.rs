@@ -87,7 +87,7 @@ fn push(applied: &mut HashMap<usize, (Applied, Pushed)>, window: usize, pane: &P
 /// Push the styles' colours into every pane whose window, parser or colours
 /// moved since the last push.
 pub(crate) fn reconcile(app: &mut AppState) {
-    let read = |key: &str| app.user_options.get(key).map(String::as_str).unwrap_or("");
+    let read = |key: &str| app.builtin_text_options.get(key).map(String::as_str).unwrap_or("");
     let (style, active_style) = (read("window-style"), read("window-active-style"));
     let same = app
         .style_colours

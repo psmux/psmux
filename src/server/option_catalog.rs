@@ -458,7 +458,7 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     OptionDef { name: "cursor-colour", scope: Window, option_type: OptionType::ColourString, default: "", description: "Colour of the cursor, under the one a program sets with OSC 12; empty for the terminal's own" },
     // tmux options-table.c:1330, window scope, default `24`. psmux keeps the
     // format its clock always had, `24-with-seconds`. Stored as text in
-    // user_options and window_options; crate::clock_style reads it.
+    // builtin_text_options and window_options; crate::clock_style reads it.
     OptionDef { name: "clock-mode-style", scope: Window, option_type: Choice(ChoiceKind::ClockModeStyle), default: crate::clock_style::DEFAULT_NAME, description: "Time format of the clock in clock mode (12/24/12-with-seconds/24-with-seconds)" },
     OptionDef { name: "aggressive-resize", scope: Window, option_type: Boolean, default: "off", description: "Resize window to smallest attached client" },
     // tmux types both of these OPTIONS_TABLE_STRING (options-table.c:1474) and
@@ -512,7 +512,7 @@ pub static VALIDATION_ONLY_OPTIONS: &[ValidationOnlyOptionDef] = &[
 /// fail with "invalid option: NAME" (issue #846). psmux implements only part
 /// of this table, but a name tmux accepts must not become an error here, or a
 /// tmux.conf that works under tmux would stop working under psmux. A name
-/// psmux does not implement is kept as text in `user_options`, which is what
+/// psmux does not implement is kept as text in `builtin_text_options`, which is what
 /// it always was.
 pub static TMUX_OPTION_NAMES: &[&str] = &[
     "activity-action", "after-bind-key", "after-capture-pane", "after-copy-mode",

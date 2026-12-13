@@ -75,7 +75,7 @@ fn config_set_append_index_and_unset_follow_tmux() {
     assert!(a.codepoint_widths.is_empty(), "-u puts back the empty default");
     assert!(a.config_warnings.is_empty(), "{:?}", a.config_warnings);
     for name in ["codepoint-widths", "codepoint-widths[5]", "codepoint-widths[0]"] {
-        assert!(!a.user_options.contains_key(name), "{name} kept as text");
+        assert!(!a.builtin_text_options.contains_key(name), "{name} kept as text");
     }
 }
 

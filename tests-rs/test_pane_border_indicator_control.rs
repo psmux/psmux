@@ -174,7 +174,7 @@ fn config_accepts_global_window_forms() {
             "{line} should be accepted: {:?}",
             app.config_warnings,
         );
-        assert!(app.user_options.contains_key("pane-border-indicators"));
+        assert!(app.builtin_text_options.contains_key("pane-border-indicators"));
     }
 }
 
@@ -195,7 +195,7 @@ fn config_rejects_local_window_forms() {
             "{line} should reject a local window assignment: {:?}",
             app.config_warnings,
         );
-        assert!(!app.user_options.contains_key("pane-border-indicators"));
+        assert!(!app.builtin_text_options.contains_key("pane-border-indicators"));
     }
 }
 
@@ -207,7 +207,7 @@ fn config_set_unset_and_only_if_unset_preserve_indicator_state() {
         "set -g pane-border-indicators arrows\n",
     );
     assert_eq!(
-        app.user_options.get("pane-border-indicators").unwrap(),
+        app.builtin_text_options.get("pane-border-indicators").unwrap(),
         "arrows",
     );
 
@@ -215,7 +215,7 @@ fn config_set_unset_and_only_if_unset_preserve_indicator_state() {
         &mut app,
         "set -gu pane-border-indicators\n",
     );
-    assert!(!app.user_options.contains_key("pane-border-indicators"));
+    assert!(!app.builtin_text_options.contains_key("pane-border-indicators"));
     assert!(!app.user_set_options.contains("pane-border-indicators"));
 
     crate::config::parse_config_content(
@@ -223,7 +223,7 @@ fn config_set_unset_and_only_if_unset_preserve_indicator_state() {
         "set -go pane-border-indicators both\n",
     );
     assert_eq!(
-        app.user_options.get("pane-border-indicators").unwrap(),
+        app.builtin_text_options.get("pane-border-indicators").unwrap(),
         "both",
     );
 }
@@ -238,7 +238,7 @@ fn config_rejects_invalid_and_append_indicator_assignments() {
          set -goa pane-border-indicators both\n",
     );
     assert_eq!(
-        app.user_options.get("pane-border-indicators").unwrap(),
+        app.builtin_text_options.get("pane-border-indicators").unwrap(),
         "arrows",
     );
     assert!(
@@ -263,7 +263,7 @@ fn invalid_indicator_assignment_does_not_mutate_state() {
         true,
     )
     .is_err());
-    assert!(!app.user_options.contains_key("pane-border-indicators"));
+    assert!(!app.builtin_text_options.contains_key("pane-border-indicators"));
 }
 
 #[test]

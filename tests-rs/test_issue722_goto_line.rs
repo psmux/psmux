@@ -129,7 +129,7 @@ fn copy_app(mode_keys: &str, line_numbers: &str) -> AppState {
     app.window_base_index = 0;
     app.pane_base_index = 0;
     app.mode_keys = mode_keys.to_string();
-    app.user_options
+    app.builtin_text_options
         .insert("copy-mode-line-numbers".to_string(), line_numbers.to_string());
     let pane = make_pane(0, ROWS, COLS);
     {

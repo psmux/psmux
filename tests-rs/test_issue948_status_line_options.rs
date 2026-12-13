@@ -79,7 +79,7 @@ fn the_config_file_sets_them_and_leaves_status_style_alone() {
     // tmux 3.8 wrote ESC[37m ESC[41m before its status line for this file.
     assert_eq!(drawn(&a), "bg=green,fg=black,fg=white,bg=red");
     assert_eq!(drawn_bg(&a), Some(ratatui::style::Color::Red));
-    assert!(!a.user_options.contains_key("status-bg"), "kept as text");
+    assert!(!a.builtin_text_options.contains_key("status-bg"), "kept as text");
 }
 
 #[test]

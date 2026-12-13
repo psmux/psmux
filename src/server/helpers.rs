@@ -197,7 +197,7 @@ pub(crate) fn clear_status_message_on_key(app: &mut AppState) {
 /// `key-table` session option, root when unset or empty. A client goes back to
 /// it after every key, and a key not bound in it is passed to the pane.
 pub(crate) fn default_key_table(app: &AppState) -> &str {
-    match app.user_options.get("key-table").map(|s| s.as_str()) {
+    match app.builtin_text_options.get("key-table").map(|s| s.as_str()) {
         Some(t) if !t.is_empty() => t,
         _ => "root",
     }
@@ -312,7 +312,7 @@ pub(crate) fn serialize_bindings_json(app: &AppState) -> String {
 /// set, so an ordinary copy-mode frame carries no extra bytes for it (#704).
 pub(crate) fn append_copy_ln_json(app: &AppState, buf: &mut String) {
     if !buf.ends_with('}') { return; }
-    let cln = app.user_options.get("copy-mode-line-numbers").filter(|v| v.as_str() != "off");
+    let cln = app.builtin_text_options.get("copy-mode-line-numbers").filter(|v| v.as_str() != "off");
     let in_copy = app.mode.in_copy();
     if cln.is_none() && !in_copy { return; }
     let hsize = app.windows.get(app.active_idx)
@@ -333,7 +333,7 @@ pub(crate) fn append_copy_ln_json(app: &AppState, buf: &mut String) {
             ("copy-mode-current-match-style", "copy_mode_current_match_style"),
             ("copy-mode-mark-style", "copy_mode_mark_style"),
         ] {
-            if let Some(st) = app.user_options.get(opt) {
+            if let Some(st) = app.builtin_text_options.get(opt) {
                 buf.push_str(",\"");
                 buf.push_str(key);
                 buf.push_str("\":\"");
@@ -346,12 +346,12 @@ pub(crate) fn append_copy_ln_json(app: &AppState, buf: &mut String) {
     buf.push_str(",\"copy_mode_line_numbers\":\"");
     buf.push_str(&json_escape_string(cln));
     buf.push('"');
-    if let Some(st) = app.user_options.get("copy-mode-line-number-style") {
+    if let Some(st) = app.builtin_text_options.get("copy-mode-line-number-style") {
         buf.push_str(",\"copy_mode_line_number_style\":\"");
         buf.push_str(&json_escape_string(st));
         buf.push('"');
     }
-    if let Some(st) = app.user_options.get("copy-mode-current-line-number-style") {
+    if let Some(st) = app.builtin_text_options.get("copy-mode-current-line-number-style") {
         buf.push_str(",\"copy_mode_current_line_number_style\":\"");
         buf.push_str(&json_escape_string(st));
         buf.push('"');
@@ -538,7 +538,7 @@ pub(crate) fn expand_status_formats(
         "pane-border-indicators",
     )
     .or_else(|| {
-        app.user_options
+        app.builtin_text_options
             .get("pane-border-indicators")
             .map(String::as_str)
     })
@@ -583,11 +583,11 @@ pub(crate) fn expand_status_formats(
                 app,
             )),
             window_style: Some(expand_format(
-                app.user_options.get("window-style").map(String::as_str).unwrap_or(""),
+                app.builtin_text_options.get("window-style").map(String::as_str).unwrap_or(""),
                 app,
             )),
             window_active_style: Some(expand_format(
-                app.user_options
+                app.builtin_text_options
                     .get("window-active-style")
                     .map(String::as_str)
                     .unwrap_or(""),
@@ -629,7 +629,7 @@ pub(crate) fn expand_status_formats(
                     .collect();
                 (!keys.is_empty()).then_some(keys)
             },
-            status_keys_vi: (app.user_options.get("status-keys").map(String::as_str) == Some("vi")).then_some(true),
+            status_keys_vi: (app.builtin_text_options.get("status-keys").map(String::as_str) == Some("vi")).then_some(true),
         },
         status_format_json: status_format_json(app),
         // set-titles-string was expanded outside the guard on BOTH paths, so it

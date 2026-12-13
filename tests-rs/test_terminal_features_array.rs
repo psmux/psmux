@@ -75,7 +75,7 @@ fn config_append_index_and_unset_follow_tmux() {
     crate::config::parse_config_content(&mut a, "set -su terminal-features\n");
     assert_eq!(items(&a), default_items(), "-u puts the default back");
     for name in ["terminal-features", "terminal-features[7]", "terminal-features[0]"] {
-        assert!(!a.user_options.contains_key(name), "{name} kept as text");
+        assert!(!a.builtin_text_options.contains_key(name), "{name} kept as text");
     }
 }
 

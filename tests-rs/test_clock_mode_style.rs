@@ -89,7 +89,7 @@ fn set_and_unset_go_through_the_global_value() {
     execute_command_string(&mut app, "set -gu clock-mode-style").unwrap();
     assert_eq!(get_option_value(&app, OPTION), "24-with-seconds");
     // Unset is a missing entry, not the default written back.
-    assert_eq!(app.user_options.get(OPTION), None);
+    assert_eq!(app.builtin_text_options.get(OPTION), None);
     assert_eq!(frame_value(&app), None);
 }
 
@@ -115,12 +115,12 @@ fn the_frame_gets_the_style_only_when_one_is_set() {
     let mut buf = String::from("{\"layout\":1}");
     append_frame_json(&app, &mut buf);
     assert_eq!(buf, "{\"layout\":1}");
-    app.user_options.insert(OPTION.to_string(), "12".to_string());
+    app.builtin_text_options.insert(OPTION.to_string(), "12".to_string());
     append_frame_json(&app, &mut buf);
     assert_eq!(buf, "{\"layout\":1,\"clock_style\":\"12\"}");
     // A value that is none of the four, from an old config, is left out.
     let mut buf = String::from("{}");
-    app.user_options.insert(OPTION.to_string(), "13".to_string());
+    app.builtin_text_options.insert(OPTION.to_string(), "13".to_string());
     append_frame_json(&app, &mut buf);
     assert_eq!(buf, "{}");
 }

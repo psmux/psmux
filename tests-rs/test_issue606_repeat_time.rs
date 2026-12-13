@@ -4,7 +4,7 @@
 // The option existed everywhere except in `parse_option_value`: the server's
 // set-option honoured it, the catalog described it and the repeat window in
 // src/input.rs consumed it, but a `.tmux.conf` line fell through to the
-// hyphenated catch-all, so the value landed in `user_options`, the parser
+// hyphenated catch-all, so the value landed in `builtin_text_options`, the parser
 // warned, and `repeat_time_ms` kept its 500 ms default. The reporter's
 // `repeat-time 0` therefore never disabled `bind-key -r` repeat.
 //
@@ -27,7 +27,7 @@ fn mock_app() -> AppState {
 #[test]
 fn config_sets_repeat_time() {
     let mut app = mock_app();
-    parse_option_value(&mut app, "repeat-time", "250", true);
+    parse_option_value(&mut app, "repeat-time", "250", UserOptionScope::GlobalSession);
     assert_eq!(
         app.repeat_time_ms, 250,
         "a config `set -g repeat-time 250` must reach repeat_time_ms"
@@ -37,7 +37,7 @@ fn config_sets_repeat_time() {
 #[test]
 fn config_never_warns_unknown_option() {
     let mut app = mock_app();
-    parse_option_value(&mut app, "repeat-time", "250", true);
+    parse_option_value(&mut app, "repeat-time", "250", UserOptionScope::GlobalSession);
     assert!(
         !app.config_warnings.iter().any(|w| w.contains("unknown option")),
         "repeat-time must not be reported as unknown, got: {:?}",
@@ -51,24 +51,24 @@ fn config_does_not_stash_repeat_time_in_user_options() {
     // `show-options -g` printed `repeat-time "250"` while the real option
     // still read 500.
     let mut app = mock_app();
-    parse_option_value(&mut app, "repeat-time", "250", true);
+    parse_option_value(&mut app, "repeat-time", "250", UserOptionScope::GlobalSession);
     assert!(
-        !app.user_options.contains_key("repeat-time"),
-        "repeat-time must be a real option, not a user_options passthrough"
+        !app.builtin_text_options.contains_key("repeat-time"),
+        "repeat-time must be a real option, not a builtin_text_options passthrough"
     );
 }
 
 #[test]
 fn config_zero_disables_repeat() {
     let mut app = mock_app();
-    parse_option_value(&mut app, "repeat-time", "0", true);
+    parse_option_value(&mut app, "repeat-time", "0", UserOptionScope::GlobalSession);
     assert_eq!(app.repeat_time_ms, 0, "0 must be storable, it disables repeat");
 }
 
 #[test]
 fn config_accepts_the_upper_bound() {
     let mut app = mock_app();
-    parse_option_value(&mut app, "repeat-time", "2000000", true);
+    parse_option_value(&mut app, "repeat-time", "2000000", UserOptionScope::GlobalSession);
     assert_eq!(app.repeat_time_ms, 2_000_000);
 }
 
@@ -76,7 +76,7 @@ fn config_accepts_the_upper_bound() {
 fn config_rejects_a_value_above_the_bound() {
     let mut app = mock_app();
     let before = app.repeat_time_ms;
-    parse_option_value(&mut app, "repeat-time", "2000001", true);
+    parse_option_value(&mut app, "repeat-time", "2000001", UserOptionScope::GlobalSession);
     assert_eq!(app.repeat_time_ms, before, "out of range value must not be stored");
     assert!(
         app.config_warnings.iter().any(|w| w.contains("value is too large: 2000001")),
@@ -89,7 +89,7 @@ fn config_rejects_a_value_above_the_bound() {
 fn config_rejects_a_negative_value() {
     let mut app = mock_app();
     let before = app.repeat_time_ms;
-    parse_option_value(&mut app, "repeat-time", "-5", true);
+    parse_option_value(&mut app, "repeat-time", "-5", UserOptionScope::GlobalSession);
     assert_eq!(app.repeat_time_ms, before, "negative value must not be stored");
     assert!(
         app.config_warnings.iter().any(|w| w.contains("value is too small: -5")),
@@ -102,7 +102,7 @@ fn config_rejects_a_negative_value() {
 fn config_non_numeric_warns_once_about_the_type() {
     let mut app = mock_app();
     let before = app.repeat_time_ms;
-    parse_option_value(&mut app, "repeat-time", "abc", true);
+    parse_option_value(&mut app, "repeat-time", "abc", UserOptionScope::GlobalSession);
     assert_eq!(app.repeat_time_ms, before);
     let typed: Vec<_> = app
         .config_warnings
@@ -230,17 +230,17 @@ fn repeat_window_expiry_follows_the_option() {
     }
     let mut app = mock_app();
 
-    parse_option_value(&mut app, "repeat-time", "0", true);
+    parse_option_value(&mut app, "repeat-time", "0", UserOptionScope::GlobalSession);
     assert!(
         expired(app.repeat_time_ms, 0),
         "repeat-time 0 must expire immediately, so no key ever repeats"
     );
 
-    parse_option_value(&mut app, "repeat-time", "500", true);
+    parse_option_value(&mut app, "repeat-time", "500", UserOptionScope::GlobalSession);
     assert!(expired(app.repeat_time_ms, 1500), "500 ms window is gone after 1500 ms");
     assert!(!expired(app.repeat_time_ms, 200), "500 ms window is alive after 200 ms");
 
-    parse_option_value(&mut app, "repeat-time", "3000", true);
+    parse_option_value(&mut app, "repeat-time", "3000", UserOptionScope::GlobalSession);
     assert!(
         !expired(app.repeat_time_ms, 1500),
         "3000 ms window must survive a 1500 ms gap"

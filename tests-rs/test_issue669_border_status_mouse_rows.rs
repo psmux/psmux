@@ -141,7 +141,7 @@ fn app_with(status: &str, leaves: usize) -> AppState {
     app.pane_base_index = 0;
     app.last_window_area = AREA;
     if status != "off" {
-        app.user_options.insert("pane-border-status".into(), status.into());
+        app.builtin_text_options.insert("pane-border-status".into(), status.into());
     }
     let root = if leaves <= 1 {
         Node::Leaf(make_pane(1, AREA.height, AREA.width))
@@ -222,7 +222,7 @@ fn an_unset_pane_border_format_still_costs_the_pane_its_label_row() {
     // alone draws a label. If the server treated the unset option as empty it
     // would convert against a row the client never gives the pane.
     let app = app_with("top", 1);
-    assert!(!app.user_options.contains_key("pane-border-format"));
+    assert!(!app.builtin_text_options.contains_key("pane-border-format"));
     assert_eq!(
         PaneLabelRow::from_options(&app).content(Rect::new(0, 0, 80, 24)),
         Rect::new(0, 1, 80, 23)
@@ -233,7 +233,7 @@ fn an_unset_pane_border_format_still_costs_the_pane_its_label_row() {
 #[test]
 fn an_explicitly_emptied_pane_border_format_draws_no_label_row() {
     let mut app = app_with("top", 1);
-    app.user_options.insert("pane-border-format".into(), String::new());
+    app.builtin_text_options.insert("pane-border-format".into(), String::new());
     let area = Rect::new(0, 0, 80, 24);
     assert_eq!(PaneLabelRow::from_options(&app).content(area), area);
     assert_eq!(

@@ -88,11 +88,11 @@ fn client_render_options_emit_status_and_window_flag_styles() {
 #[test]
 fn client_render_options_emit_global_window_content_styles() {
     let mut app = mk_app();
-    app.user_options.insert(
+    app.builtin_text_options.insert(
         "window-style".to_string(),
         "fg=colour245,bg=colour236".to_string(),
     );
-    app.user_options.insert(
+    app.builtin_text_options.insert(
         "window-active-style".to_string(),
         "fg=colour250,bg=black".to_string(),
     );
@@ -142,7 +142,7 @@ fn client_render_options_emit_pane_border_indicators_and_default() {
         Some("colour"),
     );
 
-    app.user_options.insert(
+    app.builtin_text_options.insert(
         "pane-border-indicators".to_string(),
         "arrows".to_string(),
     );

@@ -91,7 +91,7 @@ fn fire_hooks_executes_registered_commands() {
     fire_hooks(&mut app, "pane-died");
     
     // Verify the hook command executed: @pane-died-fired should be set
-    let val = app.user_options.get("@pane-died-fired");
+    let val = app.global_session_user_options.get("@pane-died-fired");
     assert_eq!(val.map(|s| s.as_str()), Some("yes"), "Hook command should have set user option");
 }
 
@@ -121,9 +121,9 @@ fn fire_hooks_fires_all_commands() {
     
     fire_hooks(&mut app, "pane-died");
     
-    assert_eq!(app.user_options.get("@hook-first").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@hook-first").map(|s| s.as_str()), Some("yes"),
         "First hook command should execute");
-    assert_eq!(app.user_options.get("@hook-second").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@hook-second").map(|s| s.as_str()), Some("yes"),
         "Second hook command should execute");
 }
 
@@ -181,9 +181,9 @@ fn pane_died_and_pane_exited_hooks_coexist() {
     fire_hooks(&mut app, "pane-died");
     fire_hooks(&mut app, "pane-exited");
     
-    assert_eq!(app.user_options.get("@died-marker").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@died-marker").map(|s| s.as_str()), Some("yes"),
         "pane-died hook should fire");
-    assert_eq!(app.user_options.get("@exited-marker").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@exited-marker").map(|s| s.as_str()), Some("yes"),
         "pane-exited hook should fire");
 }
 
@@ -199,9 +199,9 @@ fn fire_hooks_only_fires_named_event() {
     // Only fire pane-died
     fire_hooks(&mut app, "pane-died");
     
-    assert_eq!(app.user_options.get("@died").map(|s| s.as_str()), Some("yes"),
+    assert_eq!(app.global_session_user_options.get("@died").map(|s| s.as_str()), Some("yes"),
         "pane-died should fire");
-    assert!(app.user_options.get("@exited").is_none(),
+    assert!(app.global_session_user_options.get("@exited").is_none(),
         "pane-exited should NOT fire when only pane-died is triggered");
 }
 
@@ -238,7 +238,7 @@ fn hook_set_user_option_proves_execution() {
     fire_hooks(&mut app, "pane-died");
     
     // The undeniable proof: the user option was set by the hook
-    let val = app.user_options.get("@hook-proof");
+    let val = app.global_session_user_options.get("@hook-proof");
     assert_eq!(val.map(|s| s.as_str()), Some("confirmed"),
         "Hook command must have executed and set @hook-proof=confirmed");
 }
@@ -262,7 +262,7 @@ fn multiple_events_multiple_commands() {
     fire_hooks(&mut app, "pane-exited");
     
     for key in &["@d1", "@d2", "@e1", "@e2"] {
-        assert_eq!(app.user_options.get(*key).map(|s| s.as_str()), Some("yes"),
+        assert_eq!(app.global_session_user_options.get(*key).map(|s| s.as_str()), Some("yes"),
             "User option {} should be set by hook", key);
     }
 }
@@ -306,6 +306,6 @@ fn set_hook_ga_appends_hook() {
     assert_eq!(cmds.len(), 2, "-ga should append, not replace");
     
     fire_hooks(&mut app, "pane-died");
-    assert_eq!(app.user_options.get("@first").map(|s| s.as_str()), Some("yes"));
-    assert_eq!(app.user_options.get("@second").map(|s| s.as_str()), Some("yes"));
+    assert_eq!(app.global_session_user_options.get("@first").map(|s| s.as_str()), Some("yes"));
+    assert_eq!(app.global_session_user_options.get("@second").map(|s| s.as_str()), Some("yes"));
 }

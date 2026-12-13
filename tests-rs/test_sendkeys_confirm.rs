@@ -100,7 +100,7 @@ fn send_keys_y_still_runs_an_option_command() {
     let mut a = app();
     open(&mut a, "confirm-before \"set -g @skc ran\"");
     send_text_to_active(&mut a, "y").unwrap();
-    assert_eq!(a.user_options.get("@skc").map(String::as_str), Some("ran"));
+    assert_eq!(a.global_session_user_options.get("@skc").map(String::as_str), Some("ran"));
 }
 
 // ── display-menu answered with send-keys ────────────────────────────────

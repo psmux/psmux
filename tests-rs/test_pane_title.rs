@@ -92,9 +92,9 @@ fn pane_border_status_stored_in_user_options() {
     let mut app = AppState::new("test".to_string());
     crate::config::parse_config_line(&mut app, "set -g pane-border-status top");
     assert_eq!(
-        app.user_options.get("pane-border-status").map(|s| s.as_str()),
+        app.builtin_text_options.get("pane-border-status").map(|s| s.as_str()),
         Some("top"),
-        "pane-border-status should be stored in user_options"
+        "pane-border-status should be stored in builtin_text_options"
     );
 }
 
@@ -102,8 +102,8 @@ fn pane_border_status_stored_in_user_options() {
 fn pane_border_format_stored_in_user_options() {
     let mut app = AppState::new("test".to_string());
     crate::config::parse_config_line(&mut app, "set -g pane-border-format \" #{pane_index} #{pane_title} \"");
-    let val = app.user_options.get("pane-border-format").map(|s| s.as_str());
-    assert!(val.is_some(), "pane-border-format should be stored in user_options");
+    let val = app.builtin_text_options.get("pane-border-format").map(|s| s.as_str());
+    assert!(val.is_some(), "pane-border-format should be stored in builtin_text_options");
 }
 
 // ── format system: #{pane_title} via expand_format ──

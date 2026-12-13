@@ -17,8 +17,8 @@ use super::*;
 fn app() -> AppState {
     let mut a = AppState::new("s".to_string());
     a.window_base_index = 0;
-    a.user_options.insert("@v".to_string(), "abcdefgh aA".to_string());
-    a.user_options.insert("@n".to_string(), "3".to_string());
+    a.global_session_user_options.insert("@v".to_string(), "abcdefgh aA".to_string());
+    a.global_session_user_options.insert("@n".to_string(), "3".to_string());
     a.windows.push(crate::types::Window {
         root: Node::Split { kind: crate::types::LayoutKind::Horizontal, sizes: vec![], children: vec![] },
         active_path: vec![],

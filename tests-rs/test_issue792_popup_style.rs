@@ -275,7 +275,7 @@ fn display_popup_command_stores_the_look() {
 #[test]
 fn display_popup_without_title_has_none_and_reads_line_option() {
     let mut app = mock_app();
-    app.user_options.insert("popup-border-lines".into(), "rounded".into());
+    app.builtin_text_options.insert("popup-border-lines".into(), "rounded".into());
     execute_command_string(&mut app, "display-popup -w 30 -h 8").unwrap();
     let look = look_of(&app);
     assert_eq!(look.title, "", "tmux draws no title without -T");
@@ -301,8 +301,8 @@ fn display_popup_minus_c_closes_the_open_popup() {
 #[test]
 fn serialised_popup_carries_the_resolved_frame() {
     let mut app = mock_app();
-    app.user_options.insert("popup-border-style".into(), "fg=#3b434d".into());
-    app.user_options.insert("popup-style".into(), "bg=blue".into());
+    app.builtin_text_options.insert("popup-border-style".into(), "fg=#3b434d".into());
+    app.builtin_text_options.insert("popup-style".into(), "bg=blue".into());
     execute_command_string(&mut app, "display-popup -T T1 -b heavy -s fg=white -w 30 -h 8").unwrap();
     let json = serialize_popup_overlay(&app);
     assert!(json.contains("\"popup_title\":\"T1\""), "{}", json);

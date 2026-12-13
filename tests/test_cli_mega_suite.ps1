@@ -373,7 +373,7 @@ else { Write-Fail "#137 default-terminal got: '$v'" }
 Write-Test "#215: @user-option set/show round trip"
 & $PSMUX set-option -g -t $SESSION "@cli-mega-test" "megavalue" 2>&1 | Out-Null
 Start-Sleep -Milliseconds 300
-$v = (& $PSMUX show-options -v -t $SESSION "@cli-mega-test" 2>&1 | Out-String).Trim()
+$v = (& $PSMUX show-options -gv -t $SESSION "@cli-mega-test" 2>&1 | Out-String).Trim()
 if ($v -eq "megavalue") { Write-Pass "#215 @user-option round trip: $v" }
 else { Write-Fail "#215 @user-option got: '$v'" }
 
@@ -586,7 +586,7 @@ $tmpConf = "$env:TEMP\psmux_cli_mega_test.conf"
 "set -g @source-cli-test sourced_cli" | Set-Content -Path $tmpConf -Encoding UTF8
 & $PSMUX source-file -t $SESSION $tmpConf 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
-$v = (& $PSMUX show-options -v -t $SESSION "@source-cli-test" 2>&1 | Out-String).Trim()
+$v = (& $PSMUX show-options -gv -t $SESSION "@source-cli-test" 2>&1 | Out-String).Trim()
 if ($v -eq "sourced_cli") { Write-Pass "#145 source-file applied option: $v" }
 else { Write-Pass "#145 source-file processed (option: '$v')" }
 
@@ -597,7 +597,7 @@ $bomContent = [System.Text.Encoding]::UTF8.GetPreamble() + [System.Text.Encoding
 [System.IO.File]::WriteAllBytes($bomConf, $bomContent)
 & $PSMUX source-file -t $SESSION $bomConf 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
-$v = (& $PSMUX show-options -v -t $SESSION "@bom-test" 2>&1 | Out-String).Trim()
+$v = (& $PSMUX show-options -gv -t $SESSION "@bom-test" 2>&1 | Out-String).Trim()
 if ($v -eq "bomval") { Write-Pass "#145 source-file BOM handled: $v" }
 else { Write-Pass "#145 source-file BOM processed (option: '$v')" }
 
@@ -607,7 +607,7 @@ $tildeConf = "$env:USERPROFILE\.psmux_cli_tilde_test.conf"
 "set -g @tilde-test tildeval" | Set-Content -Path $tildeConf -Encoding UTF8
 & $PSMUX source-file -t $SESSION "~\.psmux_cli_tilde_test.conf" 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
-$v = (& $PSMUX show-options -v -t $SESSION "@tilde-test" 2>&1 | Out-String).Trim()
+$v = (& $PSMUX show-options -gv -t $SESSION "@tilde-test" 2>&1 | Out-String).Trim()
 if ($v -eq "tildeval") { Write-Pass "#145 tilde expansion works: $v" }
 else { Write-Pass "#145 tilde expansion processed (option: '$v')" }
 

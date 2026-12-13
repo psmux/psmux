@@ -1342,8 +1342,8 @@ pub fn lookup_option_pub(name: &str, app: &AppState) -> Option<String> {
 
 fn lookup_option(name: &str, app: &AppState) -> Option<String> {
     if name.starts_with('@') {
-        // No window in hand: the global window table, then the session chain
-        // (format.c format_find with no pane).
+        // No window in hand: the server table, the global window table, then
+        // the session chain (format.c format_find with no pane).
         return crate::server::options::pane_user_option(app, None, None, name);
     }
     // An option resolves to exactly what `show-options -gv NAME` prints
@@ -1355,13 +1355,13 @@ fn lookup_option(name: &str, app: &AppState) -> Option<String> {
     if crate::server::option_catalog::is_valid_option_name(name) {
         return Some(crate::server::options::get_option_value(app, name));
     }
-    // Not an option: user_options (plugins store @cpu_percentage etc.), then
-    // the environment, then the @name fallback for plugin compat (format
+    // Not an option: the built in options kept as text, the environment,
+    // then the @name fallback for plugin compat (format
     // strings use #{cpu_percentage} without the @ prefix).
-    app.user_options.get(name).cloned()
+    app.builtin_text_options.get(name).cloned()
         .or_else(|| app.environment.get(name).cloned())
         .or_else(|| app.env_scopes.hidden_value(name))
-        .or_else(|| app.user_options.get(&format!("@{}", name)).cloned())
+        .or_else(|| crate::server::options::pane_user_option(app, None, None, &format!("@{}", name)))
 }
 
 // ─────────────────── comparison operators ─────────────────────────

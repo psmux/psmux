@@ -144,7 +144,7 @@ function Part-Default {
     Fire-Hook $Namespace 'A' 'kill-session -t D'
     Check-OtherEnds $Namespace 'A' 'D'
     $fired = Wait-Until {
-        $shown = P $Namespace @('show-options', '-v', '-t', 'A', '@fired')
+        $shown = P $Namespace @('show-options', '-gv', '-t', 'A', '@fired')
         $shown.Code -eq 0 -and $shown.Text.Trim() -eq '1'
     }
     Check $fired "A's next hook command ran (@fired is 1)"

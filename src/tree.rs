@@ -672,7 +672,7 @@ pub fn pane_inner_size(rect: Rect, border_rows: u16) -> (u16, u16) {
 pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) {
     if window_index >= app.windows.len() || area.width == 0 || area.height == 0 { return; }
     // Reserve 1 row per leaf pane when pane-border-status is enabled (#288)
-    let border_status_rows: u16 = match app.user_options.get("pane-border-status").map(|s| s.as_str()) {
+    let border_status_rows: u16 = match app.builtin_text_options.get("pane-border-status").map(|s| s.as_str()) {
         Some("top") | Some("bottom") => 1,
         _ => 0,
     };

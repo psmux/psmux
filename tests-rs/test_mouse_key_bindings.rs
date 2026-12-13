@@ -314,7 +314,7 @@ fn a_modified_routed_key_is_reported_by_its_full_name() {
 // ── tmux's click timer (server-client.c click_timer, KEYC_CLICK_TIMEOUT) ──
 
 fn opt(app: &crate::types::AppState, name: &str) -> Option<String> {
-    app.user_options.get(name).cloned()
+    app.global_session_user_options.get(name).cloned()
 }
 
 #[test]

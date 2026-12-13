@@ -45,7 +45,7 @@ fn app() -> AppState {
 }
 
 fn opt(app: &AppState, name: &str) -> Option<String> {
-    app.user_options.get(name).cloned()
+    app.global_session_user_options.get(name).cloned()
 }
 
 fn q(p: &str) -> String {
@@ -176,7 +176,7 @@ fn the_files_are_read_in_the_order_given() {
     let mut app = app();
     source_file(&mut app, &format!("{} {}", q(&xa), q(&xb)));
     assert_eq!(opt(&app, "@x").as_deref(), Some("ab"));
-    app.user_options.remove("@x");
+    app.global_session_user_options.remove("@x");
     source_file(&mut app, &format!("{} {}", q(&xb), q(&xa)));
     assert_eq!(opt(&app, "@x").as_deref(), Some("ba"));
 }

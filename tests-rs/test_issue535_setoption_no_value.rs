@@ -110,7 +110,7 @@ fn toggling_never_invents_a_value_for_user_options() {
     apply_set_option(&mut app, "@vpn_pill", "VPN: up", false);
     assert!(!toggle_option(&mut app, "@vpn_pill"));
     assert_eq!(
-        app.user_options.get("@vpn_pill").map(|s| s.as_str()),
+        app.global_session_user_options.get("@vpn_pill").map(|s| s.as_str()),
         Some("VPN: up"),
         "a rejected no-value set-option must not modify the existing value"
     );

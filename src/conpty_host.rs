@@ -412,7 +412,7 @@ fn min_version() -> (u16, u16) {
 
 /// The current option value from the server's state.
 pub fn setting_of(app: &crate::types::AppState) -> Setting {
-    parse_setting(app.user_options.get(OPTION).map(String::as_str).unwrap_or(""))
+    parse_setting(app.builtin_text_options.get(OPTION).map(String::as_str).unwrap_or(""))
 }
 
 /// Apply `setting` to this process: resolve it and point new pseudo consoles

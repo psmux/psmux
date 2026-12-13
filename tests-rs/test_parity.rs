@@ -489,7 +489,7 @@ fn search_next_wraps_by_default() {
 #[test]
 fn search_next_does_not_wrap_when_off() {
     let mut app = mock_app();
-    app.user_options.insert("wrap-search".to_string(), "off".to_string());
+    app.builtin_text_options.insert("wrap-search".to_string(), "off".to_string());
     app.copy_search_matches = vec![(0, 5, 8), (1, 10, 13), (2, 0, 3)];
     app.copy_search_idx = 2; // at last match
     crate::copy_mode::search_next(&mut app);
@@ -519,7 +519,7 @@ fn search_prev_wraps_by_default() {
 #[test]
 fn search_prev_does_not_wrap_when_off() {
     let mut app = mock_app();
-    app.user_options.insert("wrap-search".to_string(), "off".to_string());
+    app.builtin_text_options.insert("wrap-search".to_string(), "off".to_string());
     app.copy_search_matches = vec![(0, 5, 8), (1, 10, 13), (2, 0, 3)];
     app.copy_search_idx = 0; // at first match
     crate::copy_mode::search_prev(&mut app);
@@ -647,7 +647,8 @@ fn environment_initially_empty() {
 #[test]
 fn user_options_initially_empty() {
     let app = mock_app();
-    assert!(app.user_options.is_empty());
+    assert!(app.builtin_text_options.is_empty());
+    assert!(app.global_session_user_options.is_empty());
 }
 
 #[test]

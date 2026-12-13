@@ -1558,7 +1558,7 @@ pub fn active_gutter_width(app: &AppState) -> usize {
 /// over the gutter that pane is drawn with from then on.
 pub fn gutter_width_at(app: &AppState, path: &[usize]) -> usize {
     let mode = crate::copy_line_numbers::CopyLnMode::parse(
-        app.user_options
+        app.builtin_text_options
             .get("copy-mode-line-numbers")
             .map(|s| s.as_str())
             .unwrap_or(crate::copy_line_numbers::DEFAULT),
@@ -1608,7 +1608,7 @@ pub fn goto_line(app: &mut AppState, lineno: i64) {
     // the number typed here always means what the gutter printed.
     let absolute = crate::copy_line_numbers::is_absolute(
         crate::copy_line_numbers::CopyLnMode::parse(
-            app.user_options.get("copy-mode-line-numbers").map(|s| s.as_str()).unwrap_or("off"),
+            app.builtin_text_options.get("copy-mode-line-numbers").map(|s| s.as_str()).unwrap_or("off"),
         ),
     );
     let offset = goto_line_offset(lineno, geom.history, absolute);
@@ -2173,7 +2173,7 @@ pub fn search_copy_mode(app: &mut AppState, query: &str, forward: bool) {
 /// Jump to the next search match in copy mode.
 pub fn search_next(app: &mut AppState) {
     if app.copy_search_matches.is_empty() { return; }
-    let wrap = app.user_options.get("wrap-search").map(|v| v.as_str()) != Some("off");
+    let wrap = app.builtin_text_options.get("wrap-search").map(|v| v.as_str()) != Some("off");
     let next = app.copy_search_idx + 1;
     if next >= app.copy_search_matches.len() {
         if !wrap { return; }
@@ -2934,7 +2934,7 @@ pub fn copy_line(app: &mut AppState) -> io::Result<()> {
 /// Jump to the previous search match in copy mode.
 pub fn search_prev(app: &mut AppState) {
     if app.copy_search_matches.is_empty() { return; }
-    let wrap = app.user_options.get("wrap-search").map(|v| v.as_str()) != Some("off");
+    let wrap = app.builtin_text_options.get("wrap-search").map(|v| v.as_str()) != Some("off");
     if app.copy_search_idx == 0 {
         if !wrap { return; }
         app.copy_search_idx = app.copy_search_matches.len() - 1;

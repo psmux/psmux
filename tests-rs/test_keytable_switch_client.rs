@@ -215,7 +215,7 @@ fn key_table_option_set_at_runtime_and_from_config() {
 #[test]
 fn empty_key_table_is_root() {
     let mut app = AppState::new("kt".to_string());
-    app.user_options.insert("key-table".to_string(), String::new());
+    app.builtin_text_options.insert("key-table".to_string(), String::new());
     assert_eq!(crate::server::helpers::default_key_table(&app), "root");
 }
 
@@ -237,7 +237,7 @@ fn client_key_table_format_reports_the_default_table() {
 fn switch_client_t_resolves_against_the_default_table() {
     use crate::server::helpers::resolve_switch_client_table as resolve;
     let mut app = AppState::new("kt".to_string());
-    app.user_options.insert("key-table".to_string(), "mytbl".to_string());
+    app.builtin_text_options.insert("key-table".to_string(), "mytbl".to_string());
     // Naming the default table is the unlatched state.
     assert_eq!(resolve(&app, "mytbl"), Ok(None));
     // root always exists and, not being the default, latches for one key.

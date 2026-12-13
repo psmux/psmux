@@ -204,7 +204,7 @@ fn press(code: KeyCode) -> KeyEvent {
 }
 
 fn confirmed(app: &AppState) -> bool {
-    app.user_options.get("@c616").map(String::as_str) == Some("yes")
+    app.global_session_user_options.get("@c616").map(String::as_str) == Some("yes")
 }
 
 #[test]

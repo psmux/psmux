@@ -107,7 +107,7 @@ fn copy_app(config: &[&str]) -> AppState {
     app.window_base_index = 0;
     app.pane_base_index = 0;
     app.mode_keys = "vi".to_string();
-    app.user_options.insert("copy-mode-line-numbers".to_string(), "absolute".to_string());
+    app.builtin_text_options.insert("copy-mode-line-numbers".to_string(), "absolute".to_string());
     for line in config {
         crate::config::parse_config_line(&mut app, line);
     }

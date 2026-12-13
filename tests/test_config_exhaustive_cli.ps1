@@ -217,7 +217,7 @@ Test-Result "cli-flag-a-triple" ($show -match 'XYZ') "show='$show'"
 CLI-Set $sess @('-g', '@cli-u-test', 'value')
 $show1 = CLI-Show $sess '@cli-u-test'
 Test-Result "cli-flag-u-set" ($show1 -match 'value') "pre-unset: show='$show1'"
-& $psmux set-option -t $sess -u @cli-u-test 2>&1 | Out-Null
+& $psmux set-option -t $sess -gu @cli-u-test 2>&1 | Out-Null
 $show2 = CLI-Show $sess '@cli-u-test'
 Test-Result "cli-flag-u-gone" ($show2 -notmatch 'value') "post-unset: show='$show2'"
 
@@ -250,7 +250,7 @@ $show = CLI-Show $sess '@theme'
 Test-Result "cli-user-create" ($show -match 'mocha') "show='$show'"
 
 # Append (via TCP since CLI binary does not forward -a flag to server)
-Send-Tcp $sess "set-option -a @theme _extended" | Out-Null
+Send-Tcp $sess "set-option -ga @theme _extended" | Out-Null
 $show = CLI-Show $sess '@theme'
 Test-Result "cli-user-append" ($show -match 'mocha_extended') "show='$show'"
 
@@ -260,7 +260,7 @@ $show = CLI-Show $sess '@theme'
 Test-Result "cli-user-overwrite" ($show -match 'latte') "show='$show'"
 
 # Unset (via TCP since CLI binary does not forward -u flag to server)
-Send-Tcp $sess "set-option -u @theme" | Out-Null
+Send-Tcp $sess "set-option -gu @theme" | Out-Null
 $show = CLI-Show $sess '@theme'
 Test-Result "cli-user-unset" ($show -notmatch 'latte') "show='$show'"
 

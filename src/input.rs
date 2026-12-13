@@ -592,7 +592,7 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             Ok(false)
         }
         Mode::CommandPrompt { .. } => {
-            let vi_mode = app.user_options.get("status-keys").map(|v| v.as_str()) == Some("vi");
+            let vi_mode = app.builtin_text_options.get("status-keys").map(|v| v.as_str()) == Some("vi");
 
             // Vi normal mode handling
             if vi_mode && app.command_vi_normal {

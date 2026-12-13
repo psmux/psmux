@@ -15,7 +15,7 @@ use super::*;
 fn app_with_option(val: Option<&str>) -> AppState {
     let mut app = AppState::new("test_session".to_string());
     if let Some(v) = val {
-        app.user_options
+        app.global_session_user_options
             .insert("@kill-descendants".to_string(), v.to_string());
     }
     app
@@ -61,10 +61,10 @@ fn option_is_settable_via_set_option_command() {
     // store used by set-option, since that is how a config file sets it.
     let mut app = AppState::new("test_session".to_string());
     assert!(app.kill_descendants_on_exit(), "sanity: default on");
-    app.user_options
+    app.global_session_user_options
         .insert("@kill-descendants".to_string(), "off".to_string());
     assert!(!app.kill_descendants_on_exit());
-    app.user_options
+    app.global_session_user_options
         .insert("@kill-descendants".to_string(), "on".to_string());
     assert!(app.kill_descendants_on_exit());
 }

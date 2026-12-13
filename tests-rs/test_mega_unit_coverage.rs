@@ -163,7 +163,7 @@ fn issue215_set_user_option() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, "set-option -g @my-plugin-opt value1").unwrap();
     assert_eq!(
-        app.user_options.get("@my-plugin-opt").map(|s| s.as_str()),
+        app.global_session_user_options.get("@my-plugin-opt").map(|s| s.as_str()),
         Some("value1"),
         "#215: @user-option should be stored"
     );
@@ -173,10 +173,10 @@ fn issue215_set_user_option() {
 fn issue105_user_option_does_not_leak() {
     let mut app = mock_app_with_window();
     execute_command_string(&mut app, "set-option -g @plugin-internal secret").unwrap();
-    // The option should be in user_options, not environment variables
+    // The option should be in global_session_user_options, not environment variables
     assert!(
-        app.user_options.contains_key("@plugin-internal"),
-        "#105: @option should be in user_options"
+        app.global_session_user_options.contains_key("@plugin-internal"),
+        "#105: @option should be in global_session_user_options"
     );
 }
 
@@ -550,12 +550,12 @@ fn command_prompt_chained_commands() {
     };
     execute_command_prompt(&mut app).unwrap();
     assert_eq!(
-        app.user_options.get("@chain1").map(|s| s.as_str()),
+        app.global_session_user_options.get("@chain1").map(|s| s.as_str()),
         Some("v1"),
         "#192: First chained command from prompt"
     );
     assert_eq!(
-        app.user_options.get("@chain2").map(|s| s.as_str()),
+        app.global_session_user_options.get("@chain2").map(|s| s.as_str()),
         Some("v2"),
         "#192: Second chained command from prompt"
     );

@@ -101,7 +101,7 @@ fn app_with(mode: &str) -> AppState {
     app.mode_keys = "vi".to_string();
     app.last_window_area = AREA;
     if mode != "off" {
-        app.user_options.insert("copy-mode-line-numbers".into(), mode.into());
+        app.builtin_text_options.insert("copy-mode-line-numbers".into(), mode.into());
     }
     app.windows.push(crate::types::Window {
         root: Node::Leaf(make_pane(41)),

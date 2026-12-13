@@ -135,7 +135,7 @@ try {
     & $PSMUX set-option -g -t $SESSION "@plugin" "psmux-plugins/psmux-sensible" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
 
-    $output = & $PSMUX show-options -t $SESSION 2>&1 | Out-String
+    $output = & $PSMUX show-options -g -t $SESSION 2>&1 | Out-String
     if ($output -match "@plugin.*psmux-sensible") {
         Write-Pass "3: show-options displays @plugin correctly"
     } else {
@@ -157,7 +157,7 @@ try {
     & $PSMUX set-option -g -t $SESSION "@plugin" "psmux-plugins/psmux-sensible" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
 
-    $val = & $PSMUX show-options -v -t $SESSION "@plugin" 2>&1 | Out-String
+    $val = & $PSMUX show-options -gv -t $SESSION "@plugin" 2>&1 | Out-String
     if ($val -match "psmux-sensible") {
         Write-Pass "4: show-option -v @plugin returns correct value"
     } else {
@@ -244,14 +244,14 @@ try {
     Start-Sleep -Milliseconds 300
 
     # Verify it's there
-    $before = & $PSMUX show-options -t $SESSION 2>&1 | Out-String
+    $before = & $PSMUX show-options -g -t $SESSION 2>&1 | Out-String
     if ($before -notmatch "@removable") { Write-Fail "7: Pre-condition: @removable not set"; throw "skip" }
 
     # Unset
-    & $PSMUX set-option -u -t $SESSION "@removable" 2>&1 | Out-Null
+    & $PSMUX set-option -gu -t $SESSION "@removable" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
 
-    $after = & $PSMUX show-options -t $SESSION 2>&1 | Out-String
+    $after = & $PSMUX show-options -g -t $SESSION 2>&1 | Out-String
     if ($after -match "@removable") {
         Write-Fail "7: @removable still present after -u. Got:`n$after"
     } else {

@@ -13,7 +13,7 @@ fn mock_app() -> AppState {
 }
 
 fn user_opt(app: &AppState, key: &str) -> String {
-    app.user_options.get(key).cloned().unwrap_or_default()
+    app.global_session_user_options.get(key).cloned().unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- extraction

@@ -75,7 +75,8 @@ function Invoke-Psmux([string[]]$ArgList) {
 function New-PsmuxSession($name) { & $PSMUX new-session -d -s $name 2>&1 | Out-Null }
 function Remove-PsmuxSession($name) { & $PSMUX kill-session -t $name 2>&1 | Out-Null }
 
-function Read-Opt($sess, $name) { (Invoke-Psmux @('show-options','-qv','-t',$sess,$name)).out }
+# -A: a user option only the global table holds shows through it (#1153).
+function Read-Opt($sess, $name) { (Invoke-Psmux @('show-options','-Aqv','-t',$sess,$name)).out }
 
 # Raw TCP straight to the server, bypassing the CLI guard entirely, so the
 # server-side request handler is measured on its own.
@@ -244,7 +245,7 @@ if (-not $t.ok) {
     Start-Sleep -Milliseconds 300
     $t = Send-TcpCommand $SESSION 'set-option -go @i619btcp two'
     Start-Sleep -Milliseconds 300
-    $v = "$((Send-TcpCommand $SESSION 'show-options -qv @i619btcp').resp)".Trim()
+    $v = "$((Send-TcpCommand $SESSION 'show-options -gqv @i619btcp').resp)".Trim()
     if ("$($t.resp)".Trim() -eq 'ERROR: already set: @i619btcp') {
         Write-Pass "TCP: the server replies 'ERROR: already set: @i619btcp'"
     } else {

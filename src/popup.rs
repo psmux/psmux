@@ -442,7 +442,7 @@ pub fn open_display_popup(
     let border_lines = resolve_popup_border_lines(
         req.no_border,
         req.border_lines.as_deref(),
-        app.user_options.get("popup-border-lines").map(|s| s.as_str()),
+        app.builtin_text_options.get("popup-border-lines").map(|s| s.as_str()),
     );
     // tmux expands -T and -d as formats against the target.
     let title = req.title.as_deref().map(|t| crate::format::expand_format(t, app)).unwrap_or_default();
@@ -613,7 +613,7 @@ pub fn popup_frame_for(app: &AppState, look: &PopupLook) -> PopupFrame {
 /// set, border style and content style. The client rebuilds it with
 /// [`PopupFrame::new`], the same constructor [`popup_frame_for`] uses.
 pub fn popup_frame_wire(app: &AppState, look: &PopupLook) -> (String, String, String, String) {
-    let opt = |k: &str| app.user_options.get(k).map(|s| s.as_str());
+    let opt = |k: &str| app.builtin_text_options.get(k).map(|s| s.as_str());
     let lines = look.border_lines.clone().unwrap_or_else(|| resolve_popup_border_lines(false, None, opt("popup-border-lines")));
     let (bs, s) = popup_effective_styles(look, opt("popup-border-style"), opt("popup-style"));
     (look.title.clone(), lines, bs, s)

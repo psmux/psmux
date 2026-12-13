@@ -92,7 +92,7 @@ fn only_if_unset_on_a_set_user_option_records_already_set() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @i619b one\nset -go @i619b two\n");
 
-    assert_eq!(app.user_options.get("@i619b").map(String::as_str), Some("one"));
+    assert_eq!(app.global_session_user_options.get("@i619b").map(String::as_str), Some("one"));
     assert!(
         app.config_warnings
             .iter()
@@ -373,18 +373,18 @@ fn unset_removes_a_user_option_rather_than_defaulting_it() {
     // takes the options_remove branch.
     let mut app = mock_app();
     parse_config_line(&mut app, "set -g @i619audit hello");
-    assert_eq!(app.user_options.get("@i619audit").map(String::as_str), Some("hello"));
+    assert_eq!(app.global_session_user_options.get("@i619audit").map(String::as_str), Some("hello"));
 
     parse_config_line(&mut app, "set -gu @i619audit");
     assert!(
-        app.user_options.get("@i619audit").is_none(),
+        app.global_session_user_options.get("@i619audit").is_none(),
         "a user option must be removed outright, not blanked in place"
     );
 }
 
 #[test]
 fn unset_removes_window_style_which_has_no_catalog_default() {
-    // window-style and window-active-style live only in user_options and have
+    // window-style and window-active-style live only in builtin_text_options and have
     // no typed field, so removal IS the restore (#617 behaviour, preserved).
     let mut app = mock_app();
     parse_config_content(
@@ -393,8 +393,8 @@ fn unset_removes_window_style_which_has_no_catalog_default() {
     );
     parse_config_line(&mut app, "set -gu window-style");
     parse_config_line(&mut app, "set -gu window-active-style");
-    assert!(app.user_options.get("window-style").is_none());
-    assert!(app.user_options.get("window-active-style").is_none());
+    assert!(app.builtin_text_options.get("window-style").is_none());
+    assert!(app.builtin_text_options.get("window-active-style").is_none());
 }
 
 #[test]

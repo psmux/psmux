@@ -60,7 +60,7 @@ fn plugin_discovery_finds_xdg_path() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @plugin 'psmux-plugins/psmux-test-theme'\n");
 
-    let val = app.user_options.get("@test-theme-option");
+    let val = app.global_session_user_options.get("@test-theme-option");
     assert_eq!(
         val.map(|s| s.as_str()),
         Some("xdg-found"),
@@ -87,7 +87,7 @@ fn plugin_discovery_still_finds_classic_path() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @plugin 'psmux-plugins/psmux-test-theme'\n");
 
-    let val = app.user_options.get("@test-classic-option");
+    let val = app.global_session_user_options.get("@test-classic-option");
     assert_eq!(
         val.map(|s| s.as_str()),
         Some("classic-found"),
@@ -139,7 +139,7 @@ fn plugin_discovery_xdg_short_name() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @plugin 'org/psmux-test-short'\n");
 
-    let val = app.user_options.get("@test-short");
+    let val = app.global_session_user_options.get("@test-short");
     assert_eq!(
         val.map(|s| s.as_str()),
         Some("short-found"),
@@ -201,7 +201,7 @@ fn a_plugin_conf_that_declares_itself_is_read_once() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @plugin 'org/psmux-test-self'\nset -g @plugin 'org/psmux-test-a'\n");
 
-    let reads = |name: &str| app.user_options.get(&format!("@{}-reads", name)).cloned();
+    let reads = |name: &str| app.global_session_user_options.get(&format!("@{}-reads", name)).cloned();
     assert_eq!(reads("psmux-test-self").as_deref(), Some("x"));
     assert_eq!(reads("psmux-test-a").as_deref(), Some("x"));
     assert_eq!(reads("psmux-test-b").as_deref(), Some("x"));
@@ -262,7 +262,7 @@ fn a_literal_ps1_plugin_is_applied_as_config_lines() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @plugin 'org/psmux-test-lit'\n");
 
-    assert_eq!(app.user_options.get("@lit").map(|s| s.as_str()), Some("on"));
+    assert_eq!(app.global_session_user_options.get("@lit").map(|s| s.as_str()), Some("on"));
     assert!(app.pending_plugin_scripts.is_empty(), "{:?}", app.pending_plugin_scripts);
 
     let _ = fs::remove_dir_all(&tmp);
@@ -284,8 +284,8 @@ fn a_ps1_plugin_that_has_to_run_is_not_applied_in_part() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @plugin 'org/psmux-test-var'\nset -g @plugin 'org/psmux-test-other'\n");
 
-    assert_eq!(app.user_options.get("@part"), None);
-    assert_eq!(app.user_options.get("@other"), None);
+    assert_eq!(app.global_session_user_options.get("@part"), None);
+    assert_eq!(app.global_session_user_options.get("@other"), None);
     assert_eq!(app.pending_plugin_scripts.len(), 2, "{:?}", app.pending_plugin_scripts);
     assert!(app.pending_plugin_scripts[0].ends_with("psmux-test-var.ps1"), "{:?}", app.pending_plugin_scripts);
 
@@ -345,8 +345,8 @@ fn ps1_plugins_are_left_to_ppm_when_ppm_is_declared() {
     ));
     assert!(app.ppm_declared);
     assert!(app.pending_plugin_scripts.is_empty(), "{:?}", app.pending_plugin_scripts);
-    assert_eq!(app.user_options.get("@lit"), None);
-    assert_eq!(app.user_options.get("@conf").map(|s| s.as_str()), Some("on"));
+    assert_eq!(app.global_session_user_options.get("@lit"), None);
+    assert_eq!(app.global_session_user_options.get("@conf").map(|s| s.as_str()), Some("on"));
 
     // Declared after the plugin, ppm still takes the script it queued.
     let mut app = mock_app();
@@ -382,7 +382,7 @@ fn plugin_discovery_strips_branch_suffix() {
         "set -g @plugin 'MattKotsenas/psmux-plugins/psmux-test-branch#temp/integration'\n",
     );
 
-    let val = app.user_options.get("@test-branch-option");
+    let val = app.global_session_user_options.get("@test-branch-option");
     assert_eq!(
         val.map(|s| s.as_str()),
         Some("branch-found"),
@@ -498,8 +498,8 @@ fn a_tmux_script_that_needs_bash_says_so() {
 
     let mut app = mock_app();
     parse_tmux_entry_script(&mut app, &script);
-    assert_eq!(app.user_options.get("@plain").map(|s| s.as_str()), Some("on"));
-    assert_eq!(app.user_options.get("@inner"), None);
+    assert_eq!(app.global_session_user_options.get("@plain").map(|s| s.as_str()), Some("on"));
+    assert_eq!(app.global_session_user_options.get("@inner"), None);
     assert_eq!(app.config_warnings.len(), 1, "{:?}", app.config_warnings);
     assert!(app.config_warnings[0].contains("needs Git Bash"), "{:?}", app.config_warnings);
 
@@ -544,7 +544,7 @@ fn current_file_is_known_before_the_first_window() {
     let mut app = mock_app();
     assert!(app.windows.is_empty());
     parse_config_content(&mut app, &format!("source '{}'\n", tmp.join("a.conf").display()));
-    assert_eq!(app.user_options.get("@cf").map(|s| s.as_str()), Some("b"), "{:?}", app.config_warnings);
+    assert_eq!(app.global_session_user_options.get("@cf").map(|s| s.as_str()), Some("b"), "{:?}", app.config_warnings);
 
     let _ = fs::remove_dir_all(&tmp);
 }

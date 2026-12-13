@@ -1786,6 +1786,18 @@ pub(crate) fn dispatch(
                     let _ = resp.send(crate::server::options::scope_session_listing(&app, &text, global, mark_inherited));
                 }
                 // copied from server/mod.rs run_server (line 8002 at 86a78100)
+                CtrlReq::SetUserOption { scope, option, value, unset, append, only_if_unset, quiet, resp } => {
+                    let reply = crate::server::options::apply_set_user_option(
+                        &mut app, scope, &option, &value, unset, append, only_if_unset, quiet,
+                    );
+                    // The status line and the border formats read them.
+                    meta_dirty = true;
+                    state_dirty = true;
+                    let _ = resp.send(reply);
+                }
+                CtrlReq::UserOptionListing(resp, table, values_only) => {
+                    let _ = resp.send(crate::server::options::render_user_option_listing(&app, table, values_only));
+                }
                 CtrlReq::SessionOptionQuery(resp, name, global) => {
                     let _ = resp.send(crate::server::options::session_option_query(&app, &name, global));
                 }
@@ -1813,8 +1825,8 @@ pub(crate) fn dispatch(
                 CtrlReq::SetOptionAppend(option, value) => {
                     // Append to existing option value
                     if option.starts_with('@') {
-                        let existing = app.user_options.get(&option).cloned().unwrap_or_default();
-                        app.user_options.insert(option, format!("{}{}", existing, value));
+                        let existing = app.global_session_user_options.get(&option).cloned().unwrap_or_default();
+                        app.global_session_user_options.insert(option, format!("{}{}", existing, value));
                     } else {
                         match option.as_str() {
                             // ARRAY option: `-a` appends an item (see the
@@ -1836,7 +1848,7 @@ pub(crate) fn dispatch(
                             "pane-active-border-style" => { app.pane_active_border_style.push_str(&value); }
                             "pane-border-hover-style" => { app.pane_border_hover_style.push_str(&value); }
                             "window-style" | "window-active-style" => {
-                                app.user_options
+                                app.builtin_text_options
                                     .entry(option.clone())
                                     .or_default()
                                     .push_str(&value);
@@ -1852,7 +1864,7 @@ pub(crate) fn dispatch(
                 // copied from server/mod.rs run_server (line 6245 at 86a78100)
                 CtrlReq::SetOptionOnlyIfUnset(option, value, resp) => {
                     let already_set = if option.starts_with('@') {
-                        app.user_options.contains_key(&option)
+                        app.global_session_user_options.contains_key(&option)
                     } else {
                         app.user_set_options.contains(&option)
                     };
@@ -2074,7 +2086,7 @@ pub(crate) fn dispatch(
                     output.push_str(&format!("word-separators {}\n",
                         crate::util::quote_arg_if_needed(&app.word_separators)));
                     // tmux lists key-table with its root default; the value
-                    // itself lives in user_options, skipped in the loop below.
+                    // itself lives in builtin_text_options, skipped in the loop below.
                     output.push_str(&format!("key-table {}\n",
                         crate::util::quote_arg_if_needed(helpers::default_key_table(&app))));
                     if !app.pane_border_style.is_empty() {
@@ -2119,8 +2131,10 @@ pub(crate) fn dispatch(
                     if !app.mode_style.is_empty() {
                         output.push_str(&format!("mode-style \"{}\"\n", app.mode_style));
                     }
-                    // Include @user-options (used by plugins)
-                    for (key, val) in &app.user_options {
+                    // The built in options kept as text. The @user options
+                    // are a request of their own (UserOptionListing), since
+                    // the flags pick their table.
+                    for (key, val) in &app.builtin_text_options {
                         if key == "key-table" { continue; }
                         output.push_str(&format!("{} \"{}\"\n", key, val));
                     }

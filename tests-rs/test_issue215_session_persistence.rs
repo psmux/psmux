@@ -75,8 +75,8 @@ fn extract_popup(app: &AppState) -> (&str, &str) {
 fn generate_show_options_includes_user_options() {
     // generate_show_options must include @-prefixed user options in its output
     let mut app = mock_app_with_window();
-    app.user_options.insert("@resurrect-capture-pane-contents".to_string(), "on".to_string());
-    app.user_options.insert("@plugin".to_string(), "psmux-plugins/psmux-resurrect".to_string());
+    app.global_session_user_options.insert("@resurrect-capture-pane-contents".to_string(), "on".to_string());
+    app.global_session_user_options.insert("@plugin".to_string(), "psmux-plugins/psmux-resurrect".to_string());
 
     let output = generate_show_options(&app);
 
@@ -90,7 +90,7 @@ fn generate_show_options_includes_user_options() {
 fn generate_show_options_user_option_value_is_quoted() {
     // User option values with spaces are quoted in generate_show_options
     let mut app = mock_app_with_window();
-    app.user_options.insert("@my-opt".to_string(), "hello world".to_string());
+    app.global_session_user_options.insert("@my-opt".to_string(), "hello world".to_string());
 
     let output = generate_show_options(&app);
 
@@ -104,7 +104,7 @@ fn show_options_popup_includes_user_options() {
     // execute_command_string("show-options") local path uses generate_show_options
     // and shows in PopupMode, so @options must be visible
     let mut app = mock_app_with_window();
-    app.user_options.insert("@resurrect-dir".to_string(), "~/.psmux/resurrect".to_string());
+    app.global_session_user_options.insert("@resurrect-dir".to_string(), "~/.psmux/resurrect".to_string());
 
     execute_command_string(&mut app, "show-options").unwrap();
     let (cmd, out) = extract_popup(&app);
@@ -121,7 +121,7 @@ fn show_options_includes_builtin_and_user_options_together() {
     // Both built-in options (prefix, mouse, etc.) and @user options
     // must appear in the same output
     let mut app = mock_app_with_window();
-    app.user_options.insert("@continuum-save-interval".to_string(), "15".to_string());
+    app.global_session_user_options.insert("@continuum-save-interval".to_string(), "15".to_string());
 
     execute_command_string(&mut app, "show-options").unwrap();
     let (_, out) = extract_popup(&app);
@@ -136,7 +136,7 @@ fn show_options_includes_builtin_and_user_options_together() {
 fn get_option_value_returns_user_option() {
     // get_option_value in server/options.rs must resolve @-prefixed options
     let mut app = mock_app();
-    app.user_options.insert("@resurrect-capture-pane-contents".to_string(), "on".to_string());
+    app.global_session_user_options.insert("@resurrect-capture-pane-contents".to_string(), "on".to_string());
 
     let val = crate::server::options::get_option_value(&app, "@resurrect-capture-pane-contents");
     assert_eq!(val, "on",
@@ -188,7 +188,7 @@ fn set_option_user_option_overwrite() {
 fn set_option_unset_user_option() {
     // set-option -gu @key should remove the user option
     let mut app = mock_app_with_window();
-    app.user_options.insert("@to-remove".to_string(), "value".to_string());
+    app.global_session_user_options.insert("@to-remove".to_string(), "value".to_string());
     execute_command_string(&mut app, "set-option -gu @to-remove").unwrap();
 
     let val = crate::server::options::get_option_value(&app, "@to-remove");
@@ -200,9 +200,9 @@ fn set_option_unset_user_option() {
 fn multiple_user_options_in_show_options() {
     // Multiple @options should all appear
     let mut app = mock_app_with_window();
-    app.user_options.insert("@plugin".to_string(), "psmux-resurrect".to_string());
-    app.user_options.insert("@resurrect-strategy-vim".to_string(), "session".to_string());
-    app.user_options.insert("@resurrect-capture-pane-contents".to_string(), "on".to_string());
+    app.global_session_user_options.insert("@plugin".to_string(), "psmux-resurrect".to_string());
+    app.global_session_user_options.insert("@resurrect-strategy-vim".to_string(), "session".to_string());
+    app.global_session_user_options.insert("@resurrect-capture-pane-contents".to_string(), "on".to_string());
 
     let output = generate_show_options(&app);
 
@@ -264,9 +264,9 @@ fn expand_format_session_name_only_no_extra_data() {
 
 #[test]
 fn expand_format_user_option_variable() {
-    // #{@option_name} should expand from user_options
+    // #{@option_name} should expand from global_session_user_options
     let mut app = mock_app_with_window();
-    app.user_options.insert("@my-custom-var".to_string(), "custom_value".to_string());
+    app.global_session_user_options.insert("@my-custom-var".to_string(), "custom_value".to_string());
 
     let result = crate::format::expand_format("#{@my-custom-var}", &app);
     assert_eq!(result, "custom_value",

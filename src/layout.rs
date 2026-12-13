@@ -1821,8 +1821,8 @@ pub fn apply_layout(app: &mut AppState, layout: &str) -> Result<(), String> {
     };
     let main_pane_height = window_opt("main-pane-height", &app.main_pane_height);
     let main_pane_width = window_opt("main-pane-width", &app.main_pane_width);
-    let other_pane_height = window_opt("other-pane-height", app.user_options.get("other-pane-height").map(String::as_str).unwrap_or("0"));
-    let other_pane_width = window_opt("other-pane-width", app.user_options.get("other-pane-width").map(String::as_str).unwrap_or("0"));
+    let other_pane_height = window_opt("other-pane-height", app.builtin_text_options.get("other-pane-height").map(String::as_str).unwrap_or("0"));
+    let other_pane_width = window_opt("other-pane-width", app.builtin_text_options.get("other-pane-width").map(String::as_str).unwrap_or("0"));
     let fallback_area = app.last_window_area;
     let win = &mut app.windows[app.active_idx];
     let area = if win.area.width > 0 && win.area.height > 0 { win.area } else { fallback_area };

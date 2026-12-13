@@ -35,7 +35,7 @@ fn queued() -> usize {
 }
 
 fn option(all: &BTreeMap<usize, Session>, sid: usize, name: &str) -> Option<String> {
-    all[&sid].app.user_options.get(name).cloned()
+    all[&sid].app.global_session_user_options.get(name).cloned()
 }
 
 fn run_on_app(s: &mut Session, line: &str) -> Flow {

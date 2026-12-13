@@ -109,7 +109,7 @@ fn outside_the_shared_server_a_parse_notes_nothing() {
     assert!(writes.is_empty(), "{writes:?}");
     // and the line itself was applied as before
     assert_eq!(
-        app.user_options.get("@fromfile").map(String::as_str),
+        app.global_session_user_options.get("@fromfile").map(String::as_str),
         Some("yes")
     );
 }

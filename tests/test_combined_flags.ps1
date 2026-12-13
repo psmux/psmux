@@ -97,10 +97,10 @@ Send-Tcp "set-option -gq totally-nonexistent-option qval" | Out-Null
 $r = Send-Tcp "show-options -gqv mouse"
 Test-Result "tcp-combined-gq-quiet" ($r.ok -and $r.resp -match 'on|off') "mouse='$($r.resp)'"
 
-# -au (combined append+unset, unset wins per tmux) on user option
-Write-Test "TCP -au set-option"
+# -gau (combined append+unset, unset wins per tmux) on user option
+Write-Test "TCP -gau set-option"
 Send-Tcp "set-option -g @tcp-au au_val" | Out-Null
-Send-Tcp "set-option -au @tcp-au" | Out-Null
+Send-Tcp "set-option -gau @tcp-au" | Out-Null
 $r = Send-Tcp "show-options -gqv @tcp-au"
 Test-Result "tcp-combined-au-unset" ($r.ok -and $r.resp -ne 'au_val') "resp='$($r.resp)'"
 
@@ -121,7 +121,7 @@ Test-Result "tcp-combined-go-existing" ($r.ok -and $r.resp -eq '42') "resp='$($r
 
 # -go (combined only-if-unset: new @option gets set)
 Write-Test "TCP -go set-option only-if-unset (new)"
-Send-Tcp "set-option -u @go-new-test" | Out-Null
+Send-Tcp "set-option -gu @go-new-test" | Out-Null
 Send-Tcp "set-option -go @go-new-test first" | Out-Null
 $r = Send-Tcp "show-options -gqv @go-new-test"
 Test-Result "tcp-combined-go-new" ($r.ok -and $r.resp -eq 'first') "resp='$($r.resp)'"
@@ -143,7 +143,7 @@ Test-Result "tcp-separated-a-append" ($r.ok -and $r.resp -eq 'SEP_ASEP_B') "resp
 Write-Test "TCP separated -u unset"
 Send-Tcp "set-option -g @tcp-sep-u HERE" | Out-Null
 $before = Send-Tcp "show-options -gqv @tcp-sep-u"
-Send-Tcp "set-option -u @tcp-sep-u" | Out-Null
+Send-Tcp "set-option -gu @tcp-sep-u" | Out-Null
 $after = Send-Tcp "show-options -gqv @tcp-sep-u"
 Test-Result "tcp-separated-u-before" ($before.ok -and $before.resp -eq 'HERE') "before='$($before.resp)'"
 Test-Result "tcp-separated-u-after" ($after.ok -and $after.resp -ne 'HERE') "after='$($after.resp)'"
@@ -199,7 +199,7 @@ Test-Result "cli-separated-a-append" ($r -eq 'CS_ACS_B') "resp='$r'"
 Write-Test "CLI separated -u unset"
 CLI-Set @('-g', '@cli-sep-u', 'HERE')
 $before = CLI-Show '@cli-sep-u'
-& $psmux set-option -u @cli-sep-u -t $SESSION 2>&1 | Out-Null
+& $psmux set-option -gu @cli-sep-u -t $SESSION 2>&1 | Out-Null
 $after = CLI-Show '@cli-sep-u'
 Test-Result "cli-separated-u-before" ($before -eq 'HERE') "before='$before'"
 Test-Result "cli-separated-u-after" ($after -ne 'HERE') "after='$after'"

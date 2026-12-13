@@ -27,7 +27,7 @@
 //     set -pu -t %0 @nonexistent                  rc 0
 //     move-pane / break-pane / swap-pane          the value follows the pane
 //
-// psmux keeps every non pane `@name` in one store (`user_options`; a psmux
+// psmux keeps every non pane `@name` in one store (`global_session_user_options`; a psmux
 // server holds one session and `-w @name` lands there as well), so the chain
 // these tests pin is pane first, then that store. Registered from
 // src/server/options.rs.
@@ -188,7 +188,7 @@ fn reporter_command_stores_the_value_on_the_pane() {
     assert_eq!(own(&app, 1, "@omx_team_pane_owner_id").as_deref(), Some("1"));
     assert_eq!(own(&app, 3, "@omx_team_pane_owner_id"), None, "the sibling pane is untouched");
     assert!(
-        !app.user_options.contains_key("@omx_team_pane_owner_id"),
+        !app.global_session_user_options.contains_key("@omx_team_pane_owner_id"),
         "a pane write must not leak into the global store"
     );
 }
@@ -225,7 +225,7 @@ fn missing_pane_is_an_error_not_a_silent_write() {
     let mut app = app_with_windows(&[&[1]]);
     let reply = set(&mut app, "%999", "@x", "1");
     assert_eq!(reply, "ERROR: can't find pane: %999");
-    assert!(app.user_options.is_empty() || !app.user_options.contains_key("@x"));
+    assert!(app.global_session_user_options.is_empty() || !app.global_session_user_options.contains_key("@x"));
 }
 
 #[test]
@@ -269,10 +269,10 @@ fn append_never_copies_an_inherited_value() {
     // options_set_string looks the name up with options_get_only: only the
     // pane's OWN value is extended.
     let mut app = app_with_windows(&[&[1]]);
-    app.user_options.insert("@a".to_string(), "G".to_string());
+    app.global_session_user_options.insert("@a".to_string(), "G".to_string());
     apply_set_pane_option(&mut app, "%1", "@a", "y", false, true, false, false);
     assert_eq!(own(&app, 1, "@a").as_deref(), Some("y"));
-    assert_eq!(app.user_options.get("@a").map(String::as_str), Some("G"));
+    assert_eq!(app.global_session_user_options.get("@a").map(String::as_str), Some("G"));
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn only_if_unset_refuses_an_owned_option_and_q_silences_it() {
 fn only_if_unset_writes_when_the_pane_inherits() {
     // A global value does not count as "set" on the pane.
     let mut app = app_with_windows(&[&[1]]);
-    app.user_options.insert("@a".to_string(), "G".to_string());
+    app.global_session_user_options.insert("@a".to_string(), "G".to_string());
     let reply = apply_set_pane_option(&mut app, "%1", "@a", "z", false, false, true, false);
     assert_eq!(reply, "");
     assert_eq!(own(&app, 1, "@a").as_deref(), Some("z"));
@@ -383,7 +383,7 @@ fn list_panes_expands_each_panes_own_value() {
 fn pane_value_wins_over_the_inherited_one_and_unset_falls_back() {
     let mut app = app_with_windows(&[&[1, 3]]);
     set(&mut app, "%1", "@x", "1");
-    app.user_options.insert("@x".to_string(), "G".to_string());
+    app.global_session_user_options.insert("@x".to_string(), "G".to_string());
     assert_eq!(list_panes(&app, "#{pane_id} [#{@x}]"), vec!["%1 [1]", "%3 [G]"]);
     apply_set_pane_option(&mut app, "%1", "@x", "", true, false, false, false);
     assert_eq!(list_panes(&app, "#{pane_id} [#{@x}]"), vec!["%1 [G]", "%3 [G]"]);
@@ -417,7 +417,7 @@ fn display_message_for_the_active_pane_uses_its_value() {
 #[test]
 fn pane_helper_chain_is_pane_then_store() {
     let mut app = app_with_windows(&[&[1]]);
-    app.user_options.insert("@x".to_string(), "G".to_string());
+    app.global_session_user_options.insert("@x".to_string(), "G".to_string());
     assert_eq!(pane_user_option(&app, None, None, "@x").as_deref(), Some("G"));
     set(&mut app, "%1", "@x", "P");
     let pane = crate::tree::get_nth_pane(&app.windows[0].root, 0);
@@ -472,7 +472,7 @@ fn config_route_writes_the_pane_not_the_global_store() {
     let mut app = app_with_windows(&[&[1, 3]]);
     crate::config::parse_config_line(&mut app, "set-option -p -t %3 @owner worker");
     assert_eq!(own(&app, 3, "@owner").as_deref(), Some("worker"));
-    assert!(!app.user_options.contains_key("@owner"));
+    assert!(!app.global_session_user_options.contains_key("@owner"));
     crate::config::parse_config_line(&mut app, "set -pa -t %3 @owner 2");
     assert_eq!(own(&app, 3, "@owner").as_deref(), Some("worker2"));
     crate::config::parse_config_line(&mut app, "set -pu -t %3 @owner");

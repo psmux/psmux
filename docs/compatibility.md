@@ -293,7 +293,7 @@ psmux show-options -w -A -t "s:zero"   # remain-on-exit on
 psmux show-options -w -A -t "s:one"    # remain-on-exit* off
 ```
 
-Which store a write lands in follows the option NAME, as in tmux, so `setw status-left ...` still writes the session option. `@name` user options stay in the one session-wide map psmux reads them from everywhere, so set those with `-g` (or `-wg`).
+Which store a write lands in follows the option NAME, as in tmux, so `setw status-left ...` still writes the session option. For a `@name` user option the flags pick the table, see User Options below.
 
 Before #648 psmux kept a single ordinary option store and `-w` selected the same map as `-g`. The visible symptom was a reporting one (`zero=on one=on global=on`), but the pane reaper read that one flag for every window, so ordinary panes in an untargeted window stopped closing after `exit`. `-t` also dropped the window NAME and acted on the active window; it now resolves names, indices, `@id` and tmux's symbolic window spellings on the CLI, TCP, command-prompt and config-file routes alike.
 
@@ -313,7 +313,41 @@ psmux set -u -t pr prefix          # global C-a, session C-a again
 
 What "global" means: psmux runs one server per session, so the global table is global to that session's server, the same as `set-environment -g`. A `set -g` sent to one session never reaches a session in another server, and it never did.
 
-Scope follows the option name, as in tmux: only options tmux keeps per session (`prefix`, `status-left`, `key-table`, `mouse`, and the other session options) get a session value. Server and window options and `@user` options keep the stores they had. A startup config runs before the session has a window, so a `set` line without `-g` there keeps landing in the global table, the rule an untargeted `-w` line follows; the command prompt, key bindings and a runtime `source-file` write the session's value. Two differences from tmux remain: a session that sets nothing still lists every option under `show` (tmux lists only the session's own entries there), and `show -v <name>` prints the inherited value where tmux prints nothing, so existing scripts keep working.
+Scope follows the option name, as in tmux: only options tmux keeps per session (`prefix`, `status-left`, `key-table`, `mouse`, and the other session options) get a session value. Server and window options keep the stores they had, and a `@user` option has a table for every scope (next section). A startup config runs before the session has a window, so a `set` line without `-g` there keeps landing in the global table, the rule an untargeted `-w` line follows; the command prompt, key bindings and a runtime `source-file` write the session's value. Two differences from tmux remain: a session that sets nothing still lists every option under `show` (tmux lists only the session's own entries there), and `show -v <name>` prints the inherited value where tmux prints nothing, so existing scripts keep working.
+
+### User Options (`@name`)
+
+A `@name` option has one table per scope, as in tmux, and the flags pick it (#1153):
+
+| Written with | Table | tmux |
+|---|---|---|
+| `set -s @a` | the server's | `global_options` |
+| `set -g @a` | the global session table | `global_s_options` |
+| `set @a` | the session's own | `s->options` |
+| `set -gw @a` | the global window table | `global_w_options` |
+| `set -w @a` | the window's own | `w->options` |
+| `set -p @a` | the pane's own | `wp->options` |
+
+`-u`, `-a` and `-o` look at that one table: `set -u @a` drops the session's value and the global one shows through again, `set -a @a` appends to the session's own value, and `set -o @a` succeeds while only the global table holds `@a`.
+
+`#{@a}` reads the server table first, then the pane, its window, the global window table, the session and the global session table.
+
+```text
+psmux set -g @a global
+psmux set    @a session
+psmux show -gv @a                  # global
+psmux show -v  @a                  # session
+psmux set -u @a
+psmux show -v  @a                  # invalid option: @a
+psmux show -A  @a                  # @a* global
+psmux display-message -p '#{@a}'   # global
+```
+
+`show @a` prints what the named table holds and nothing it inherits, so a value written with `-g` is read with `show -gv @a`, or with `show -Av @a` from wherever it is set in the session's chain. A name the table does not hold is `invalid option: @a` at exit 1, which `-q` silences. A bare `show-options` lists the session's own user options, `-g` the global ones and `-s` the server's.
+
+Before #1153 the server, global session and session values shared one map, so the last write replaced the other two and `show -v @a` printed whichever it was. A script that writes with `set -g` and reads without `-g` has to add it, as in tmux.
+
+In a startup config a line without `-g` lands in the global table, as for the session options above. Each server has its own tables; under `server-mode shared` a `set -g` or `set -s` reaches every session of the server, and a session's own value stays its own.
 
 ### Value-only `show-options -v`
 

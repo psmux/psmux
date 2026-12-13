@@ -693,7 +693,7 @@ fn if_shell_format_expands_user_option_truthy() {
     let mut app = mock_app_with_windows(&["a", "b", "c"]);
     app.active_idx = 0;
     // Set @pane-is-vim to "1" (truthy)
-    app.user_options.insert("@pane-is-vim".to_string(), "1".to_string());
+    app.global_session_user_options.insert("@pane-is-vim".to_string(), "1".to_string());
     // The format string #{@pane-is-vim} must be expanded to "1" before evaluation
     execute_command_string(&mut app, r##"if-shell -F "#{@pane-is-vim}" next-window previous-window"##).unwrap();
     assert_eq!(app.active_idx, 1, "@pane-is-vim=1 should expand to truthy, running next-window");
@@ -704,7 +704,7 @@ fn if_shell_format_expands_user_option_falsy() {
     let mut app = mock_app_with_windows(&["a", "b", "c"]);
     app.active_idx = 1;
     // Set @pane-is-vim to "0" (falsy)
-    app.user_options.insert("@pane-is-vim".to_string(), "0".to_string());
+    app.global_session_user_options.insert("@pane-is-vim".to_string(), "0".to_string());
     execute_command_string(&mut app, r##"if-shell -F "#{@pane-is-vim}" next-window previous-window"##).unwrap();
     assert_eq!(app.active_idx, 0, "@pane-is-vim=0 should expand to falsy, running previous-window");
 }

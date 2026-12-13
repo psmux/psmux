@@ -31,7 +31,7 @@ fn nothing_sent(listener: &std::net::TcpListener) -> bool {
 fn append_user_option_appends_once() {
     let (mut app, listener) = server_app();
     execute_command_string(&mut app, "set -ga @x a").unwrap();
-    assert_eq!(app.user_options.get("@x").map(String::as_str), Some("a"));
+    assert_eq!(app.global_session_user_options.get("@x").map(String::as_str), Some("a"));
     assert!(nothing_sent(&listener), "set-option was sent back to the server's own port");
     assert_eq!(app.in_process_option_writes, vec!["@x".to_string()]);
 }
@@ -59,7 +59,7 @@ fn bare_boolean_toggles_once() {
 fn chained_set_is_visible_to_the_next_command() {
     let (mut app, _listener) = server_app();
     execute_command_string(&mut app, "set -g @k v \\; set -gF @k2 \"#{@k}\"").unwrap();
-    assert_eq!(app.user_options.get("@k2").map(String::as_str), Some("v"));
+    assert_eq!(app.global_session_user_options.get("@k2").map(String::as_str), Some("v"));
     assert_eq!(
         app.in_process_option_writes,
         vec!["@k".to_string(), "@k2".to_string()]
@@ -70,6 +70,6 @@ fn chained_set_is_visible_to_the_next_command() {
 fn without_a_server_nothing_is_recorded() {
     let mut app = AppState::new("noserver".to_string());
     execute_command_string(&mut app, "set -ga @x a").unwrap();
-    assert_eq!(app.user_options.get("@x").map(String::as_str), Some("a"));
+    assert_eq!(app.global_session_user_options.get("@x").map(String::as_str), Some("a"));
     assert!(app.in_process_option_writes.is_empty());
 }

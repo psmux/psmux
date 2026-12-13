@@ -144,7 +144,7 @@ fn config_set_ga_appends_and_set_g_replaces() {
     assert_eq!(values(&a), vec!["linux*:AX@"], "-u restores tmux's default");
     assert!(a.config_warnings.is_empty(), "{:?}", a.config_warnings);
     assert!(!a.environment.contains_key("terminal-overrides"));
-    assert!(!a.user_options.contains_key("terminal-overrides"));
+    assert!(!a.builtin_text_options.contains_key("terminal-overrides"));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn config_sets_and_unsets_one_element_by_index() {
     assert!(a.config_warnings.is_empty(), "{:?}", a.config_warnings);
     assert_eq!(a.terminal_overrides.get_index(0), Some("linux*:AX@"));
     assert_eq!(a.terminal_overrides.get_index(5), Some("*:smcup@:rmcup@:Tc"), "-a on an element appends text");
-    assert!(!a.user_options.contains_key("terminal-overrides[5]"));
+    assert!(!a.builtin_text_options.contains_key("terminal-overrides[5]"));
     crate::config::parse_config_content(&mut a, "set -gu terminal-overrides[0]\n");
     let indexes: Vec<u32> = a.terminal_overrides.numbered().map(|(index, _)| index).collect();
     assert_eq!(indexes, vec![5], "the other elements keep their indexes");
@@ -173,7 +173,7 @@ fn runtime_set_option_replaces_the_array() {
     // options_to_string does (options.c:590-614).
     assert_eq!(crate::server::options::get_option_value(&a, "terminal-overrides"), "a:smcup@ b:rmcup@");
     assert_eq!(crate::server::options::get_option_value(&a, "terminal-overrides[1]"), "b:rmcup@");
-    assert!(!a.user_options.contains_key("terminal-overrides"));
+    assert!(!a.builtin_text_options.contains_key("terminal-overrides"));
 }
 
 #[test]

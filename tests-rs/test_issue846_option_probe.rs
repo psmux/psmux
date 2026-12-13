@@ -4,7 +4,7 @@
 // tmux refuses a name its options table does not know, unless it starts with
 // `@`: options_match finds nothing and set-option and show-options both fail
 // with "invalid option: NAME" (cmd-set-option.c:269, cmd-show-options.c:117).
-// psmux stored any such name (a hyphenated one in user_options, a plain one in
+// psmux stored any such name (a hyphenated one in builtin_text_options, a plain one in
 // the ENVIRONMENT map) and read it back, so `show -gv extended-keys` reported
 // whatever text was last written and `set -gu zzzbogusprobe` could not clear
 // a plain name at all. And `#{NAME}` used a second hand written option table
@@ -129,7 +129,7 @@ fn extended_keys_set_then_unset_returns_to_off() {
     assert_eq!(get_option_value(&app, "extended-keys"), "on");
     reset_option_to_default(&mut app, "extended-keys");
     assert_eq!(get_option_value(&app, "extended-keys"), "off");
-    assert!(!app.user_options.contains_key("extended-keys"));
+    assert!(!app.builtin_text_options.contains_key("extended-keys"));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn unknown_plain_name_is_refused_and_not_stored_in_the_environment() {
     let err = apply_set_option(&mut app, "zzzbogusprobe", "1", false).unwrap_err();
     assert_eq!(err, "invalid option: zzzbogusprobe");
     assert!(!app.environment.contains_key("zzzbogusprobe"));
-    assert!(!app.user_options.contains_key("zzzbogusprobe"));
+    assert!(!app.builtin_text_options.contains_key("zzzbogusprobe"));
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn unknown_hyphenated_name_is_refused() {
     let mut app = fresh_app();
     let err = apply_set_option(&mut app, "bogus-hyphen-probe", "x", false).unwrap_err();
     assert_eq!(err, "invalid option: bogus-hyphen-probe");
-    assert!(!app.user_options.contains_key("bogus-hyphen-probe"));
+    assert!(!app.builtin_text_options.contains_key("bogus-hyphen-probe"));
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn config_line_with_unknown_name_warns_and_stores_nothing() {
     let mut app = fresh_app();
     crate::config::parse_config_content(&mut app, "set -g zzzbogusprobe 1\nset -g bogus-hyphen x\n");
     assert!(!app.environment.contains_key("zzzbogusprobe"));
-    assert!(!app.user_options.contains_key("bogus-hyphen"));
+    assert!(!app.builtin_text_options.contains_key("bogus-hyphen"));
     assert!(app.config_warnings.iter().any(|w| w.contains("unknown option 'zzzbogusprobe'")),
         "{:?}", app.config_warnings);
     assert!(app.config_warnings.iter().any(|w| w.contains("unknown option 'bogus-hyphen'")),

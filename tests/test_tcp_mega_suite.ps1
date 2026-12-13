@@ -522,7 +522,7 @@ if ($r.ok -and $r.resp.Trim() -match "^(on|off)$") {
 Write-Test "#215: @user-option round trip via TCP"
 Send-TcpCommand -Session $SESSION -Command "set-option -g @tcp-mega-test megaval" | Out-Null
 Start-Sleep -Milliseconds 300
-$r = Send-TcpCommand -Session $SESSION -Command "show-options -v @tcp-mega-test"
+$r = Send-TcpCommand -Session $SESSION -Command "show-options -gv @tcp-mega-test"
 if ($r.ok -and $r.resp.Trim() -eq "megaval") {
     Write-Pass "#215 @user-option round trip via TCP: '$($r.resp.Trim())'"
 } else {
@@ -557,7 +557,7 @@ if ($r.ok -and $r.resp.Trim() -match "C-") {
 Write-Test "#165: @user-option set/get for PredictionViewStyle"
 Send-TcpCommand -Session $SESSION -Command "set-option -g @prediction-source listview" | Out-Null
 Start-Sleep -Milliseconds 300
-$r = Send-TcpCommand -Session $SESSION -Command "show-options -v @prediction-source"
+$r = Send-TcpCommand -Session $SESSION -Command "show-options -gv @prediction-source"
 if ($r.ok -and $r.resp.Trim() -eq "listview") {
     Write-Pass "#165 @prediction-source via TCP: '$($r.resp.Trim())'"
 } else {
@@ -708,8 +708,8 @@ Write-Test "#192: command chaining via TCP"
 $r = Send-TcpCommand -Session $SESSION -Command 'set-option -g @tcpchain1 a1 \; set-option -g @tcpchain2 b2'
 Start-Sleep -Milliseconds 500
 
-$v1 = (& $PSMUX show-options -v -t $SESSION "@tcpchain1" 2>&1 | Out-String).Trim()
-$v2 = (& $PSMUX show-options -v -t $SESSION "@tcpchain2" 2>&1 | Out-String).Trim()
+$v1 = (& $PSMUX show-options -gv -t $SESSION "@tcpchain1" 2>&1 | Out-String).Trim()
+$v2 = (& $PSMUX show-options -gv -t $SESSION "@tcpchain2" 2>&1 | Out-String).Trim()
 if ($v1 -eq "a1" -and $v2 -eq "b2") {
     Write-Pass "#192 Command chaining via TCP: @tcpchain1=$v1, @tcpchain2=$v2"
 } elseif ($v1 -eq "a1") {
@@ -763,7 +763,7 @@ $tmpConf = "$env:TEMP\psmux_tcp_mega_test.conf"
 $r = Send-TcpCommand -Session $SESSION -Command "source-file $tmpConf"
 Start-Sleep -Milliseconds 500
 
-$sv = (& $PSMUX show-options -v -t $SESSION "@source-file-tcp-test" 2>&1 | Out-String).Trim()
+$sv = (& $PSMUX show-options -gv -t $SESSION "@source-file-tcp-test" 2>&1 | Out-String).Trim()
 if ($sv -eq "sourced") {
     Write-Pass "#151 source-file via TCP applied option"
 } else {

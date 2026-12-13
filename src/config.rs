@@ -4,6 +4,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::types::{AppState, Action, Bind};
 use crate::commands::parse_command_to_action;
+use crate::server::options::UserOptionScope;
 
 // Track the current config file being parsed (for #{current_file}, #{d:current_file})
 thread_local! {
@@ -1820,6 +1821,7 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
     let mut i = 1;
     let mut is_global = false;
     let mut global_flag = false;    // -g itself (is_global also covers -s)
+    let mut server_flag = false;    // -s itself
     let mut format_expand = false;  // -F: expand format strings in value
     let mut only_if_unset = false;  // -o: only set if not already set
     let mut append_mode = false;    // -a: append to current value
@@ -1833,12 +1835,13 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
         let p = toks[i].1.as_str();
         if p.starts_with('-') {
             if p.contains('g') { is_global = true; global_flag = true; }
-            // -s is tmux's server scope (#618). psmux keeps a single option
+            // -s is tmux's server scope (#618). A built in option has the one
             // store, so it resolves to the global one, exactly like -g. A
             // config carrying `set -s default-terminal xterm-256color` (or the
             // very common `set -sg escape-time 0`) must land the value, not
-            // drop the scope on the floor.
-            if p.contains('s') { is_global = true; }
+            // drop the scope on the floor. A user option has a server table
+            // of its own (#1153).
+            if p.contains('s') { is_global = true; server_flag = true; }
             if p.contains('F') { format_expand = true; }
             if p.contains('o') { only_if_unset = true; }
             if p.contains('a') { append_mode = true; }
@@ -1954,7 +1957,9 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
 
     // `set -gw @k` / `setw -g @k` writes tmux's global window table, which
     // every window inherits from (#795 follow up).
-    if crate::server::options::is_global_window_user_write(window_scope, global_flag, key) {
+    if !server_flag
+        && crate::server::options::is_global_window_user_write(window_scope, global_flag, key)
+    {
         let value = if format_expand && !raw_value.is_empty() {
             crate::format::expand_format(&raw_value, app)
         } else {
@@ -2065,6 +2070,17 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
         }
     }
 
+    // #1153: the table a user option without a window or a pane goes to. A
+    // startup config runs before the session has a window, so its lines
+    // without -g go to the global table, the #803 rule above.
+    let user_scope = if server_flag {
+        UserOptionScope::Server
+    } else if is_global || app.windows.is_empty() {
+        UserOptionScope::GlobalSession
+    } else {
+        UserOptionScope::Session
+    };
+
     // Handle -u (unset): restore the option's table default.
     //
     // Issue #619: the `user_set_options` erase used to be reachable only for
@@ -2084,7 +2100,13 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
     // one shared helper that the server request loop and the plugin drain loop
     // call too, so all three unset routes land on the same value.
     if unset_mode {
-        crate::server::options::reset_option_to_default(app, key);
+        if key.starts_with('@') {
+            crate::server::options::apply_set_user_option(
+                app, user_scope, key, "", true, false, false, quiet,
+            );
+        } else {
+            crate::server::options::reset_option_to_default(app, key);
+        }
         return;
     }
 
@@ -2151,8 +2173,14 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
     // colour given instead, as tmux appends only to a string (options.c:
     // 1303-1305 at 3.8).
     let final_value = if append_mode {
-        let current = crate::format::lookup_option_pub(key, app).unwrap_or_default();
-        crate::server::option_catalog::appended_value(key, &current, &value)
+        // A user option appends to what its own table holds, not to a value
+        // it inherits.
+        let current = if key.starts_with('@') {
+            crate::server::options::user_option_store(app, user_scope).get(key).cloned()
+        } else {
+            crate::format::lookup_option_pub(key, app)
+        };
+        crate::server::option_catalog::appended_value(key, &current.unwrap_or_default(), &value)
     } else {
         value
     };
@@ -2161,7 +2189,7 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
     // existing value wins.
     if only_if_unset {
         let already_set = if key.starts_with('@') {
-            app.user_options.contains_key(key)
+            crate::server::options::user_option_store(app, user_scope).contains_key(key)
         } else {
             app.user_set_options.contains(key)
         };
@@ -2187,7 +2215,7 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
     // Pass key and value separately. Rejoining them into one string could not
     // represent a value with leading or trailing spaces, which the receiver
     // then trimmed back off (#536).
-    if parse_option_value(app, key, &final_value, is_global) {
+    if parse_option_value(app, key, &final_value, user_scope) {
         // Track that this option was explicitly set (for -o only-if-unset checks)
         app.user_set_options.insert(key.to_string());
     }
@@ -2201,8 +2229,10 @@ fn parse_set_option(app: &mut AppState, line: &str, window_command: bool) {
 /// string and re-split it, which could not represent those runs at all and
 /// trimmed the ends back off (#536).
 ///
+/// `user_scope` is the table a user option goes to (#1153).
+///
 /// Returns false when validation rejects the value.
-pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global: bool) -> bool {
+pub(crate) fn parse_option_value(app: &mut AppState, key: &str, value: &str, user_scope: UserOptionScope) -> bool {
     let key = key.trim();
     if let Err(error) = crate::server::option_catalog::validate_option_value(key, value) {
         warn_config(app, error);
@@ -2423,7 +2453,7 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
         "set-titles-string" => {
             app.set_titles_string = value.to_string();
         }
-        "status-keys" => { app.user_options.insert(key.to_string(), value.to_string()); }
+        "status-keys" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
         "pane-border-style" => { app.pane_border_style = value.to_string(); }
         "pane-active-border-style" => { app.pane_active_border_style = value.to_string(); }
         "pane-border-hover-style" => { app.pane_border_hover_style = value.to_string(); }
@@ -2477,9 +2507,9 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
         "window-status-last-style" => { app.window_status_last_style = value.to_string(); }
         "status-left-style" => { app.status_left_style = value.to_string(); }
         "status-right-style" => { app.status_right_style = value.to_string(); }
-        "clock-mode-colour" | "clock-mode-style" => { app.user_options.insert(key.to_string(), value.to_string()); }
-        "pane-border-format" | "pane-border-status" | "pane-border-indicators" => { app.user_options.insert(key.to_string(), value.to_string()); }
-        // Read back from user_options by the copy mode gutter and the border
+        "clock-mode-colour" | "clock-mode-style" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
+        "pane-border-format" | "pane-border-status" | "pane-border-indicators" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
+        // Read back from builtin_text_options by the copy mode gutter and the border
         // renderer. Without an arm here they reached the fallthrough below,
         // which stored the value (so it worked) and reported the option as
         // unknown (#706). The value of copy-mode-line-numbers is checked
@@ -2487,12 +2517,12 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
         "copy-mode-line-numbers" | "copy-mode-line-number-style"
         | "copy-mode-current-line-number-style" | "pane-border-lines"
         | "copy-mode-match-style" | "copy-mode-current-match-style" | "copy-mode-mark-style" => {
-            app.user_options.insert(key.to_string(), value.to_string());
+            app.builtin_text_options.insert(key.to_string(), value.to_string());
         }
-        "popup-style" | "popup-border-style" | "popup-border-lines" => { app.user_options.insert(key.to_string(), value.to_string()); }
-        "window-style" | "window-active-style" => { app.user_options.insert(key.to_string(), value.to_string()); }
-        "wrap-search" => { app.user_options.insert(key.to_string(), value.to_string()); }
-        "lock-after-time" | "lock-command" => { app.user_options.insert(key.to_string(), value.to_string()); }
+        "popup-style" | "popup-border-style" | "popup-border-lines" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
+        "window-style" | "window-active-style" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
+        "wrap-search" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
+        "lock-after-time" | "lock-command" => { app.builtin_text_options.insert(key.to_string(), value.to_string()); }
         "main-pane-width" => {
             if let Some(n) = crate::server::options::parse_main_pane_size(value) {
                 app.main_pane_width = n;
@@ -2556,7 +2586,7 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
             // a config file lands exactly where the same command typed at
             // runtime does. Before this, such an option (alternate-screen,
             // message-limit, history-file-limit) warned "unknown option" and
-            // was parked in user_options where nothing reads it, so
+            // was parked in builtin_text_options where nothing reads it, so
             // `set -g alternate-screen off` in psmux.conf left the pane
             // honouring the alternate screen. The value was already
             // validated against the catalog at the top of this function.
@@ -2572,7 +2602,9 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
             // Store @-prefixed user/plugin options separately from environment
             // so they don't leak into child shells (#105).
             if key.starts_with('@') {
-                app.user_options.insert(key.to_string(), value.to_string());
+                crate::server::options::apply_set_user_option(
+                    app, user_scope, key, value, false, false, false, false,
+                );
             } else if !crate::server::option_catalog::is_valid_option_name(key) {
                 // Not an option tmux knows either: tmux's config load reports
                 // "invalid option" and sets nothing (cmd-set-option.c:269).
@@ -2584,11 +2616,11 @@ pub fn parse_option_value(app: &mut AppState, key: &str, value: &str, _is_global
             } else {
                 // A name tmux's table knows that psmux has no setter for
                 // (visual-silence, lock-command, status-keys). tmux accepts it
-                // and so does psmux: it is kept as text in user_options so
+                // and so does psmux: it is kept as text in builtin_text_options so
                 // `show` reads it back, and never in the environment, which
                 // would hand it to every pane as a variable (#137, #846). A
                 // genuine typo was refused above with "unknown option".
-                app.user_options.insert(key.to_string(), value.to_string());
+                app.builtin_text_options.insert(key.to_string(), value.to_string());
             }
 
             // Auto-source plugin conf files when @plugin is declared.

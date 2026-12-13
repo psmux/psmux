@@ -307,7 +307,7 @@ No. Plugins from psmux-plugins are PowerShell. PowerShell 7 (`pwsh`) is preferre
 The `set -g @plugin` lines are read from `~/.tmux.conf` too. Change the tpm `run` line to ppm's `run '~/.psmux/plugins/ppm/ppm.ps1'` and swap `tmux-plugins/tmux-sensible` for `psmux-plugins/psmux-sensible` and so on. Theme lines stay as they are.
 
 **Where are user options stored?**
-In the server's option table for the lifetime of the server. `psmux show-options -g` lists them along with the built in options; `psmux show -gv '@name'` prints one value.
+In the table their scope names (`set -s`, `set -g`, `set`, `set -w`, `set -p`) for the lifetime of the server. `psmux show-options -g` lists the global ones along with the built in options; `psmux show -gv '@name'` prints one value. Read a value with the scope it was written with: `show -v '@name'` without `-g` answers for the session's own table only (see User Options in [compatibility.md](compatibility.md)).
 
 **How often does `#(command)` in the status line run?**
 Every `status-interval` seconds (default 15). Set `set -g status-interval 5` for status plugins that should refresh faster. psmux never runs the command more often than once per second.

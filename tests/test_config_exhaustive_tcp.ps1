@@ -209,7 +209,7 @@ Test-Result "flag-a-triple" ($show -match 'XYZ') "show='$show'"
 Send-Tcp $sess "set-option -g @tcp-u-test value" | Out-Null
 $show1 = Send-Tcp $sess "show-options -g @tcp-u-test"
 Test-Result "flag-u-set-first" ($show1 -match 'value') "pre-unset: show='$show1'"
-Send-Tcp $sess "set-option -u @tcp-u-test" | Out-Null
+Send-Tcp $sess "set-option -gu @tcp-u-test" | Out-Null
 $show2 = Send-Tcp $sess "show-options -g @tcp-u-test"
 Test-Result "flag-u-user-gone" ($show2 -notmatch 'value') "post-unset: show='$show2'"
 
@@ -241,7 +241,7 @@ $show = Send-Tcp $sess "show-options -g @theme"
 Test-Result "user-create" ($show -match 'mocha') "show='$show'"
 
 # Append using separate -a flag + verify concatenation
-Send-Tcp $sess "set-option -a @theme _extended" | Out-Null
+Send-Tcp $sess "set-option -ga @theme _extended" | Out-Null
 $show = Send-Tcp $sess "show-options -g @theme"
 Test-Result "user-append" ($show -match 'mocha_extended') "show='$show'"
 
@@ -251,7 +251,7 @@ $show = Send-Tcp $sess "show-options -g @theme"
 Test-Result "user-overwrite" ($show -match 'latte') "show='$show'"
 
 # Unset using separate -u flag + verify gone
-Send-Tcp $sess "set-option -u @theme" | Out-Null
+Send-Tcp $sess "set-option -gu @theme" | Out-Null
 $show = Send-Tcp $sess "show-options -g @theme"
 Test-Result "user-unset" ($show -notmatch 'latte') "show='$show'"
 

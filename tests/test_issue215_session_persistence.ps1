@@ -184,15 +184,15 @@ try {
 
 # ── CLI Test 3: set-option @user-option then show-options -v ──
 
-Write-Test "CLI 3: set-option then show-options -v @user-option"
+Write-Test "CLI 3: set-option then show-options -gv @user-option"
 try {
     & $PSMUX set-option -g -t $SESSION "@test215-option" "myvalue" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 500
-    $val = (& $PSMUX show-options -v -t $SESSION "@test215-option" 2>&1 | Out-String).Trim()
+    $val = (& $PSMUX show-options -gv -t $SESSION "@test215-option" 2>&1 | Out-String).Trim()
     if ($val -eq "myvalue") {
-        Write-Pass "CLI 3: show-options -v @test215-option = '$val'"
+        Write-Pass "CLI 3: show-options -gv @test215-option = '$val'"
     } else {
-        Write-Fail "CLI 3: show-options -v @test215-option got: '$val' (expected 'myvalue')"
+        Write-Fail "CLI 3: show-options -gv @test215-option got: '$val' (expected 'myvalue')"
     }
 } catch { Write-Fail "CLI 3: Exception: $_" }
 
@@ -240,7 +240,7 @@ try {
 
 Write-Test "CLI 7: show-options -v returns value only, not 'name value'"
 try {
-    $val = (& $PSMUX show-options -v -t $SESSION "@test215-option" 2>&1 | Out-String).Trim()
+    $val = (& $PSMUX show-options -gv -t $SESSION "@test215-option" 2>&1 | Out-String).Trim()
     if ($val -notmatch "@test215-option") {
         Write-Pass "CLI 7: output does not contain option name (value only)"
     } else {
@@ -344,7 +344,7 @@ try {
 
 Write-Test "CLI 15: @user-option visible in full show-options list"
 try {
-    $out = (& $PSMUX show-options -t $SESSION 2>&1 | Out-String)
+    $out = (& $PSMUX show-options -g -t $SESSION 2>&1 | Out-String)
     if ($out -match "@test215-option") {
         Write-Pass "CLI 15: @test215-option visible in full show-options"
     } else {
@@ -382,13 +382,13 @@ if (-not $port -or -not $key) {
         }
     } catch { Write-Fail "TCP 1: Exception: $_" }
 
-    # ── TCP Test 2: show-options -v @user-option ──
+    # ── TCP Test 2: show-options -gv @user-option ──
 
-    Write-Test "TCP 2: show-options -v @test215-option"
+    Write-Test "TCP 2: show-options -gv @test215-option"
     try {
-        $r = Send-TcpCommand -Port $port -Key $key -Command "show-options -v @test215-option"
+        $r = Send-TcpCommand -Port $port -Key $key -Command "show-options -gv @test215-option"
         if ($r.Success -and $r.Response.Trim() -eq "myvalue") {
-            Write-Pass "TCP 2: show-options -v @test215-option = '$($r.Response.Trim())'"
+            Write-Pass "TCP 2: show-options -gv @test215-option = '$($r.Response.Trim())'"
         } else {
             Write-Fail "TCP 2: got: '$($r.Response)' err: $($r.Error)"
         }
@@ -434,7 +434,7 @@ if (-not $port -or -not $key) {
 
     Write-Test "TCP 6: show-options -v value does not contain name"
     try {
-        $r = Send-TcpCommand -Port $port -Key $key -Command "show-options -v @test215-option"
+        $r = Send-TcpCommand -Port $port -Key $key -Command "show-options -gv @test215-option"
         if ($r.Success -and $r.Response.Trim() -notmatch "@test215-option") {
             Write-Pass "TCP 6: value-only output does not contain option name"
         } else {
@@ -479,7 +479,7 @@ if (-not $port -or -not $key) {
     try {
         $r1 = Send-TcpCommand -Port $port -Key $key -Command "set-option -g @tcp-test-215 tcp_value"
         Start-Sleep -Milliseconds 500
-        $r2 = Send-TcpCommand -Port $port -Key $key -Command "show-options -v @tcp-test-215"
+        $r2 = Send-TcpCommand -Port $port -Key $key -Command "show-options -gv @tcp-test-215"
         if ($r2.Success -and $r2.Response.Trim() -eq "tcp_value") {
             Write-Pass "TCP 9: round trip works: '$($r2.Response.Trim())'"
         } else {

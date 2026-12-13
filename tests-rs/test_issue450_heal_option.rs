@@ -13,7 +13,7 @@ fn heal_defaults_off_when_unset() {
 fn heal_on_values_enable() {
     for v in ["on", "1", "true", "yes", "ON", "True"] {
         let mut a = app();
-        a.user_options.insert("@heal-crashed-panes".to_string(), v.to_string());
+        a.global_session_user_options.insert("@heal-crashed-panes".to_string(), v.to_string());
         assert!(a.heal_crashed_panes(), "value {v:?} should enable heal");
     }
 }
@@ -22,7 +22,7 @@ fn heal_on_values_enable() {
 fn heal_off_values_disable() {
     for v in ["off", "0", "false", "no", "", "garbage"] {
         let mut a = app();
-        a.user_options.insert("@heal-crashed-panes".to_string(), v.to_string());
+        a.global_session_user_options.insert("@heal-crashed-panes".to_string(), v.to_string());
         assert!(!a.heal_crashed_panes(), "value {v:?} should NOT enable heal");
     }
 }

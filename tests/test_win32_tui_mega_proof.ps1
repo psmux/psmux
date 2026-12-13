@@ -686,8 +686,8 @@ Send-PrefixColon
 Type-AndEnter 'set-option -g @chain-test1 val1 \; set-option -g @chain-test2 val2'
 Start-Sleep -Seconds 1
 
-$v1 = (& $PSMUX show-options -v -t $SESSION "@chain-test1" 2>&1 | Out-String).Trim()
-$v2 = (& $PSMUX show-options -v -t $SESSION "@chain-test2" 2>&1 | Out-String).Trim()
+$v1 = (& $PSMUX show-options -gv -t $SESSION "@chain-test1" 2>&1 | Out-String).Trim()
+$v2 = (& $PSMUX show-options -gv -t $SESSION "@chain-test2" 2>&1 | Out-String).Trim()
 if ($v1 -eq "val1" -and $v2 -eq "val2") {
     Write-Pass "#192 Command chaining worked: @chain-test1=$v1, @chain-test2=$v2"
 } else {
@@ -710,7 +710,7 @@ Send-PrefixColon
 Type-AndEnter "set-option -g @display-test hello209"
 Start-Sleep -Milliseconds 500
 
-$dv = (& $PSMUX show-options -v -t $SESSION "@display-test" 2>&1 | Out-String).Trim()
+$dv = (& $PSMUX show-options -gv -t $SESSION "@display-test" 2>&1 | Out-String).Trim()
 if ($dv -eq "hello209") { Write-Pass "#209 set/show option round trip via cmd prompt" }
 else { Write-Fail "#209 expected 'hello209', got '$dv'" }
 
@@ -828,7 +828,7 @@ Send-PrefixColon
 Type-AndEnter 'set-option -g @cspace-test bound'
 Start-Sleep -Milliseconds 500
 
-$cs = (& $PSMUX show-options -v -t $SESSION "@cspace-test" 2>&1 | Out-String).Trim()
+$cs = (& $PSMUX show-options -gv -t $SESSION "@cspace-test" 2>&1 | Out-String).Trim()
 if ($cs -eq "bound") { Write-Pass "#100 set-option for key test via cmd prompt works" }
 else { Write-Fail "#100 failed: '$cs'" }
 
@@ -872,7 +872,7 @@ Send-PrefixColon
 Type-AndEnter "set-option -g @prediction-test listview"
 Start-Sleep -Milliseconds 500
 
-$pt = (& $PSMUX show-options -v -t $SESSION "@prediction-test" 2>&1 | Out-String).Trim()
+$pt = (& $PSMUX show-options -gv -t $SESSION "@prediction-test" 2>&1 | Out-String).Trim()
 if ($pt -eq "listview") { Write-Pass "#165 custom option set: $pt" }
 else { Write-Fail "#165 custom option got: '$pt'" }
 

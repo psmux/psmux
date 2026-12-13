@@ -446,7 +446,7 @@ Test-TuiOption "set-option -a status-left Z" "status-left" 'XYZ' "TUI flag -a tr
 # -u (unset) via TUI
 Send-PsmuxCommand "set-option -g @tui-u-test hello"
 Start-Sleep -Milliseconds 300
-Send-PsmuxCommand "set-option -u @tui-u-test"
+Send-PsmuxCommand "set-option -gu @tui-u-test"
 Start-Sleep -Milliseconds 300
 $r = Send-TcpCommand $SESSION "show-options -g @tui-u-test"
 if ($r.ok -and $r.resp -notmatch 'hello') {
@@ -469,7 +469,7 @@ if ($r.ok -and $r.resp -match 'mouse') {
 # -o (only if unset) via TUI
 Send-PsmuxCommand "set-option -g @tui-o-test first"
 Start-Sleep -Milliseconds 300
-Send-PsmuxCommand "set-option -o @tui-o-test second"
+Send-PsmuxCommand "set-option -go @tui-o-test second"
 Start-Sleep -Milliseconds 300
 $r = Send-TcpCommand $SESSION "show-options -g @tui-o-test"
 if ($r.ok -and $r.resp -match 'first') {
@@ -479,9 +479,9 @@ if ($r.ok -and $r.resp -match 'first') {
 }
 
 # -o on new option
-Send-PsmuxCommand "set-option -u @tui-o-new"
+Send-PsmuxCommand "set-option -gu @tui-o-new"
 Start-Sleep -Milliseconds 200
-Send-PsmuxCommand "set-option -o @tui-o-new fresh"
+Send-PsmuxCommand "set-option -go @tui-o-new fresh"
 Start-Sleep -Milliseconds 300
 $r = Send-TcpCommand $SESSION "show-options -g @tui-o-new"
 if ($r.ok -and $r.resp -match 'fresh') {
@@ -512,7 +512,7 @@ Test-TuiOption "set-option -a status-right P2" "status-right" 'P1P2' "TUI combin
 # Separate -u via TUI
 Send-PsmuxCommand "set-option -g @tui-gu hello"
 Start-Sleep -Milliseconds 200
-Send-PsmuxCommand "set-option -u @tui-gu"
+Send-PsmuxCommand "set-option -gu @tui-gu"
 Start-Sleep -Milliseconds 300
 $r = Send-TcpCommand $SESSION "show-options -g @tui-gu"
 if ($r.ok -and $r.resp -notmatch 'hello') {
@@ -542,10 +542,10 @@ Write-Host "`n=== 5. USER OPTIONS VIA TUI ===" -ForegroundColor Cyan
 Test-TuiOption "set-option -g @theme mocha" "@theme" 'mocha' "TUI user create @theme"
 
 # Append
-Test-TuiOption "set-option -a @theme _extended" "@theme" 'mocha_extended' "TUI user append @theme"
+Test-TuiOption "set-option -ga @theme _extended" "@theme" 'mocha_extended' "TUI user append @theme"
 
 # Only-if-unset (should keep mocha-extended)
-Send-PsmuxCommand "set-option -o @theme latte"
+Send-PsmuxCommand "set-option -go @theme latte"
 Start-Sleep -Milliseconds 300
 $r = Send-TcpCommand $SESSION "show-options -g @theme"
 if ($r.ok -and $r.resp -match 'mocha') {
@@ -555,7 +555,7 @@ if ($r.ok -and $r.resp -match 'mocha') {
 }
 
 # Unset
-Send-PsmuxCommand "set-option -u @theme"
+Send-PsmuxCommand "set-option -gu @theme"
 Start-Sleep -Milliseconds 300
 $r = Send-TcpCommand $SESSION "show-options -g @theme"
 if ($r.ok -and $r.resp -notmatch 'mocha') {

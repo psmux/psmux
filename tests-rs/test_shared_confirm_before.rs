@@ -106,7 +106,7 @@ fn yes_closes_the_prompt_and_runs_the_command() {
     assert!(confirm_prompt(&a.app).is_some(), "BUG: no prompt opened");
     send(&mut a, &mut ids, &ns, CtrlReq::ConfirmRespond(true));
     assert!(matches!(a.app.mode, Mode::Passthrough), "y closes the prompt");
-    assert_eq!(a.app.user_options.get("@confirmed").map(String::as_str), Some("ran"),
+    assert_eq!(a.app.global_session_user_options.get("@confirmed").map(String::as_str), Some("ran"),
         "y runs the guarded command in the session");
 }
 
@@ -135,5 +135,5 @@ fn an_answer_without_a_prompt_does_nothing() {
     let mut a = session("A");
     send(&mut a, &mut ids, &ns, CtrlReq::ConfirmRespond(true));
     assert!(matches!(a.app.mode, Mode::Passthrough));
-    assert!(a.app.user_options.get("@confirmed").is_none());
+    assert!(a.app.global_session_user_options.get("@confirmed").is_none());
 }

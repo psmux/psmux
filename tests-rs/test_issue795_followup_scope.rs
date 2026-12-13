@@ -76,7 +76,7 @@ fn setw_user_option_lands_on_the_target_window_only() {
     assert_eq!(apply_set_window_option(&mut app, "s:0", "@w", "win0", false, false, false, false), "");
     assert_eq!(window_option_value_for_target(&app, "@w", "s:0"), "win0");
     assert_eq!(window_option_value_for_target(&app, "@w", "s:1"), "");
-    assert!(app.user_options.get("@w").is_none(), "the session store must not see a window write");
+    assert!(app.global_session_user_options.get("@w").is_none(), "the session store must not see a window write");
     assert_eq!(fmt(&app, 0, "@w"), "win0");
     assert_eq!(fmt(&app, 1, "@w"), "");
     let listing = render_window_options_for(&app, Some(0), WindowListing::Local);
@@ -89,13 +89,13 @@ fn setw_user_option_lands_on_the_target_window_only() {
 fn lookup_order_is_pane_window_global_window_session() {
     let mut app = two_windows();
     apply_set_window_option(&mut app, "s:0", "@w", "win0", false, false, false, false);
-    app.user_options.insert("@w".into(), "sess".into());
+    app.global_session_user_options.insert("@w".into(), "sess".into());
     assert_eq!(fmt(&app, 0, "@w"), "win0", "window beats session");
     assert_eq!(fmt(&app, 1, "@w"), "sess");
     apply_set_window_option(&mut app, GLOBAL_WINDOW_TABLE, "@w", "gwin", false, false, false, false);
     assert_eq!(fmt(&app, 1, "@w"), "gwin", "global window beats session like tmux");
     assert_eq!(fmt(&app, 0, "@w"), "win0");
-    app.user_options.remove("@w");
+    app.global_session_user_options.remove("@w");
     assert_eq!(fmt(&app, 1, "@w"), "gwin");
     // set -u -w falls back to the global window table
     apply_set_window_option(&mut app, "s:0", "@w", "", true, false, false, false);
@@ -124,7 +124,7 @@ fn global_window_listing_and_inherited_marker() {
 #[test]
 fn append_and_only_if_unset_on_window_and_global_window_tables() {
     let mut app = two_windows();
-    app.user_options.insert("@w".into(), "sess".into());
+    app.global_session_user_options.insert("@w".into(), "sess".into());
     apply_set_window_option(&mut app, "s:0", "@w", "a", false, true, false, false);
     assert_eq!(window_option_value_for_target(&app, "@w", "s:0"), "a", "append reads the window's own value");
     apply_set_window_option(&mut app, "s:0", "@w", "b", false, true, false, false);
@@ -162,14 +162,14 @@ fn display_message_unknown_flags_are_refused_like_tmux() {
 #[test]
 fn a_user_option_nothing_holds_is_not_found_in_any_table() {
     let mut app = two_windows();
-    assert_eq!(lookup_user_option(&app, "@unset", "", UserOptionTable::Session), None);
+    assert_eq!(lookup_user_option(&app, "@unset", "", UserOptionTable::Session { inherited: true }), None);
     assert_eq!(lookup_user_option(&app, "@unset", "s:0", UserOptionTable::Window { inherited: false }), None);
     assert_eq!(lookup_user_option(&app, "@unset", "s:0", UserOptionTable::Window { inherited: true }), None);
     assert_eq!(lookup_user_option(&app, "@unset", "", UserOptionTable::GlobalWindow), None);
 
-    app.user_options.insert("@empty".into(), String::new());
+    app.global_session_user_options.insert("@empty".into(), String::new());
     assert_eq!(
-        lookup_user_option(&app, "@empty", "", UserOptionTable::Session),
+        lookup_user_option(&app, "@empty", "", UserOptionTable::GlobalSession),
         Some((String::new(), false)),
         "an empty value is still set",
     );

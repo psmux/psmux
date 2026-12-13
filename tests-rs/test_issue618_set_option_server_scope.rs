@@ -61,7 +61,7 @@ fn config_set_s_user_option_stores_value() {
     let mut app = mock_app();
     parse_config_line(&mut app, "set -s @i618cfg viaS");
     assert_eq!(
-        app.user_options.get("@i618cfg").map(|s| s.as_str()),
+        app.server_user_options.get("@i618cfg").map(|s| s.as_str()),
         Some("viaS"),
         "-s must not swallow the option name or the value"
     );
@@ -109,14 +109,14 @@ fn command_setw_s_applies() {
     // failure for the tools this fix exists to unbreak.
     let mut app = mock_app();
     execute_command_string(&mut app, "setw -s @i618w wv").unwrap();
-    assert_eq!(app.user_options.get("@i618w").map(|s| s.as_str()), Some("wv"));
+    assert_eq!(app.server_user_options.get("@i618w").map(|s| s.as_str()), Some("wv"));
 }
 
 #[test]
 fn command_set_sq_combined_applies() {
     let mut app = mock_app();
     execute_command_string(&mut app, "set -sq @i618q qv").unwrap();
-    assert_eq!(app.user_options.get("@i618q").map(|s| s.as_str()), Some("qv"));
+    assert_eq!(app.server_user_options.get("@i618q").map(|s| s.as_str()), Some("qv"));
 }
 
 // ---------------------------------------------------------------------------

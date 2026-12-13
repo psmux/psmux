@@ -4,7 +4,7 @@
 //! The #633 refactor gave `expand_status_formats` an `io::Result` return and
 //! both `run_server` call sites used `?`, so a `pane-border-indicators` value
 //! that escaped catalog validation (every CLI/config write route validates
-//! today, but any future direct write into `user_options` would not) turned
+//! today, but any future direct write into `builtin_text_options` would not) turned
 //! into `run_server` returning `Err` — total session loss for a cosmetic
 //! option. The follow up makes the expansion infallible: an unparseable value
 //! degrades to the catalog default, exactly the fallback the client applies to
@@ -12,7 +12,7 @@
 //! the call sites: a malformed buffer skips the append instead of killing the
 //! server (its pre-#633 behavior was a quiet no-op guard).
 //!
-//! These tests poison `user_options` directly, deliberately bypassing
+//! These tests poison `builtin_text_options` directly, deliberately bypassing
 //! set-option/config validation, because that is precisely the only route the
 //! failure could ever arrive by.
 
@@ -29,7 +29,7 @@ fn mk_app() -> AppState {
 #[test]
 fn poisoned_pane_border_indicators_falls_back_to_default() {
     let mut app = mk_app();
-    app.user_options
+    app.builtin_text_options
         .insert("pane-border-indicators".to_string(), "bogus".to_string());
 
     // Before the follow up this returned Err and `?` in run_server ended the
@@ -47,7 +47,7 @@ fn poisoned_pane_border_indicators_falls_back_to_default() {
 #[test]
 fn empty_pane_border_indicators_falls_back_to_default() {
     let mut app = mk_app();
-    app.user_options
+    app.builtin_text_options
         .insert("pane-border-indicators".to_string(), String::new());
     let formats = expand_status_formats(&app, "");
     assert_eq!(
@@ -66,7 +66,7 @@ fn valid_pane_border_indicators_still_pass_through() {
         ("both", crate::pane_border::PaneBorderIndicators::Both),
     ] {
         let mut app = mk_app();
-        app.user_options
+        app.builtin_text_options
             .insert("pane-border-indicators".to_string(), raw.to_string());
         let formats = expand_status_formats(&app, "");
         assert_eq!(

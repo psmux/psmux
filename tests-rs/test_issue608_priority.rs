@@ -238,7 +238,7 @@ fn the_config_file_path_warns_on_a_bad_value_and_keeps_the_default() {
     // option with no hand written arm would fall through silently.
     with_env(None, || {
         let mut app = fresh_app();
-        crate::config::parse_option_value(&mut app, "priority", "realtime", true);
+        crate::config::parse_option_value(&mut app, "priority", "realtime", crate::server::options::UserOptionScope::GlobalSession);
         assert_eq!(
             crate::server::options::get_option_value(&app, "priority"),
             DEFAULT_PRIORITY,
@@ -256,7 +256,7 @@ fn the_config_file_path_warns_on_a_bad_value_and_keeps_the_default() {
 fn the_config_file_path_accepts_a_good_value() {
     with_env(None, || {
         let mut app = fresh_app();
-        crate::config::parse_option_value(&mut app, "priority", "high", true);
+        crate::config::parse_option_value(&mut app, "priority", "high", crate::server::options::UserOptionScope::GlobalSession);
         assert_eq!(
             crate::server::options::get_option_value(&app, "priority"),
             "high"

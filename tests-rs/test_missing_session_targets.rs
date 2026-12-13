@@ -72,7 +72,7 @@ fn the_hook_route_puts_the_error_on_the_status_line_and_runs_nothing() {
     let message = app.status_message.as_ref().map(|(text, _, _)| text.clone());
     assert_eq!(message.as_deref(), Some("no such session: NOPE"));
     assert!(
-        !app.user_options.contains_key("@u"),
+        !app.global_session_user_options.contains_key("@u"),
         "the option was set on this session"
     );
 }

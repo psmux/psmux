@@ -1112,24 +1112,24 @@ fn config_file_status_format_indexed_1() {
 fn config_file_user_option_at_prefix() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @catppuccin_flavor mocha\n");
-    assert_eq!(app.user_options.get("@catppuccin_flavor").unwrap(), "mocha");
+    assert_eq!(app.global_session_user_options.get("@catppuccin_flavor").unwrap(), "mocha");
 }
 
 #[test]
 fn config_file_user_option_stored_in_user_options() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @my-plugin-opt value\n");
-    // Should be in user_options, NOT in environment (issue #105)
-    assert!(app.user_options.contains_key("@my-plugin-opt"));
+    // Should be in global_session_user_options, NOT in environment (issue #105)
+    assert!(app.global_session_user_options.contains_key("@my-plugin-opt"));
     assert!(!app.environment.contains_key("@my-plugin-opt"));
 }
 
 #[test]
 fn config_file_hyphenated_option_stored_in_user_options() {
-    // Options with hyphens that are not recognized go to user_options, not environment (#137)
+    // Options with hyphens that are not recognized go to builtin_text_options, not environment (#137)
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g clock-mode-colour red\n");
-    assert!(app.user_options.contains_key("clock-mode-colour"));
+    assert!(app.builtin_text_options.contains_key("clock-mode-colour"));
     assert!(!app.environment.contains_key("clock-mode-colour"));
 }
 
@@ -1137,35 +1137,35 @@ fn config_file_hyphenated_option_stored_in_user_options() {
 fn config_file_popup_style_stored_in_user_options() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g popup-style 'fg=white'\n");
-    assert_eq!(app.user_options.get("popup-style").unwrap(), "fg=white");
+    assert_eq!(app.builtin_text_options.get("popup-style").unwrap(), "fg=white");
 }
 
 #[test]
 fn config_file_popup_border_style() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g popup-border-style 'fg=yellow'\n");
-    assert_eq!(app.user_options.get("popup-border-style").unwrap(), "fg=yellow");
+    assert_eq!(app.builtin_text_options.get("popup-border-style").unwrap(), "fg=yellow");
 }
 
 #[test]
 fn config_file_popup_border_lines() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g popup-border-lines rounded\n");
-    assert_eq!(app.user_options.get("popup-border-lines").unwrap(), "rounded");
+    assert_eq!(app.builtin_text_options.get("popup-border-lines").unwrap(), "rounded");
 }
 
 #[test]
 fn config_file_window_style() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g window-style 'bg=black'\n");
-    assert_eq!(app.user_options.get("window-style").unwrap(), "bg=black");
+    assert_eq!(app.builtin_text_options.get("window-style").unwrap(), "bg=black");
 }
 
 #[test]
 fn config_file_window_active_style() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g window-active-style 'bg=colour235'\n");
-    assert_eq!(app.user_options.get("window-active-style").unwrap(), "bg=colour235");
+    assert_eq!(app.builtin_text_options.get("window-active-style").unwrap(), "bg=colour235");
 }
 
 #[test]
@@ -1177,7 +1177,7 @@ fn config_only_if_unset_sets_window_style_after_unset() {
          set -gu window-style\n\
          set -go window-style 'bg=colour235'\n",
     );
-    assert_eq!(app.user_options.get("window-style").unwrap(), "bg=colour235");
+    assert_eq!(app.builtin_text_options.get("window-style").unwrap(), "bg=colour235");
 }
 
 #[test]
@@ -1208,28 +1208,28 @@ fn negative_integer_is_rejected_before_only_if_unset_short_circuit() {
 fn config_file_wrap_search() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g wrap-search on\n");
-    assert_eq!(app.user_options.get("wrap-search").unwrap(), "on");
+    assert_eq!(app.builtin_text_options.get("wrap-search").unwrap(), "on");
 }
 
 #[test]
 fn config_file_lock_options() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g lock-after-time 300\n");
-    assert_eq!(app.user_options.get("lock-after-time").unwrap(), "300");
+    assert_eq!(app.builtin_text_options.get("lock-after-time").unwrap(), "300");
 }
 
 #[test]
 fn config_file_pane_border_format() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g pane-border-format '#{pane_index}'\n");
-    assert_eq!(app.user_options.get("pane-border-format").unwrap(), "#{pane_index}");
+    assert_eq!(app.builtin_text_options.get("pane-border-format").unwrap(), "#{pane_index}");
 }
 
 #[test]
 fn config_file_pane_border_status() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g pane-border-status top\n");
-    assert_eq!(app.user_options.get("pane-border-status").unwrap(), "top");
+    assert_eq!(app.builtin_text_options.get("pane-border-status").unwrap(), "top");
 }
 
 // ============================================================
@@ -1294,7 +1294,7 @@ fn config_flag_u_unset_user_option() {
     // it has no table entry, so options_remove_or_default takes the
     // options_remove branch.
     assert!(
-        app.user_options.get("@test").is_none(),
+        app.global_session_user_options.get("@test").is_none(),
         "set -gu @test must remove the key, not leave it holding an empty string"
     );
 }
@@ -1346,7 +1346,7 @@ fn config_flag_a_append_string() {
 fn config_flag_a_append_user_option() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @list one\nset -ga @list ,two\n");
-    assert_eq!(app.user_options.get("@list").unwrap(), "one,two");
+    assert_eq!(app.global_session_user_options.get("@list").unwrap(), "one,two");
 }
 
 #[test]
@@ -1355,7 +1355,7 @@ fn config_flag_q_quiet() {
     // as in tmux, nothing is stored (#846).
     let mut app = mock_app();
     parse_config_content(&mut app, "set -gq nonexistent-unknown value\n");
-    assert!(!app.user_options.contains_key("nonexistent-unknown"));
+    assert!(!app.builtin_text_options.contains_key("nonexistent-unknown"));
     assert!(app.config_warnings.is_empty(), "{:?}", app.config_warnings);
 }
 
@@ -1372,7 +1372,7 @@ fn config_flag_o_only_if_unset_not_set() {
     let mut app = mock_app();
     // @my-new-opt is not set yet
     parse_config_content(&mut app, "set -go @my-new-opt first\n");
-    assert_eq!(app.user_options.get("@my-new-opt").unwrap(), "first");
+    assert_eq!(app.global_session_user_options.get("@my-new-opt").unwrap(), "first");
 }
 
 #[test]
@@ -1380,7 +1380,7 @@ fn config_flag_o_does_not_overwrite() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @myopt AAA\nset -go @myopt BBB\n");
     // Second set should NOT overwrite
-    assert_eq!(app.user_options.get("@myopt").unwrap(), "AAA");
+    assert_eq!(app.global_session_user_options.get("@myopt").unwrap(), "AAA");
 }
 
 #[test]
@@ -1405,7 +1405,7 @@ fn config_combined_flags_gu() {
     parse_config_content(&mut app, "set -g @x hello\nset -gu @x\n");
     // The combined token takes the same route as `-g -u`, so it removes the
     // key rather than blanking it (#619).
-    assert!(app.user_options.get("@x").is_none());
+    assert!(app.global_session_user_options.get("@x").is_none());
 }
 
 #[test]
@@ -1613,7 +1613,7 @@ fn cli_set_warm() {
 fn cli_set_user_option() {
     let mut app = mock_app();
     execute_command_string(&mut app, "set-option -g @theme-color blue").unwrap();
-    assert_eq!(app.user_options.get("@theme-color").unwrap(), "blue");
+    assert_eq!(app.global_session_user_options.get("@theme-color").unwrap(), "blue");
 }
 
 // ============================================================
@@ -2245,10 +2245,10 @@ set -g @catppuccin_window_default_text "#W"
 set -g @catppuccin_window_current_text "#W"
 "##;
     parse_config_content(&mut app, config);
-    assert_eq!(app.user_options["@catppuccin_flavor"], "mocha");
-    assert!(app.user_options["@catppuccin_status_modules_right"].contains("directory"));
-    assert_eq!(app.user_options["@catppuccin_window_default_text"], "#W");
-    assert_eq!(app.user_options["@catppuccin_window_current_text"], "#W");
+    assert_eq!(app.global_session_user_options["@catppuccin_flavor"], "mocha");
+    assert!(app.global_session_user_options["@catppuccin_status_modules_right"].contains("directory"));
+    assert_eq!(app.global_session_user_options["@catppuccin_window_default_text"], "#W");
+    assert_eq!(app.global_session_user_options["@catppuccin_window_current_text"], "#W");
 }
 
 #[test]
@@ -2531,9 +2531,9 @@ fn cross_channel_user_option_all_paths() {
     let mut app3 = mock_app();
     parse_config_line(&mut app3, "set -g @myopt val");
 
-    assert_eq!(app1.user_options["@myopt"], "val");
-    assert_eq!(app2.user_options["@myopt"], "val");
-    assert_eq!(app3.user_options["@myopt"], "val");
+    assert_eq!(app1.global_session_user_options["@myopt"], "val");
+    assert_eq!(app2.global_session_user_options["@myopt"], "val");
+    assert_eq!(app3.global_session_user_options["@myopt"], "val");
 }
 
 #[test]
@@ -2650,7 +2650,7 @@ fn flag_format_via_cli() {
 fn flag_only_if_unset_via_config() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @opt1 first\nset -go @opt1 second\n");
-    assert_eq!(app.user_options["@opt1"], "first");
+    assert_eq!(app.global_session_user_options["@opt1"], "first");
 }
 
 #[test]
@@ -2658,5 +2658,5 @@ fn flag_only_if_unset_via_cli() {
     let mut app = mock_app();
     execute_command_string(&mut app, "set-option -g @opt2 first").unwrap();
     execute_command_string(&mut app, "set-option -go @opt2 second").unwrap();
-    assert_eq!(app.user_options["@opt2"], "first");
+    assert_eq!(app.global_session_user_options["@opt2"], "first");
 }

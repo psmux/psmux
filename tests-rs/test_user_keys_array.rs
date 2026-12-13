@@ -50,7 +50,7 @@ fn the_config_file_keeps_the_escape_as_the_byte() {
     assert!(a.config_warnings.is_empty(), "{:?}", a.config_warnings);
     assert_eq!(items(&a), vec![(0, "\x1b[5;30012~".to_string()), (3, "\x1bOz".to_string())]);
     for name in ["user-keys", "user-keys[0]", "user-keys[3]"] {
-        assert!(!a.user_options.contains_key(name), "{name} kept as text");
+        assert!(!a.builtin_text_options.contains_key(name), "{name} kept as text");
     }
 }
 

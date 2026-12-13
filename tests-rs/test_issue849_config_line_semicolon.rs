@@ -19,7 +19,7 @@ fn app() -> AppState {
 }
 
 fn opt(app: &AppState, name: &str) -> Option<String> {
-    app.user_options.get(name).cloned()
+    app.global_session_user_options.get(name).cloned()
 }
 
 fn bound(app: &AppState, table: &str, key: &str) -> Option<String> {

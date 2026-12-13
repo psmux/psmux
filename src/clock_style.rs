@@ -75,7 +75,7 @@ pub(crate) fn frame_value(app: &AppState) -> Option<ClockStyle> {
     app.windows
         .get(app.active_idx)
         .and_then(|w| w.window_options.get(OPTION))
-        .or_else(|| app.user_options.get(OPTION))
+        .or_else(|| app.builtin_text_options.get(OPTION))
         .and_then(|v| ClockStyle::parse(v))
 }
 

@@ -37,7 +37,7 @@
 // A `@user` option carries no options table entry, so options.c
 // options_remove_or_default takes its `options_remove(o)` branch and deletes
 // the key outright rather than restoring a default. psmux now does the same:
-// `-o` tests user options with `user_options.contains_key`, so an entry left
+// `-o` tests user options with `global_session_user_options.contains_key`, so an entry left
 // holding an empty string would have read as set for ever.
 //
 // The live CLI, TCP, config-file and attached-client routes are covered by
@@ -190,7 +190,7 @@ fn unset_then_only_if_unset_applies_for_user_option() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @i619u one\nset -gu @i619u\nset -go @i619u two\n");
     assert_eq!(
-        app.user_options.get("@i619u").map(|s| s.as_str()),
+        app.global_session_user_options.get("@i619u").map(|s| s.as_str()),
         Some("two"),
         "a @user option must be settable again after -u"
     );
@@ -201,7 +201,7 @@ fn unset_removes_the_user_option_key_rather_than_blanking_it() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @i619gone one\nset -gu @i619gone\n");
     assert!(
-        app.user_options.get("@i619gone").is_none(),
+        app.global_session_user_options.get("@i619gone").is_none(),
         "tmux removes a user option on -u because it has no table default"
     );
 }
@@ -220,7 +220,7 @@ fn window_style_still_settable_after_unset() {
          set -go window-style bg=colour235\n",
     );
     assert_eq!(
-        app.user_options.get("window-style").map(|s| s.as_str()),
+        app.builtin_text_options.get("window-style").map(|s| s.as_str()),
         Some("bg=colour235"),
         "#617 must not regress"
     );
@@ -236,7 +236,7 @@ fn window_active_style_still_settable_after_unset() {
          set -go window-active-style bg=colour236\n",
     );
     assert_eq!(
-        app.user_options.get("window-active-style").map(|s| s.as_str()),
+        app.builtin_text_options.get("window-active-style").map(|s| s.as_str()),
         Some("bg=colour236")
     );
 }
@@ -260,7 +260,7 @@ fn only_if_unset_is_still_a_no_op_for_a_set_user_option() {
     let mut app = mock_app();
     parse_config_content(&mut app, "set -g @i619keep first\nset -go @i619keep second\n");
     assert_eq!(
-        app.user_options.get("@i619keep").map(|s| s.as_str()),
+        app.global_session_user_options.get("@i619keep").map(|s| s.as_str()),
         Some("first")
     );
 }
@@ -270,7 +270,7 @@ fn only_if_unset_applies_on_a_never_set_option() {
     let mut app = mock_app();
     parse_config_line(&mut app, "set -go @i619fresh freshvalue");
     assert_eq!(
-        app.user_options.get("@i619fresh").map(|s| s.as_str()),
+        app.global_session_user_options.get("@i619fresh").map(|s| s.as_str()),
         Some("freshvalue")
     );
 }
@@ -310,7 +310,7 @@ fn command_dispatch_unset_then_only_if_unset_applies_for_user_option() {
     execute_command_string(&mut app, "set-option -gu @i619cmd").unwrap();
     execute_command_string(&mut app, "set-option -go @i619cmd two").unwrap();
     assert_eq!(
-        app.user_options.get("@i619cmd").map(|s| s.as_str()),
+        app.global_session_user_options.get("@i619cmd").map(|s| s.as_str()),
         Some("two")
     );
 }

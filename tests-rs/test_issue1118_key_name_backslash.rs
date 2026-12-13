@@ -123,7 +123,7 @@ fn opt(content: &str, name: &str) -> Option<String> {
     let mut app = crate::types::AppState::new("i1118".to_string());
     parse_config_content(&mut app, content);
     assert!(app.config_warnings.is_empty(), "{content}: {:?}", app.config_warnings);
-    app.user_options.get(name).cloned()
+    app.global_session_user_options.get(name).cloned()
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn escaped_backslash_at_line_end_is_not_a_continuation() {
     parse_config_content(&mut app, "set -g prefix C-\\\\\nset -g @after yes\n");
     assert!(app.config_warnings.is_empty(), "{:?}", app.config_warnings);
     assert_eq!(app.prefix_key, Some(CTRL_BS));
-    assert_eq!(app.user_options.get("@after").map(String::as_str), Some("yes"));
+    assert_eq!(app.global_session_user_options.get("@after").map(String::as_str), Some("yes"));
 
     // `\\` ending a bound command: the binding keeps it and the next line is
     // its own command (master joined them).

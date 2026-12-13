@@ -110,7 +110,7 @@ fn config_file_prefix_none_and_bad_key() {
         "the bad key must be reported: {:?}",
         a.config_warnings
     );
-    assert_eq!(a.user_options.get("@after").map(String::as_str), Some("1"), "later lines still run");
+    assert_eq!(a.global_session_user_options.get("@after").map(String::as_str), Some("1"), "later lines still run");
 }
 
 #[test]

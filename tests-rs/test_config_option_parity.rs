@@ -3,7 +3,7 @@
 // match (config::parse_option_value) beside the runtime one
 // (server::options::apply_set_option); any catalog option the config match
 // forgot fell through to the "unknown option" arm, which warned and parked the
-// value in user_options where nothing reads it. `alternate-screen` was the
+// value in builtin_text_options where nothing reads it. `alternate-screen` was the
 // visible case: `set -g alternate-screen off` in psmux.conf warned and left
 // `show -gv alternate-screen` at `on`, while the runtime set worked.
 //
