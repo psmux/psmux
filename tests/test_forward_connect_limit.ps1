@@ -319,6 +319,22 @@ function Test-PlainPath {
     return $true
 }
 
+# Processes of this binary that this test did not start, such as a warm
+# standby another suite left in the default namespace, are not this test's to
+# judge: kill-server -L <ns> rightly leaves them alone.
+function Get-BinaryProcesses {
+    @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $ExePath })
+}
+$script:PreexistingPids = @(Get-BinaryProcesses | ForEach-Object { $_.ProcessId })
+Say "processes of this binary before the run: $($script:PreexistingPids.Count)"
+
+function Get-OwnLeftovers {
+    $own = " -L $Namespace "
+    @(Get-BinaryProcesses | Where-Object {
+        $_.ProcessId -notin $script:PreexistingPids -and "$($_.CommandLine) ".Contains($own)
+    })
+}
+
 try {
     New-Item -ItemType Directory -Path $Root | Out-Null
     $script:RootCreated = $true
@@ -444,8 +460,15 @@ try {
     if ($null -ne $script:Listener) { $script:Listener.Dispose() }
     if ($script:Isolated) {
         [void](P @('kill-server'))
-        $gone = Wait-Until { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath }).Count -eq 0 } 10000
-        if (-not $gone) { Fail 4 'a process of this binary is left after kill-server' }
+        $gone = Wait-Until { (Get-OwnLeftovers).Count -eq 0 } 10000
+        if (-not $gone) {
+            foreach ($left in Get-OwnLeftovers) {
+                Fail 4 "a process of namespace $Namespace is left after kill-server: pid=$($left.ProcessId) [$($left.CommandLine)]"
+            }
+        }
+        foreach ($other in Get-BinaryProcesses | Where-Object { $_.ProcessId -notin $script:PreexistingPids -and $_.ProcessId -notin (Get-OwnLeftovers).ProcessId }) {
+            Say "NOTE: another process of this binary appeared during the run, not this test's: pid=$($other.ProcessId) [$($other.CommandLine)]"
+        }
     }
     foreach ($name in $Original.Keys) {
         if ($null -eq $Original[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
