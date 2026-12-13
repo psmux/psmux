@@ -7,8 +7,8 @@ use super::*;
 
 fn app_with_options() -> AppState {
     let mut app = AppState::new("menu_formats".to_string());
-    app.user_options.insert("@right_pct".to_string(), "25".to_string());
-    app.user_options.insert("@bottom_pct".to_string(), "20".to_string());
+    app.global_session_user_options.insert("@right_pct".to_string(), "25".to_string());
+    app.global_session_user_options.insert("@bottom_pct".to_string(), "20".to_string());
     app
 }
 
