@@ -7201,6 +7201,30 @@ match cmd {
         let text = args.join(" ");
         let _ = tx.send(CtrlReq::CustomizeEditUpdate(text));
     }
+    "customize-edit-key" => {
+        if let Some(key) = args.first() {
+            let _ = tx.send(CtrlReq::CustomizeEditKey(key.to_string()));
+        }
+    }
+    // base64, so the text reaches the prompt as it was typed whatever quotes,
+    // spaces and semicolons it has.
+    "customize-edit-text" => {
+        if let Some(text) = args.first().and_then(|encoded| base64_decode(encoded)) {
+            let _ = tx.send(CtrlReq::CustomizeEditText(text));
+        }
+    }
+    "customize-prompt" => {
+        if let Some(prompt) = args.first().and_then(|name| crate::types::CustomizePrompt::from_name(name)) {
+            let _ = tx.send(CtrlReq::CustomizePrompt(prompt));
+        }
+    }
+    "customize-search-again" => {
+        let dir = match args.first().copied() {
+            Some("prev") => crate::choose_tree::SearchDir::Backward,
+            _ => crate::choose_tree::SearchDir::Forward,
+        };
+        let _ = tx.send(CtrlReq::CustomizeSearchAgain(dir));
+    }
     "customize-edit-confirm" => {
         let _ = tx.send(CtrlReq::CustomizeEditConfirm);
     }

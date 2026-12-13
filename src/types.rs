@@ -1690,11 +1690,45 @@ pub enum Mode {
         options: Vec<(String, String, String)>,
         selected: usize,
         scroll_offset: usize,
-        editing: bool,
+        /// The prompt that is open over the list, if any.
+        prompt: Option<CustomizePrompt>,
+        /// What that prompt holds.
         edit_buffer: String,
-        edit_cursor: usize,
+        /// Its cursor, as the number of characters after it.
+        edit_back: usize,
         filter: String,
+        /// The last search, which `n` and `N` repeat.
+        search: String,
     },
+}
+
+/// The prompts customize-mode opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomizePrompt {
+    /// The value of the selected option (Enter).
+    Value,
+    /// `(search) `, which selects the next option whose name holds the text.
+    Search,
+    /// `(filter) `, which leaves only the options whose name holds the text.
+    Filter,
+}
+
+impl CustomizePrompt {
+    /// Its name in a frame and in `customize-prompt`.
+    pub fn name(self) -> &'static str {
+        match self {
+            CustomizePrompt::Value => "value",
+            CustomizePrompt::Search => "search",
+            CustomizePrompt::Filter => "filter",
+        }
+    }
+
+    /// The prompt `name` stands for.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [CustomizePrompt::Value, CustomizePrompt::Search, CustomizePrompt::Filter]
+            .into_iter()
+            .find(|p| p.name() == name)
+    }
 }
 
 impl Mode {
@@ -5068,12 +5102,21 @@ pub enum CtrlReq {
     CustomizeNavigate(i32),
     /// Begin editing the selected option in customize-mode
     CustomizeEdit,
-    /// Update the edit buffer text in customize-mode
+    /// Replace the value being edited in customize-mode. Clients send
+    /// `CustomizeEditKey` and `CustomizeEditText` instead; older ones this.
     CustomizeEditUpdate(String),
-    /// Confirm the edit (apply value) in customize-mode
+    /// An editing key at the open customize-mode prompt, by name (`C-a`)
+    CustomizeEditKey(String),
+    /// Text typed or pasted at the open customize-mode prompt
+    CustomizeEditText(String),
+    /// Enter at the open customize-mode prompt
     CustomizeEditConfirm,
-    /// Cancel the edit in customize-mode
+    /// Close the open customize-mode prompt without using it
     CustomizeEditCancel,
+    /// Open the search or the filter prompt in customize-mode
+    CustomizePrompt(CustomizePrompt),
+    /// Repeat the last search in customize-mode
+    CustomizeSearchAgain(crate::choose_tree::SearchDir),
     /// Reset selected option to default in customize-mode
     CustomizeResetDefault,
     /// Set filter string in customize-mode

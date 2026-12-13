@@ -9238,149 +9238,41 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                 }
                 CtrlReq::CustomizeMode => {
-                    let options = crate::server::option_catalog::build_option_list(&app);
-                    app.mode = Mode::CustomizeMode {
-                        options,
-                        selected: 0,
-                        scroll_offset: 0,
-                        editing: false,
-                        edit_buffer: String::new(),
-                        edit_cursor: 0,
-                        filter: String::new(),
-                    };
+                    crate::customize::open(&mut app);
                     state_dirty = true;
                 }
                 CtrlReq::CustomizeNavigate(delta) => {
-                    if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, editing, .. } = app.mode {
-                        if !editing {
-                            let visible: Vec<usize> = options.iter().enumerate()
-                                .filter(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i)
-                                .collect();
-                            if !visible.is_empty() {
-                                let cur_pos = visible.iter().position(|&i| i == *selected).unwrap_or(0);
-                                let new_pos = if delta > 0 {
-                                    (cur_pos + delta as usize).min(visible.len() - 1)
-                                } else {
-                                    cur_pos.saturating_sub((-delta) as usize)
-                                };
-                                *selected = visible[new_pos];
-                                // Update scroll offset to keep selection visible
-                                if new_pos < *scroll_offset {
-                                    *scroll_offset = new_pos;
-                                } else if new_pos >= *scroll_offset + 20 {
-                                    *scroll_offset = new_pos.saturating_sub(19);
-                                }
-                            }
-                            state_dirty = true;
-                        }
-                    }
+                    state_dirty |= crate::customize::navigate(&mut app, delta);
                 }
                 CtrlReq::CustomizeEdit => {
-                    if let Mode::CustomizeMode { ref options, selected, ref mut editing, ref mut edit_buffer, ref mut edit_cursor, .. } = app.mode {
-                        if !*editing {
-                            if let Some((_, value, _)) = options.get(selected) {
-                                *edit_buffer = value.clone();
-                                *edit_cursor = edit_buffer.len();
-                                *editing = true;
-                                state_dirty = true;
-                            }
-                        }
-                    }
+                    state_dirty |= crate::customize::open_prompt(&mut app, crate::types::CustomizePrompt::Value);
+                }
+                CtrlReq::CustomizePrompt(prompt) => {
+                    state_dirty |= crate::customize::open_prompt(&mut app, prompt);
                 }
                 CtrlReq::CustomizeEditUpdate(text) => {
-                    if let Mode::CustomizeMode { editing, ref mut edit_buffer, ref mut edit_cursor, .. } = app.mode {
-                        if editing {
-                            *edit_buffer = text.clone();
-                            *edit_cursor = edit_buffer.len();
-                            state_dirty = true;
-                        }
-                    }
+                    state_dirty |= crate::customize::edit_update(&mut app, text);
+                }
+                CtrlReq::CustomizeEditKey(key) => {
+                    state_dirty |= crate::customize::edit_key(&mut app, &key);
+                }
+                CtrlReq::CustomizeEditText(text) => {
+                    state_dirty |= crate::customize::edit_text(&mut app, &text);
                 }
                 CtrlReq::CustomizeEditConfirm => {
-                    let pending = match &app.mode {
-                        Mode::CustomizeMode {
-                            options,
-                            selected,
-                            editing: true,
-                            edit_buffer,
-                            ..
-                        } => Some((options[*selected].0.clone(), edit_buffer.clone())),
-                        _ => None,
-                    };
-                    if let Some((name, value)) = pending {
-                        match options::apply_set_option(&mut app, &name, &value, true) {
-                            Ok(()) => {
-                                app.user_set_options.insert(name.clone());
-                                if let Mode::CustomizeMode {
-                                    ref mut options,
-                                    selected,
-                                    ref mut editing,
-                                    ..
-                                } = app.mode
-                                {
-                                    options[selected].1 = value;
-                                    *editing = false;
-                                }
-                            }
-                            Err(error) => {
-                                app.status_message = Some((
-                                    format!("set-option: {}", error),
-                                    Instant::now(),
-                                    None,
-                                ));
-                            }
-                        }
-                        state_dirty = true;
-                    }
+                    state_dirty |= crate::customize::submit(&mut app) != crate::customize::Submitted::Nothing;
                 }
                 CtrlReq::CustomizeEditCancel => {
-                    if let Mode::CustomizeMode { ref mut editing, ref mut edit_buffer, .. } = app.mode {
-                        if *editing {
-                            *editing = false;
-                            *edit_buffer = String::new();
-                            state_dirty = true;
-                        }
-                    }
+                    state_dirty |= crate::customize::cancel(&mut app);
                 }
                 CtrlReq::CustomizeResetDefault => {
-                    let pending = match &app.mode {
-                        Mode::CustomizeMode {
-                            options,
-                            selected,
-                            editing: false,
-                            ..
-                        } => option_catalog::default_for(&options[*selected].0)
-                            .map(|_| options[*selected].0.clone()),
-                        _ => None,
-                    };
-                    if let Some(name) = pending {
-                        options::reset_option_to_default(&mut app, &name);
-                        let value = options::get_option_value(&app, &name);
-                        if let Mode::CustomizeMode {
-                            ref mut options,
-                            selected,
-                            ..
-                        } = app.mode
-                        {
-                            options[selected].1 = value;
-                        }
-                        state_dirty = true;
-                    }
+                    state_dirty |= crate::customize::reset(&mut app).is_some();
                 }
                 CtrlReq::CustomizeFilter(text) => {
-                    if let Mode::CustomizeMode { ref mut filter, ref mut selected, ref mut scroll_offset, ref options, .. } = app.mode {
-                        *filter = text;
-                        // Reset selection to first matching option
-                        let first_match = options.iter().enumerate()
-                            .find(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                            .map(|(i, _)| i);
-                        if let Some(idx) = first_match {
-                            *selected = idx;
-                        }
-                        *scroll_offset = 0;
-                        state_dirty = true;
-                    }
+                    state_dirty |= crate::customize::set_filter(&mut app, text);
+                }
+                CtrlReq::CustomizeSearchAgain(dir) => {
+                    state_dirty |= crate::customize::search_again(&mut app, dir);
                 }
                 CtrlReq::RunCommand(cmd, resp) => {
                     let result = execute_command_string(&mut app, &cmd);

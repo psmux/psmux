@@ -1468,206 +1468,34 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             app.mode = Mode::Passthrough;
             Ok(false)
         }
-        Mode::CustomizeMode { ref options, selected: _, ref filter, editing, .. } => {
-            if editing {
+        Mode::CustomizeMode { prompt, .. } => {
+            use crate::choose_tree::SearchDir;
+            use crate::customize;
+            use crate::types::CustomizePrompt;
+            let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            if prompt.is_some() {
                 match key.code {
-                    KeyCode::Esc => {
-                        if let Mode::CustomizeMode { editing: ref mut e, edit_buffer: ref mut eb, .. } = app.mode {
-                            *e = false;
-                            *eb = String::new();
-                        }
-                    }
-                    KeyCode::Enter => {
-                        let pending = match &app.mode {
-                            Mode::CustomizeMode { options, selected, edit_buffer, .. } => {
-                                Some((options[*selected].0.clone(), edit_buffer.clone()))
-                            }
-                            _ => None,
-                        };
-                        if let Some((name, value)) = pending {
-                            match crate::server::options::apply_set_option(
-                                app, &name, &value, true,
-                            ) {
-                                Ok(()) => {
-                                    app.user_set_options.insert(name.clone());
-                                    if let Mode::CustomizeMode {
-                                        ref mut options,
-                                        selected,
-                                        ref mut editing,
-                                        ..
-                                    } = app.mode
-                                    {
-                                        options[selected].1 = value;
-                                        *editing = false;
-                                    }
-                                }
-                                Err(error) => {
-                                    app.status_message = Some((
-                                        format!("set-option: {}", error),
-                                        Instant::now(),
-                                        None,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        if let Mode::CustomizeMode { ref mut edit_buffer, ref mut edit_cursor, .. } = app.mode {
-                            if *edit_cursor > 0 {
-                                edit_buffer.remove(*edit_cursor - 1);
-                                *edit_cursor -= 1;
-                            }
-                        }
-                    }
-                    KeyCode::Left => {
-                        if let Mode::CustomizeMode { ref mut edit_cursor, .. } = app.mode {
-                            *edit_cursor = edit_cursor.saturating_sub(1);
-                        }
-                    }
-                    KeyCode::Right => {
-                        if let Mode::CustomizeMode { ref mut edit_cursor, ref edit_buffer, .. } = app.mode {
-                            if *edit_cursor < edit_buffer.len() { *edit_cursor += 1; }
-                        }
-                    }
-                    KeyCode::Char(c) => {
-                        if let Mode::CustomizeMode { ref mut edit_buffer, ref mut edit_cursor, .. } = app.mode {
-                            edit_buffer.insert(*edit_cursor, c);
-                            *edit_cursor += 1;
-                        }
-                    }
-                    _ => {}
+                    KeyCode::Esc => { customize::cancel(app); }
+                    KeyCode::Enter => { customize::submit(app); }
+                    KeyCode::Char(c) if plain => { customize::edit_text(app, c.encode_utf8(&mut [0u8; 4])); }
+                    _ => { customize::edit_key(app, &crate::config::format_key_binding(&(key.code, key.modifiers))); }
                 }
             } else {
-                let _visible_count = options.iter()
-                    .filter(|(name, _, _)| filter.is_empty() || name.contains(filter.as_str()))
-                    .count();
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => { app.mode = Mode::Passthrough; }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, .. } = app.mode {
-                            let visible: Vec<usize> = options.iter().enumerate()
-                                .filter(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i)
-                                .collect();
-                            if let Some(cur_pos) = visible.iter().position(|&i| i == *selected) {
-                                if cur_pos > 0 {
-                                    *selected = visible[cur_pos - 1];
-                                    if cur_pos - 1 < *scroll_offset {
-                                        *scroll_offset = cur_pos - 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, .. } = app.mode {
-                            let visible: Vec<usize> = options.iter().enumerate()
-                                .filter(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i)
-                                .collect();
-                            if let Some(cur_pos) = visible.iter().position(|&i| i == *selected) {
-                                if cur_pos + 1 < visible.len() {
-                                    *selected = visible[cur_pos + 1];
-                                    if cur_pos + 1 >= *scroll_offset + 20 {
-                                        *scroll_offset = (cur_pos + 1).saturating_sub(19);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if let Mode::CustomizeMode { ref options, selected, ref mut editing, ref mut edit_buffer, ref mut edit_cursor, .. } = app.mode {
-                            if let Some((_, value, _)) = options.get(selected) {
-                                *edit_buffer = value.clone();
-                                *edit_cursor = edit_buffer.len();
-                                *editing = true;
-                            }
-                        }
-                    }
-                    KeyCode::Char('d') => {
-                        let pending = match &app.mode {
-                            Mode::CustomizeMode { options, selected, .. } => {
-                                crate::server::option_catalog::default_for(
-                                    &options[*selected].0,
-                                )
-                                .map(|_| options[*selected].0.clone())
-                            }
-                            _ => None,
-                        };
-                        if let Some(name) = pending {
-                            crate::server::options::reset_option_to_default(app, &name);
-                            let value = crate::server::options::get_option_value(app, &name);
-                            if let Mode::CustomizeMode {
-                                ref mut options,
-                                selected,
-                                ..
-                            } = app.mode
-                            {
-                                options[selected].1 = value;
-                            }
-                        }
-                    }
-                    KeyCode::Char('/') => {
-                        // Enter filter mode via command prompt (simplified: clear filter or apply)
-                        if let Mode::CustomizeMode { ref mut filter, ref mut scroll_offset, ref mut selected, .. } = app.mode {
-                            if !filter.is_empty() {
-                                // Toggle filter off
-                                *filter = String::new();
-                                *scroll_offset = 0;
-                                *selected = 0;
-                            }
-                            // If filter is empty, we would need a mini prompt; for now users
-                            // use the server path for full filter support
-                        }
-                    }
-                    KeyCode::PageUp => {
-                        if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, .. } = app.mode {
-                            let visible: Vec<usize> = options.iter().enumerate()
-                                .filter(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i).collect();
-                            if let Some(cur_pos) = visible.iter().position(|&i| i == *selected) {
-                                let new_pos = cur_pos.saturating_sub(20);
-                                *selected = visible[new_pos];
-                                *scroll_offset = new_pos;
-                            }
-                        }
-                    }
-                    KeyCode::PageDown => {
-                        if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, .. } = app.mode {
-                            let visible: Vec<usize> = options.iter().enumerate()
-                                .filter(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i).collect();
-                            if let Some(cur_pos) = visible.iter().position(|&i| i == *selected) {
-                                let new_pos = (cur_pos + 20).min(visible.len().saturating_sub(1));
-                                *selected = visible[new_pos];
-                                if new_pos >= *scroll_offset + 20 {
-                                    *scroll_offset = new_pos.saturating_sub(19);
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Home | KeyCode::Char('g') => {
-                        if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, .. } = app.mode {
-                            let first = options.iter().enumerate()
-                                .find(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i);
-                            if let Some(idx) = first { *selected = idx; *scroll_offset = 0; }
-                        }
-                    }
-                    KeyCode::End | KeyCode::Char('G') => {
-                        if let Mode::CustomizeMode { ref options, ref mut selected, ref filter, ref mut scroll_offset, .. } = app.mode {
-                            let last = options.iter().enumerate()
-                                .filter(|(_, (name, _, _))| filter.is_empty() || name.contains(filter.as_str()))
-                                .map(|(i, _)| i).last();
-                            if let Some(idx) = last {
-                                *selected = idx;
-                                let visible_len = options.iter()
-                                    .filter(|(name, _, _)| filter.is_empty() || name.contains(filter.as_str()))
-                                    .count();
-                                *scroll_offset = visible_len.saturating_sub(20);
-                            }
-                        }
-                    }
+                    KeyCode::Up | KeyCode::Char('k') => { customize::navigate(app, -1); }
+                    KeyCode::Down | KeyCode::Char('j') => { customize::navigate(app, 1); }
+                    KeyCode::PageUp => { customize::navigate(app, -20); }
+                    KeyCode::PageDown => { customize::navigate(app, 20); }
+                    KeyCode::Home | KeyCode::Char('g') => { customize::navigate(app, i32::MIN); }
+                    KeyCode::End | KeyCode::Char('G') => { customize::navigate(app, i32::MAX); }
+                    KeyCode::Enter => { customize::open_prompt(app, CustomizePrompt::Value); }
+                    KeyCode::Char('d') => { customize::reset(app); }
+                    KeyCode::Char('/') => { customize::open_prompt(app, CustomizePrompt::Search); }
+                    KeyCode::Char('f') => { customize::open_prompt(app, CustomizePrompt::Filter); }
+                    KeyCode::Char('c') => { customize::set_filter(app, String::new()); }
+                    KeyCode::Char('n') => { customize::search_again(app, SearchDir::Forward); }
+                    KeyCode::Char('N') => { customize::search_again(app, SearchDir::Backward); }
                     _ => {}
                 }
             }
