@@ -307,10 +307,12 @@ pub(super) fn auto_rename_windows(app: &mut AppState) -> bool {
             let auto_rename =
                 crate::server::options::win_flag(win, "automatic-rename", global_auto_rename);
             if !auto_rename && !allow_rename { continue; }
-            let last_output = win.last_output_time;
+            // #1162: unseen output counts too (see window_name_check_due_for).
+                let due = crate::tree::active_pane(&win.root, &win.active_path)
+                    .is_some_and(|p| helpers::window_name_check_due_for(win, p.last_title_check));
             if let Some(p) = crate::tree::active_pane_mut(&mut win.root, &win.active_path) {
                 if p.dead { continue; }
-                if !helpers::window_name_check_due(last_output, p.last_title_check, 1000) { continue; }
+                if !due { continue; }
                 p.last_title_check = std::time::Instant::now();
                 if p.child_pid.is_none() {
                     p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);

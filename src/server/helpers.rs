@@ -766,6 +766,17 @@ pub(crate) fn window_name_check_due(
     last_check.elapsed().as_millis() >= throttle_ms
 }
 
+/// `window_name_check_due` for a window, also counting output the activity
+/// check has not seen yet: `last_output_time` only moves when
+/// `check_window_activity` runs (a frame request, or once a second), so on its
+/// own it made a rename wait up to a second longer than the throttle (#1162).
+pub(crate) fn window_name_check_due_for(win: &Window, last_check: std::time::Instant) -> bool {
+    if last_check.elapsed().as_millis() < 1000 {
+        return false;
+    }
+    win.last_output_time > last_check || window_data_version(win) != win.last_seen_version
+}
+
 /// Is a window's name check owed now? The same conditions the rename loop
 /// applies before its process table walk, without the walk, so the server
 /// loop can ask this every second.
@@ -775,8 +786,8 @@ pub(crate) fn window_name_check_due(
 /// once and then waits (nvim at startup, the shell prompt after nvim exits)
 /// left no later trigger, so the name stayed stale until the next output,
 /// usually the next key press (#1162). tmux queues a timer for the skipped
-/// check (names.c `name_time_callback`); the server's one second tick asks
-/// this instead.
+/// check (names.c `name_time_callback`); the server loop asks this on every
+/// iteration instead (a few atomic loads per window, no process walk).
 pub(crate) fn window_name_check_pending(app: &AppState) -> bool {
     if app.mode.in_copy() {
         return false;
@@ -790,7 +801,7 @@ pub(crate) fn window_name_check_pending(app: &AppState) -> bool {
             return false;
         }
         crate::tree::active_pane(&w.root, &w.active_path)
-            .is_some_and(|p| !p.dead && window_name_check_due(w.last_output_time, p.last_title_check, 1000))
+            .is_some_and(|p| !p.dead && window_name_check_due_for(w, p.last_title_check))
     })
 }
 

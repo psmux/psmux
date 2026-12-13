@@ -113,3 +113,20 @@ fn allow_rename_on_still_takes_the_title() {
     assert!(crate::server::auto_rename_windows(&mut app));
     assert_eq!(app.windows[0].name, "Far Title");
 }
+
+#[test]
+fn output_the_activity_check_has_not_seen_counts() {
+    // last_output_time only moves when check_window_activity runs, up to a
+    // second late. New pane data (its data version) must count on its own.
+    let mut app = app_with_pane();
+    app.automatic_rename = true;
+    set_times(&mut app, 5000, 1500);
+    app.windows[0].last_seen_version = super::window_data_version(&app.windows[0]);
+    assert!(!super::window_name_check_pending(&app), "nothing new yet");
+    {
+        let win = &app.windows[0];
+        let p = crate::tree::active_pane(&win.root, &win.active_path).expect("pane");
+        p.data_version.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    assert!(super::window_name_check_pending(&app), "the pane printed since the last check");
+}
