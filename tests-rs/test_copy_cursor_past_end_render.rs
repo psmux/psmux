@@ -36,7 +36,7 @@ fn leaf(cursor: (u16, u16)) -> LayoutJson {
         active: true, copy_mode: true, scroll_offset: 0, view_offset: 0,
         sel_start_row: None, sel_start_col: None, sel_end_row: None, sel_end_col: None,
         sel_mode: None, copy_cursor_row: Some(cursor.0), copy_cursor_col: Some(cursor.1),
-        content, rows_v2: Vec::new(), title: None, clock: false, copy_hl: Vec::new(), images: vec![],
+        content, rows_v2: Vec::new(), title: None, border_label: None, clock: false, copy_hl: Vec::new(), images: vec![],
     }
 }
 
