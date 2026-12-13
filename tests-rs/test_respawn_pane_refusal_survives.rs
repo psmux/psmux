@@ -386,8 +386,9 @@ fn both_respawn_arms_report_the_error_to_the_requesting_client() {
 ///   * `capture_active_pane_*` — every user-reachable miss (no such pane, a
 ///     poisoned parser lock) already returns `Ok(None)`; the `io::Result` is
 ///     vestigial. NOT user-reachable.
-///   * `dump_layout_json*` / `list_windows_json*` / `list_tree_json` —
-///     `serde_json` on plain owned structs. NOT user-reachable.
+///   * `dump_layout_json*` / `list_windows_json*` / `list_tree_json` /
+///     `list_tree_rows_json`: `serde_json` on plain owned structs. NOT
+///     user-reachable.
 ///   * `refresh_program_status_tabs` — its only fallible operation delegates
 ///     to `list_windows_json_with_tabs` above. NOT user-reachable.
 ///   * `send_{text,key,bytes,paste}_to_active` — every branch swallows its
@@ -410,6 +411,7 @@ fn every_question_mark_in_the_event_loop_is_a_classified_one() {
         "list_windows_json_with_tabs",
         "refresh_program_status_tabs",
         "list_tree_json",
+        "list_tree_rows_json",
         "send_text_to_active",
         "send_key_to_active",
         "send_bytes_to_active",
