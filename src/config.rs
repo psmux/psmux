@@ -1362,7 +1362,8 @@ pub(crate) fn is_config_directive(l: &str) -> bool {
 }
 
 /// Whether a startup config option line kept for the source job is also
-/// applied at once (#1164): a plain `set`/`setw` without `-a`.
+/// applied at once (#1164): a plain `set`/`setw` without `-a` or `-o` of an
+/// option that only changes how psmux draws (draw_only_option).
 ///
 /// tmux runs the whole config before the first client's command (cfg.c
 /// start_cfg holds that client), so its first frame already has the config's
@@ -1374,6 +1375,9 @@ pub(crate) fn is_config_directive(l: &str) -> bool {
 /// applied now for the first frame and still runs again in file order in the
 /// job, which leaves the final state exactly as before. A warm standby's
 /// own boot does the same: it applies every option line of the config.
+/// Only drawing options go early: a user option, an environment or a
+/// behaviour option keeps tmux's order (#886), so a run-shell script or an
+/// if-shell condition still sees exactly what the lines before it made.
 /// `-a` appends, so applying it twice would double the value, and `-o` sets
 /// only an unset option, so applied first it would win over a value an
 /// earlier run-shell script sets: both wait for their turn in the job.
@@ -1401,7 +1405,24 @@ fn startup_option_applies_early(l: &str) -> bool {
         }
         i += 1;
     }
-    true
+    flags.get(i).is_some_and(|name| draw_only_option(name))
+}
+
+/// An option whose only effect is how the client draws: the status line,
+/// the window list in it, pane borders, messages and the other styles and
+/// colours. The first frame needs these; nothing a command runs reads them.
+fn draw_only_option(name: &str) -> bool {
+    if name.starts_with('@') {
+        return false;
+    }
+    name.ends_with("-style")
+        || name.ends_with("-format")
+        || name.ends_with("-colour")
+        || name.ends_with("-color")
+        || name.starts_with("status")
+        || name.starts_with("window-status")
+        || name.starts_with("pane-border")
+        || name.starts_with("message")
 }
 
 /// Apply one kept startup option line now (startup_option_applies_early),

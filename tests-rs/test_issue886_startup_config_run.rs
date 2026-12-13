@@ -323,9 +323,9 @@ fn issue1164_applying_early_writes_no_warnings_twice() {
 fn issue1164_appends_and_only_if_unset_wait_for_their_turn() {
     let mut app = AppState::new("s".to_string());
     let before = app.status_right.clone();
-    startup_parse(&mut app, "run-shell 'exit 0'\nset -ga status-right X\nset -go @only first\n");
+    startup_parse(&mut app, "run-shell 'exit 0'\nset -ga status-right X\nset -go status-left first\n");
     assert_eq!(app.status_right, before, "an append applied twice would double");
-    assert!(app.user_options.get("@only").is_none(), "-o waits so an earlier script can win");
+    assert_ne!(app.status_left, "first", "-o waits so an earlier script can win");
     assert_eq!(kept_lines(&app).len(), 3);
 }
 
@@ -345,6 +345,29 @@ fn issue1164_only_set_and_setw_apply_early() {
     assert!(!startup_option_applies_early("source-file ~/x.conf"));
     // A -t value that looks like flags is a value, not -a.
     assert!(startup_option_applies_early("set -t -abc -g status-left x"));
+    // Only options that change how psmux draws: a user option, the mouse or
+    // the shell keep tmux's order (#886), so a script sees the lines before it.
+    assert!(startup_option_applies_early("set -g pane-active-border-style fg=colour240"));
+    assert!(startup_option_applies_early("setw -g window-status-current-format '#I'"));
+    assert!(startup_option_applies_early("set -g display-panes-colour red"));
+    assert!(startup_option_applies_early("set -g status off"));
+    assert!(!startup_option_applies_early("set -g @after on"));
+    assert!(!startup_option_applies_early("set -g mouse on"));
+    assert!(!startup_option_applies_early("set -g default-shell pwsh"));
+    assert!(!startup_option_applies_early("set -g prefix C-a"));
+}
+
+#[test]
+fn issue1164_a_user_option_after_a_run_shell_still_waits_for_it() {
+    // tests/test_issue886_startup_config_run.ps1 C: tmux sets @after only
+    // once the shell is done.
+    let mut app = AppState::new("s".to_string());
+    let mouse_default = app.mouse_enabled;
+    let flip = if mouse_default { "off" } else { "on" };
+    startup_parse(&mut app, &format!("run-shell 'exit 0'\nset -g @after on\nset -g mouse {}\n", flip));
+    assert!(app.user_options.get("@after").is_none());
+    assert_eq!(app.mouse_enabled, mouse_default, "a behaviour option waits too");
+    assert_eq!(kept_lines(&app).len(), 3);
 }
 
 #[test]
