@@ -166,6 +166,8 @@ function Invoke-Capture([string]$name, [string]$session) {
         FirstByteMs = $r.FirstMs
         FirstGreenMs = $(if ($firstGreen.Count) { $firstGreen[0].Ms } else { -1 })
         FirstConfMs = $(if ($firstConf.Count) { $firstConf[0].Ms } else { -1 })
+        # The first status line drawn at all, in either colour.
+        FirstFrameMs = @(@($firstGreen + $firstConf) | ForEach-Object { $_.Ms } | Sort-Object | Select-Object -First 1)[0]
         GreenChunks = $greenChunks.Count
         GreenFrames = 0
         Backgrounds = $distinct
@@ -222,9 +224,10 @@ for ($run = 1; $run -le $Runs; $run++) {
 }
 
 function Get-Median($xs) { $s = @($xs | Sort-Object); if ($s.Count -eq 0) { return -1 }; return $s[[int][Math]::Floor($s.Count / 2)] }
-Write-Host "`n  launch to first colour235 status (median of $Runs): cold $(Get-Median ($cold | % FirstConfMs)) ms, warm $(Get-Median ($warm | % FirstConfMs)) ms"
+Write-Host "`n  launch to first status frame    (median of $Runs): cold $(Get-Median ($cold | % FirstFrameMs)) ms, warm $(Get-Median ($warm | % FirstFrameMs)) ms"
+Write-Host "  launch to first colour235 status (median of $Runs): cold $(Get-Median ($cold | % FirstConfMs)) ms, warm $(Get-Median ($warm | % FirstConfMs)) ms"
 Write-Host "  launch to first byte          (median of $Runs): cold $(Get-Median ($cold | % FirstByteMs)) ms, warm $(Get-Median ($warm | % FirstByteMs)) ms"
-Write-Host "  TIMING cold_conf=$(($cold | % FirstConfMs) -join ',') warm_conf=$(($warm | % FirstConfMs) -join ',') cold_first=$(($cold | % FirstByteMs) -join ',') warm_first=$(($warm | % FirstByteMs) -join ',')"
+Write-Host "  TIMING cold_frame=$(($cold | % FirstFrameMs) -join ',') warm_frame=$(($warm | % FirstFrameMs) -join ',') cold_conf=$(($cold | % FirstConfMs) -join ',') warm_conf=$(($warm | % FirstConfMs) -join ',') cold_first=$(($cold | % FirstByteMs) -join ',') warm_first=$(($warm | % FirstByteMs) -join ',')"
 
 Stop-AllServers
 if ($null -ne $backup) { Set-Content -Path $confPath -Value $backup -NoNewline } else { Remove-Item $confPath -EA SilentlyContinue }
