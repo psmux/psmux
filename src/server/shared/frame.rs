@@ -292,8 +292,10 @@ pub(crate) fn push(app: &mut AppState, lp: &mut SessionLoop) -> io::Result<()> {
 
 /// automatic-rename / allow-rename, copied from the DumpState arm. True when
 /// a window name changed.
-fn auto_rename_windows(app: &mut AppState) -> bool {
+pub(super) fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
+    // Out of `app` for the loop, which borrows the windows (#1162).
+    let mut named_from_child = std::mem::take(&mut app.auto_named_from_child);
     let in_copy = app.mode.in_copy();
     let global_auto_rename = app.automatic_rename;
     let allow_rename = app.allow_rename;
@@ -307,17 +309,30 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
             let auto_rename =
                 crate::server::options::win_flag(win, "automatic-rename", global_auto_rename);
             if !auto_rename && !allow_rename { continue; }
-            let last_output = win.last_output_time;
+            // #1162: unseen output counts too (see window_name_check_due_for).
+                let due = crate::tree::active_pane(&win.root, &win.active_path)
+                    .is_some_and(|p| helpers::window_name_check_due_for(win, p.last_title_check));
             if let Some(p) = crate::tree::active_pane_mut(&mut win.root, &win.active_path) {
                 if p.dead { continue; }
-                if !helpers::window_name_check_due(last_output, p.last_title_check, 1000) { continue; }
-                p.last_title_check = std::time::Instant::now();
+                if !due { continue; }
+                let now = std::time::Instant::now();
+                p.last_title_check = now;
+                // #1162: date the check by the process table it reads
+                // (see the same block in server/mod.rs).
+                let table_at = crate::platform::process_info::process_table_stamp();
                 if p.child_pid.is_none() {
                     p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);
                 }
                 let new_name = if auto_rename {
                     if let Some(pid) = p.child_pid {
-                        match crate::platform::process_info::get_foreground_process_name(pid) {
+                        let found = crate::platform::process_info::get_foreground_process_name(pid);
+                        p.last_title_check = helpers::name_check_dated_by_table(now, table_at);
+                        // No child: keep the name (#229) unless it came from a
+                        // child that has now exited (#1162).
+                        match helpers::auto_rename_answer(
+                            &mut named_from_child, p.id, found,
+                            || crate::platform::process_info::get_process_name(pid),
+                        ) {
                             Some(name) => name,
                             None => continue,
                         }
@@ -348,6 +363,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
             }
         }
     }
+    app.auto_named_from_child = named_from_child;
     changed
 }
 

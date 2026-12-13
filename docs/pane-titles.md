@@ -71,9 +71,11 @@ select-pane -T "build output"
 select-pane -T ""
 ```
 
-### `allow-rename` (default: `on`)
+### `allow-rename` (default: `off`)
 
-Controls whether programs can rename the **window** (not the pane) via escape sequences. This is separate from `allow-set-title` which controls the pane title.
+Controls whether programs can rename the **window** (not the pane). When on, the title a program sets (OSC 0/2, which is what `SetConsoleTitle` produces through ConPTY, so Far Manager's title or PowerShell's own `C:\Program Files\PowerShell\7\pwsh.exe`) becomes the window name. This is separate from `allow-set-title` which controls the pane title.
+
+The default is off, as in tmux, so with `automatic-rename off` a window keeps the name it was given (#1162). Before #1162 it was on, and the console title replaced the window name a second after start.
 
 ## Controlling PowerShell's Title Behavior
 

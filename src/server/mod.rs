@@ -673,6 +673,8 @@ fn ensure_session_registry_files(app: &AppState) {
 /// 14.5 ms of a 100 ms warm launch to prompt.
 fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
+    // Out of `app` for the loop, which borrows the windows (#1162).
+    let mut named_from_child = std::mem::take(&mut app.auto_named_from_child);
     {
         let in_copy = app.mode.in_copy();
         let global_auto_rename = app.automatic_rename;
@@ -691,7 +693,9 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                 let auto_rename =
                     crate::server::options::win_flag(win, "automatic-rename", global_auto_rename);
                 if !auto_rename && !allow_rename { continue; }
-                let last_output = win.last_output_time;
+                // #1162: unseen output counts too (see window_name_check_due_for).
+                let due = crate::tree::active_pane(&win.root, &win.active_path)
+                    .is_some_and(|p| helpers::window_name_check_due_for(win, p.last_title_check));
                 if let Some(p) = crate::tree::active_pane_mut(&mut win.root, &win.active_path) {
                     if p.dead { continue; }
                     // tmux names.c:66: no output since the last
@@ -699,24 +703,32 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                     // process table walk is skipped. Without this
                     // the #658 idle floor made every attached
                     // client cost one walk per window per second.
-                    if !helpers::window_name_check_due(last_output, p.last_title_check, 1000) { continue; }
-                    p.last_title_check = std::time::Instant::now();
+                    if !due { continue; }
+                    let now = std::time::Instant::now();
+                    p.last_title_check = now;
+                    // #1162: the process table this lookup reads may predate
+                    // the output that made the check due (the render path
+                    // serves the old table and refreshes behind it). Date
+                    // the check by that table, so a check made on a stale
+                    // table stays owed and runs again once the refresh has
+                    // landed, at most every 100 ms.
+                    let table_at = crate::platform::process_info::process_table_stamp();
                     if p.child_pid.is_none() {
                         p.child_pid = crate::platform::mouse_inject::get_child_pid(&*p.child);
                     }
                     let new_name = if auto_rename {
                         // automatic-rename: use foreground process name
                         if let Some(pid) = p.child_pid {
-                            match crate::platform::process_info::get_foreground_process_name(pid) {
+                            let found = crate::platform::process_info::get_foreground_process_name(pid);
+                            p.last_title_check = helpers::name_check_dated_by_table(now, table_at);
+                            // No child: keep the name (#229) unless it came from a
+                            // child that has now exited (#1162).
+                            match helpers::auto_rename_answer(
+                                &mut named_from_child, p.id, found,
+                                || crate::platform::process_info::get_process_name(pid),
+                            ) {
                                 Some(name) => name,
-                                None => {
-                                    // No foreground child found.  Keep the current
-                                    // window name to avoid flashing to the shell
-                                    // name before a child process spawns (#229).
-                                    // Once a child appears, auto-rename will pick
-                                    // it up on the next tick.
-                                    continue;
-                                }
+                                None => continue,
                             }
                         } else if allow_rename && !p.title.is_empty() {
                             p.title.clone()
@@ -750,6 +762,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
             }
         }
     }
+    app.auto_named_from_child = named_from_child;
     changed
 }
 
@@ -3783,6 +3796,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
             for event in &alerts.hooks {
                 crate::commands::fire_hooks(&mut app, event);
             }
+        }
+        // A name check skipped by the throttle is owed now (#1162).
+        if !auto_rename_owed && helpers::window_name_check_pending(&app) {
+            auto_rename_owed = true;
         }
         // A paste waiting for a busy clipboard: finish it once the read is
         // done or overdue, then release what was held behind it.

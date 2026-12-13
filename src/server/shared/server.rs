@@ -1228,6 +1228,11 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
             crate::commands::fire_hooks(app, event);
         }
     }
+    // A name check skipped by the throttle is owed now (#1162).
+    if helpers::window_name_check_pending(app) && super::frame::auto_rename_windows(app) {
+        lp.meta_dirty = true;
+        lp.state_dirty = true;
+    }
     if lp.last_registry_check.elapsed() >= Duration::from_secs(5) {
         lp.last_registry_check = Instant::now();
         ensure_session_registry_files(app);

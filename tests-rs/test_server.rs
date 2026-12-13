@@ -141,7 +141,7 @@ fn warm_server_is_allowed_for_normal_sessions() {
 fn get_option_allow_rename() {
     let app = AppState::new("test".to_string());
     let val = super::options::get_option_value(&app, "allow-rename");
-    assert_eq!(val, "on");
+    assert_eq!(val, "off", "tmux's default (#1162)");
 }
 
 #[test]
