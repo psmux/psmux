@@ -1362,6 +1362,81 @@ pub(crate) fn is_config_directive(l: &str) -> bool {
     HEADS.iter().any(|h| l.starts_with(h))
 }
 
+/// Whether a startup config option line kept for the source job is also
+/// applied at once (#1164): a plain `set`/`setw` without `-a` or `-o` of an
+/// option that only changes how psmux draws (draw_only_option).
+///
+/// tmux runs the whole config before the first client's command (cfg.c
+/// start_cfg holds that client), so its first frame already has the config's
+/// status-style. psmux keeps every line after the config's first command for
+/// the source job (#842), which runs once the server loop is up, so a config
+/// with a `run-shell` above its colours drew the first frames in the default
+/// colours (bg=green) and switched half a second later. Setting such an
+/// option a second time is the same as setting it once, so the line is
+/// applied now for the first frame and still runs again in file order in the
+/// job, which leaves the final state exactly as before. A warm standby's
+/// own boot does the same: it applies every option line of the config.
+/// Only drawing options go early: a user option, an environment or a
+/// behaviour option keeps tmux's order (#886), so a run-shell script or an
+/// if-shell condition still sees exactly what the lines before it made.
+/// `-a` appends, so applying it twice would double the value, and `-o` sets
+/// only an unset option, so applied first it would win over a value an
+/// earlier run-shell script sets: both wait for their turn in the job.
+fn startup_option_applies_early(l: &str) -> bool {
+    let words = crate::commands::parse_command_line(l);
+    let Some((name, args)) = words.split_first() else { return false };
+    let table = match name.as_str() {
+        "set" | "set-option" => "set-option",
+        "setw" | "set-window-option" => "set-window-option",
+        _ => return false,
+    };
+    let flags = crate::cli::expand_flag_clusters(table, args);
+    let mut i = 0;
+    while i < flags.len() {
+        let f = flags[i].as_str();
+        if f == "--" || !f.starts_with('-') || f.len() != 2 {
+            break;
+        }
+        let c = f.chars().nth(1).unwrap_or(' ');
+        if c == 'a' || c == 'o' {
+            return false;
+        }
+        if crate::cli::flag_takes_value(table, c) {
+            i += 1;
+        }
+        i += 1;
+    }
+    flags.get(i).is_some_and(|name| draw_only_option(name))
+}
+
+/// An option whose only effect is how the client draws: the status line,
+/// the window list in it, pane borders, messages and the other styles and
+/// colours. The first frame needs these; nothing a command runs reads them.
+fn draw_only_option(name: &str) -> bool {
+    if name.starts_with('@') {
+        return false;
+    }
+    name.ends_with("-style")
+        || name.ends_with("-format")
+        || name.ends_with("-colour")
+        || name.ends_with("-color")
+        || name.starts_with("status")
+        || name.starts_with("window-status")
+        || name.starts_with("pane-border")
+        || name.starts_with("message")
+}
+
+/// Apply one kept startup option line now (startup_option_applies_early),
+/// outside the deferral and without warnings: the job reports any when the
+/// line runs again in its turn.
+fn apply_option_early(app: &mut AppState, l: &str) {
+    let defer = app.source_defer.take();
+    let warnings = std::mem::take(&mut app.config_warnings);
+    parse_config_line(app, l);
+    app.config_warnings = warnings;
+    app.source_defer = defer;
+}
+
 /// Whether a runtime source has reached its first command, so every line from
 /// here on is kept for the source job (issue #842).
 fn source_deferring(app: &AppState) -> bool {
@@ -1474,6 +1549,9 @@ pub fn parse_config_line(app: &mut AppState, line: &str) {
     if source_deferring(app) {
         let line = app.config_warn_line;
         if is_config_directive(l) && !run_shell_in_job(l) {
+            if in_startup_load() && startup_option_applies_early(l) {
+                apply_option_early(app, l);
+            }
             defer_line(app, line, crate::types::DeferredKind::Directive(l.to_string()));
         } else {
             let cmd = l.split_whitespace().next().unwrap_or("");
