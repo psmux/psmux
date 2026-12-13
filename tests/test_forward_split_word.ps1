@@ -192,8 +192,11 @@ try {
 } finally {
     if ($script:Isolated) {
         [void](P @('kill-server'))
-        $gone = Wait-Until { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath }).Count -eq 0 } 10000
-        Check $gone "no process of this binary is left after kill-server"
+        # Only processes of this test's own namespace count: a warm standby
+        # another suite left in the default namespace is not this test's.
+        $own = " -L $Namespace "
+        $gone = Wait-Until { @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $ExePath -and "$($_.CommandLine) ".Contains($own) }).Count -eq 0 } 10000
+        Check $gone "no process of namespace $Namespace is left after kill-server"
     }
     foreach ($name in $Original.Keys) {
         if ($null -eq $Original[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
