@@ -449,16 +449,23 @@ if ($perfWhy) {
     $plines | ForEach-Object { Write-Host $_ }
 }
 
-# The shards are idle now: save them so they give their RAM and CPU back to
-# the host (a later sweep restores their 'clean' checkpoint anyway). Their
-# network adapters are reconnected first so a saved shard resumes normally.
+# The shards are idle now: put each back on its 'clean' checkpoint. That gives
+# RAM and CPU back to the host and resets the checkpoint's .avhdx diff, which a
+# sweep grows by 8 to 13 GB per VM (saving the VM instead kept that diff plus a
+# RAM state file on disk).
 if (-not $KeepRunning) {
-    foreach ($vm in $VMNames) {
+    foreach ($vm in ($VMNames + @($pvm) | Where-Object { $_ } | Select-Object -Unique)) {
         try {
-            if (-not $KeepNetwork) { Get-VMNetworkAdapter -VMName $vm | Where-Object { -not $_.SwitchName } | Connect-VMNetworkAdapter -SwitchName 'Default Switch' -ErrorAction SilentlyContinue }
-            if ((Get-VM -Name $vm).State -eq 'Running') { Save-VM -Name $vm }
-            Say "$vm saved (idle after the sweep)"
-        } catch { Say "$vm could not be saved: $($_.Exception.Message)" }
+            if (Get-VMSnapshot -VMName $vm -Name 'clean' -ErrorAction SilentlyContinue) {
+                # Off first: a running VM resumes after a restore and grows a new diff.
+                Stop-VM -Name $vm -TurnOff -Force -ErrorAction SilentlyContinue
+                Restore-VMSnapshot -VMName $vm -Name 'clean' -Confirm:$false -ErrorAction Stop
+                Say "$vm restored to clean (idle after the sweep)"
+            } else {
+                Stop-VM -Name $vm -Force -ErrorAction SilentlyContinue
+                Say "$vm has no clean checkpoint; turned off"
+            }
+        } catch { Say "$vm could not be restored: $($_.Exception.Message)" }
     }
 }
 if ($failed.Count -or $missing.Count) { exit 1 } else { exit 0 }

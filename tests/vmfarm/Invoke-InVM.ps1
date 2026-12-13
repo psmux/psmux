@@ -149,6 +149,18 @@ try {
     Copy-Item -FromSession $s -Path "$gwork\*" -Destination $OutDir -Recurse -Force -Exclude 'bin'
 } finally { Remove-PSSession $s }
 } finally {
+    # Never leave a VM on a dirty diff: every run writes its changes into the
+    # checkpoint's .avhdx (up to 12 GB a run), so put it back to clean here,
+    # whether the run passed, failed, timed out or was interrupted.
+    if (-not $KeepState -and (Get-VMSnapshot -VMName $VMName -Name clean -ErrorAction SilentlyContinue)) {
+        try {
+            Set-FarmJobStatus -Job $Job -VM $VMName -What 'restoring clean checkpoint (teardown)'
+            # Turn off first: restoring a running VM resumes it, and it keeps
+            # writing a new diff. Restored while off, it stays Saved at ~4 MB.
+            Stop-VM -Name $VMName -TurnOff -Force -ErrorAction SilentlyContinue
+            Restore-VMSnapshot -VMName $VMName -Name clean -Confirm:$false -ErrorAction Stop
+        } catch { Write-Warning "teardown restore of $VMName failed: $($_.Exception.Message)" }
+    }
     Exit-FarmVM $lease
     Clear-FarmJobStatus -Job $Job
 }

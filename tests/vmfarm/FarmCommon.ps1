@@ -3,6 +3,16 @@
 # Everything talks to the guests over PowerShell Direct (VMBus), so the VMs
 # need no network configuration and no WinRM. Requires an elevated host shell.
 
+# A shell (Git Bash) may put a folder holding an extensionless `git` sh script
+# ahead of git.exe on PATH (hooks's shim\sh). PowerShell resolves `git` to
+# that file and hands it to ShellExecute, which pops "How do you want to open
+# this file?" on the desktop. Drop such folders for this process so `git`
+# resolves to an executable.
+$env:PATH = (($env:PATH -split ';') | Where-Object {
+    $_ -and -not ((Test-Path -LiteralPath (Join-Path $_ 'git') -PathType Leaf) -and
+                  -not (Test-Path -LiteralPath (Join-Path $_ 'git.exe') -PathType Leaf))
+}) -join ';'
+
 $script:FarmRoot     = if ($env:PSMUX_VMFARM_ROOT) { $env:PSMUX_VMFARM_ROOT } else { 'C:\vmfarm' }
 $script:FarmDataDir  = Join-Path $env:USERPROFILE '.psmux-test-data\vmfarm'
 $script:FarmCredFile = Join-Path $script:FarmDataDir 'guest-cred.xml'
