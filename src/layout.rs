@@ -673,6 +673,9 @@ fn border_labels(app: &AppState, win_idx: usize) -> Vec<(usize, String)> {
         return Vec::new();
     }
     let Some(win) = app.windows.get(win_idx) else { return Vec::new() };
+    // Every frame expands these, so a `#()` job runs in the background and
+    // the label shows its last output, as the status line does (#272).
+    let _async_fmt = crate::format::AsyncFormatGuard::new();
     crate::tree::collect_pane_ids(&win.root)
         .into_iter()
         .map(|id| (id, crate::format::expand_format_for_pane_by_id(fmt, app, id)))
