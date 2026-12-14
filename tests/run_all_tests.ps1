@@ -1545,7 +1545,10 @@ $perfTests = @(
     # A server with an idle client attached: wakeups per second and CPU, so a
     # connection thread that polls instead of blocking fails here. Writes
     # idle-attached-cpu-*.json.
-    "test_idle_attached_server_cpu"
+    "test_idle_attached_server_cpu",
+    # Memory each window, pane and session adds, and an idle detached server
+    # holding them (r27). Writes memory-scaling-*.json.
+    "test_perf_memory_scaling"
 )
 
 # Results tracking

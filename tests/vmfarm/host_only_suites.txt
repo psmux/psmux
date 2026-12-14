@@ -23,6 +23,7 @@ test_launch_visible_prompt_gate
 test_typing_benchmark
 test_attach_latency_gate
 test_idle_attached_server_cpu
+test_perf_memory_scaling
 
 # Other latency and throughput gates
 test_burst_typing_benchmark
