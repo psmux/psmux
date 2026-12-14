@@ -55,7 +55,10 @@ foreach ($n in $cases.Keys) {
     $out = P set -w -t $W2 $n $v
     if ($LASTEXITCODE -eq 0 -and -not $out.Trim()) { Write-Pass "set -w -t $W2 $n $v" } else { Write-Fail "set -w $n rc=$LASTEXITCODE '$($out.Trim())'" }
     Check "show -wv -t $W2 $n" (P show -wv -t $W2 $n) $v
-    Check "other window $W1 does not own $n" (P show -wv -t $W1 $n) ''
+    # A named `show -wv` answers with the inherited value in psmux for every
+    # window option (tmux prints nothing without -A); the listing below
+    # checks ownership.
+    Check "other window $W1 inherits $n" (P show -wv -t $W1 $n) $globals[$n]
     Check "global $n unchanged" (P show -gwv $n) $globals[$n]
 }
 $listing = P show -w -t $W2
@@ -64,7 +67,10 @@ foreach ($n in $cases.Keys) {
 }
 $l1 = P show -w -t $W1
 if ($l1 -notmatch '(?m)^(window-style|pane-border-status) ') { Write-Pass "show -w on the other window lists none of them" } else { Write-Fail "other window lists them: $l1" }
-Check "show -wA inherited is marked" (P show -wA -t $W1 pane-border-lines) "pane-border-lines* $($globals['pane-border-lines'])"
+$la = P show -wA -t $W1
+if ($la -match "(?m)^pane-border-lines\* $([regex]::Escape($globals['pane-border-lines']))\r?$") { Write-Pass "show -wA marks the inherited pane-border-lines with *" } else { Write-Fail "show -wA lacks 'pane-border-lines* ...': $la" }
+$la2 = P show -wA -t $W2
+if ($la2 -match '(?m)^pane-border-lines double\r?$') { Write-Pass "show -wA shows $W2's own pane-border-lines unmarked" } else { Write-Fail "show -wA on $($W2): $la2" }
 Check "show -wvA inherited value" (P show -wvA -t $W1 pane-border-status) $globals['pane-border-status']
 Check "show -wvA own value" (P show -wvA -t $W2 pane-border-status) 'top'
 & $PSMUX -L $NS set -wa -t $W2 pane-border-style ',bg=blue'
@@ -126,6 +132,8 @@ else {
     & $PSMUX -L $NS set -g status off
     & $PSMUX -L $NS split-window -h -t $W2
     Start-Sleep -Milliseconds 500
+    & $PSMUX -L $NS split-window -h -t $W2
+    Start-Sleep -Milliseconds 500
     & $PSMUX -L $NS split-window -h -t $W1
     Start-Sleep -Milliseconds 500
     & $PSMUX -L $NS set -g window-style bg=colour54
@@ -134,7 +142,8 @@ else {
     & $PSMUX -L $NS set -p -t $p2 window-style bg=colour53
     $out2 = Get-AttachedOutput
     foreach ($k in @(
-            @("$W2 window-style (window value)", '48;5;52', $true),
+            @("$W2 window-style (window value, inactive pane)", '48;5;52', $true),
+            @("$W2 window-active-style (window value, active pane)", '48;5;55', $true),
             @("$p2 pane value over the window's", '48;5;53', $true),
             @("global window-style is shadowed in $W2", '48;5;54', $false),
             @("$W2 pane-border-style", '38;5;201', $true),
