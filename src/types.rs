@@ -709,6 +709,12 @@ pub struct WarmPane {
     /// shell that needs longer than the backstop is exactly the case the pool
     /// has to learn about (#605, see [`WarmPool::slow_shell`]).
     pub text_after: Option<std::time::Duration>,
+    /// Whether this spare's boot time says anything about the shell: true
+    /// for a spare spawned outside a surge. A surge boots up to eight shells
+    /// at once at normal class, and on a 4 CPU VM those took 4 s even with no
+    /// profile at all, which would read as a slow shell and turn off the very
+    /// surge that made them slow.
+    pub measures_boot: bool,
     /// The directory this spare's shell was STARTED in: the `cwd` handed to
     /// `CreateProcessW`, read back off the command it was built with.
     ///
@@ -976,6 +982,10 @@ pub struct WarmPool {
     /// blank at that age; cleared when one boots faster. While set the pool
     /// never surges. See [`WarmPool::is_surging`].
     slow_shell: bool,
+    /// Slow boots seen in a row; [`WarmPool::learn_boot`] needs two before it
+    /// calls the shell slow, so one spare that happened to boot beside
+    /// something heavy does not turn the surge off.
+    slow_votes: u8,
 }
 
 /// Default depth of the spare shell pool (`warm-pool-size`).
@@ -1058,7 +1068,7 @@ pub fn default_warm_pool_size() -> usize {
 
 impl WarmPool {
     pub fn new(target: usize) -> Self {
-        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false }
+        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false, slow_votes: 0 }
     }
     /// Claim the oldest spare whatever its state. Used by the shrink and
     /// teardown paths, which only want the process handle back.
@@ -1146,15 +1156,20 @@ impl WarmPool {
             if !wp.ready && wp.refresh_ready(now) {
                 flipped += 1;
             }
+            if !wp.measures_boot {
+                continue;
+            }
             if !wp.shows_text {
                 wp.watch_output(now);
             }
             let age = now.saturating_duration_since(wp.spawned_at);
-            // Each boot is reported once: `take` leaves `None` behind, and
-            // `shows_text` stays set.
+            // Each boot votes once: `take` leaves `None` behind, and a blank
+            // spare stops voting once it has voted slow.
             if let Some(t) = wp.text_after.take() {
+                wp.measures_boot = false;
                 verdicts.push((wp.pane_id, Some(t), age));
             } else if !wp.shows_text && age >= WARM_SLOW_BOOT {
+                wp.measures_boot = false;
                 verdicts.push((wp.pane_id, None, age));
             }
         }
@@ -1233,15 +1248,26 @@ impl WarmPool {
     /// Learn the shell's boot time from one spare: the first text it drew
     /// (`text_after`), or how long it has been blank. Returns true when the
     /// verdict changed.
+    ///
+    /// One fast boot is enough to call the shell fast again; a slow verdict
+    /// needs two slow boots in a row.
     pub fn learn_boot(&mut self, text_after: Option<std::time::Duration>, age: std::time::Duration) -> bool {
         let slow = match text_after {
             Some(t) => t >= WARM_SLOW_BOOT,
             None if age >= WARM_SLOW_BOOT => true,
             None => return false,
         };
-        let changed = slow != self.slow_shell;
-        self.slow_shell = slow;
-        changed
+        let before = self.slow_shell;
+        if slow {
+            self.slow_votes = self.slow_votes.saturating_add(1);
+            if self.slow_votes >= 2 {
+                self.slow_shell = true;
+            }
+        } else {
+            self.slow_votes = 0;
+            self.slow_shell = false;
+        }
+        before != self.slow_shell
     }
     /// Expire the surge window now. Tests need this because the real one lasts
     /// [`WARM_SURGE_HOLD`], and a unit test must not sleep for five seconds.
