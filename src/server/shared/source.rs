@@ -86,7 +86,7 @@ impl SourceJobIo for SharedIo {
 /// What a `CtrlReq::SourceFile` leaves for after the loop: the job to run, or
 /// only the answer to give.
 pub(crate) struct Pending {
-    pub own: String,
+    pub own: usize,
     pub writes: Vec<String>,
     pub job: Option<(u16, String, mpsc::Sender<CtrlReq>, Vec<DeferredConfigLine>)>,
     pub errors: Vec<String>,
@@ -126,7 +126,7 @@ pub(crate) fn finish_replay(app: &AppState, writes: Vec<String>, result: SourceR
         let _ = resp.send(result);
         return;
     }
-    super::server::spread_writes_then(app.session_name.clone(), writes, move || {
+    super::server::spread_writes_then(app.session_id, writes, move || {
         let _ = resp.send(result);
     });
 }

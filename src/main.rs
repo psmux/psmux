@@ -919,6 +919,24 @@ fn session_holding_client(ns: Option<&str>, spec: &str) -> Option<String> {
         .map(|(name, _)| name)
 }
 
+/// The most recently active client of the namespace's sessions, by name
+/// (tmux's cmd_find_best_client), or None with no client attached anywhere.
+fn best_client_name(ns: Option<&str>) -> Option<String> {
+    let line = format!("list-clients -F {}\n", crate::util::quote_arg("#{client_activity} #{client_name}"));
+    query_every_session(ns, &line)
+        .into_iter()
+        .flat_map(|(_, text)| {
+            text.lines()
+                .filter_map(|l| {
+                    let (a, n) = l.trim().split_once(' ')?;
+                    Some((a.parse::<u64>().ok()?, n.to_string()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .max_by_key(|(a, _)| *a)
+        .map(|(_, n)| n)
+}
+
 /// The session whose server has the client a `switch-client` acts on, or
 /// `None` to keep the routing already chosen. tmux finds that client before
 /// anything else (cmd-queue.c, CMD_CLIENT_CFLAG at tag 3.8): `-c` names it,
@@ -930,7 +948,7 @@ fn session_holding_client(ns: Option<&str>, spec: &str) -> Option<String> {
 /// so routing there is left alone.
 fn switch_client_route(ns: Option<&str>, client: Option<&str>) -> Option<String> {
     if crate::server::shared::resolve_for_this_process() == Ok(crate::server::shared::ServerMode::Shared) {
-        return None;
+        return shared_switch_client_route(ns, client);
     }
     if let Some(c) = client {
         let wanted = client_target_tty(c).unwrap_or_else(|| c.to_string());
@@ -951,6 +969,49 @@ fn switch_client_route(ns: Option<&str>, client: Option<&str>) -> Option<String>
     let listings = query_every_session(ns, &line);
     let routed = env::var("PSMUX_TARGET_SESSION").ok();
     crate::cli::best_client_session(&listings, routed.as_deref())
+}
+
+/// `switch_client_route` on a shared server (#798, r27). Every session of the
+/// namespace is on one server and each answers a bare `list-clients` with
+/// every client of it, so the session holding the client is the one whose
+/// name is the client's `client_session`. The line goes to that session,
+/// whose switch-client acts on its own client: `-c` names the client, and
+/// outside a pane it is the most recently active client of the server
+/// (tmux's cmd_find_best_client). It was left in the session the CLI routed
+/// to, so `switch-client -c X` moved another session's client.
+fn shared_switch_client_route(ns: Option<&str>, client: Option<&str>) -> Option<String> {
+    let wanted = match client {
+        Some(c) => client_target_tty(c).unwrap_or_else(|| c.to_string()),
+        None => {
+            let tmux_env = env::var("TMUX").ok();
+            let psmux_dir = std::path::PathBuf::from(crate::paths::psmux_dir());
+            if crate::session::pane_session_in_namespace(ns, tmux_env.as_deref(), &psmux_dir).is_some() {
+                return None;
+            }
+            best_client_name(ns)?
+        }
+    };
+    let line = format!("list-clients -F {}\n", crate::util::quote_arg("#{client_name} #{client_session}"));
+    let prefix = ns.map(|n| format!("{n}__"));
+    let holder = query_every_session(ns, &line).into_iter().find(|(base, text)| {
+        let name = match &prefix {
+            Some(p) => base.strip_prefix(p.as_str()).unwrap_or(base),
+            None => base.as_str(),
+        };
+        text.lines().any(|l| {
+            l.trim_end()
+                .split_once(" ")
+                .is_some_and(|(tty, sess)| sess == name && crate::cli::client_spec_matches(tty.trim(), &wanted))
+        })
+    });
+    match (holder, client) {
+        (Some((base, _)), _) => Some(base),
+        (None, Some(c)) => {
+            eprintln!("psmux: can't find client: {}", c);
+            std::process::exit(1);
+        }
+        (None, None) => None,
+    }
 }
 
 /// A CLI command list (see [`crate::cli::split_cli_command_list`]): `args`
@@ -4250,7 +4311,25 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // `-a` (detach all). With `-t` specified we leave it alone so
                 // the server force-detaches just that target.
                 let effective_all = detach_all || (t_target.is_none() && shell_cmd.is_none());
-                if effective_all { server_cmd.push_str(" -a"); }
+                // Shared server mode (#798 round 26): one server holds every
+                // session, and its `-a` reaches the clients of all of them
+                // (tmux: every client of the server). So `-s` (and the flag
+                // less promotion above, which means this session's clients)
+                // goes as `-s`, and the server detaches that session's clients
+                // only. A bare `-a` keeps the most recently active client of
+                // the server, as tmux's cmd_find_client does with no -t.
+                let shared = crate::server::shared::resolve_for_this_process()
+                    == Ok(crate::server::shared::ServerMode::Shared);
+                let mut t_target = t_target;
+                if shared && (s_target.is_some() || (!detach_all && t_target.is_none() && shell_cmd.is_none())) {
+                    server_cmd.push_str(" -s ");
+                    server_cmd.push_str(&crate::util::quote_arg(&session_for_routing));
+                } else if shared && detach_all {
+                    server_cmd.push_str(" -a");
+                    if t_target.is_none() {
+                        t_target = best_client_name(l_socket_name.as_deref());
+                    }
+                } else if effective_all { server_cmd.push_str(" -a"); }
                 if kill_parent { server_cmd.push_str(" -P"); }
                 if let Some(t) = &t_target {
                     // `-t` names a CLIENT (a tty like /dev/pts/2, or %id). An

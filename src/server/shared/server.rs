@@ -556,8 +556,77 @@ fn deliver(p: &Peer, line: &str) {
 #[derive(Default)]
 struct Globals {
     peers: std::sync::RwLock<Vec<Peer>>,
-    /// Server wide writes so far, replayed on every session created later.
-    replay: std::sync::Mutex<Vec<String>>,
+    /// Server wide writes so far, each with the id of the session that made
+    /// it (which applied it itself), replayed on every session created later.
+    /// A writer appends AND queues its deliveries (`queue_deliveries`) while
+    /// holding this lock, and reads the peers under it, so the delivery queue
+    /// keeps the order of this list and a session that becomes a peer gets
+    /// every write exactly once (`join_peers`).
+    replay: std::sync::Mutex<Vec<(usize, String)>>,
+    /// The one thread that delivers server wide writes to the other sessions,
+    /// in the order they were made (#798 round 26: one thread per hook
+    /// command delivered `set -ga @o 1 ; set -ga @o 2` in any order).
+    deliveries: std::sync::Mutex<Option<mpsc::Sender<Delivery>>>,
+}
+
+/// A job for the delivery thread: these lines to these sessions, then `done`.
+type Delivery = (Vec<Peer>, Vec<String>, Box<dyn FnOnce() + Send>);
+
+/// Queue `writes` for `peers` on the server's delivery thread (started on
+/// first use); `done` runs on that thread once all of them were delivered,
+/// so it must not wait for a later delivery. Callers hold `globals.replay`.
+fn queue_deliveries(globals: &Globals, peers: Vec<Peer>, writes: Vec<String>, done: Box<dyn FnOnce() + Send>) {
+    let Ok(mut q) = globals.deliveries.lock() else { return done() };
+    let tx = q.get_or_insert_with(|| {
+        let (tx, rx) = mpsc::channel::<Delivery>();
+        thread::spawn(move || {
+            for (peers, writes, done) in rx {
+                for p in &peers {
+                    for w in &writes {
+                        deliver(p, w);
+                    }
+                }
+                done();
+            }
+        });
+        tx
+    });
+    if let Err(mpsc::SendError((_, _, done))) = tx.send((peers, writes, done)) {
+        done();
+    }
+}
+
+/// Wait (from a thread that is not the loop) until every delivery queued so
+/// far was made, or 30 s.
+fn flush_deliveries(globals: &Globals) {
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    {
+        let Ok(_r) = globals.replay.lock() else { return };
+        queue_deliveries(globals, Vec::new(), Vec::new(), Box::new(move || {
+            let _ = done_tx.send(());
+        }));
+    }
+    let _ = done_rx.recv_timeout(Duration::from_secs(30));
+}
+
+/// Record `writes`, made by session `origin`, for sessions made later, and
+/// queue them for every other session that is a peer now. Returns how many
+/// peers they were queued for.
+fn record_and_queue(globals: &Globals, origin: usize, writes: Vec<String>, done: Box<dyn FnOnce() + Send>) -> usize {
+    let Ok(mut r) = globals.replay.lock() else {
+        done();
+        return 0;
+    };
+    r.extend(writes.iter().map(|w| (origin, w.clone())));
+    let others: Vec<Peer> = globals
+        .peers
+        .read()
+        .map(|p| p.iter().filter(|p| p.sid != origin).cloned().collect())
+        .unwrap_or_default();
+    let n = others.len();
+    queue_deliveries(globals, others, writes, done);
+    drop(r);
+    n
 }
 
 /// How long a connection may show a good AUTH line and nothing else before
@@ -899,6 +968,12 @@ fn run(ns: Option<String>) -> ! {
                         Some(req) => req,
                         None => continue,
                     };
+                    // #798 round 26: detach-client -a reaches every client of
+                    // the server, and -t a client of any session.
+                    let req = match detach_across(&mut sessions, &groups, sid, req, &mut ids, &mut bufs, &ns, &*pty_system, &mut ended) {
+                        Some(req) => req,
+                        None => continue,
+                    };
                     // #798 stage 2 (round 23): a move whose -s and -t name two
                     // sessions of this server moves the window or pane between
                     // their AppStates, in process (`across`).
@@ -1141,6 +1216,69 @@ fn switch_across(
             fail(sessions, format!("can't find session: {}", name));
             None
         }
+    }
+}
+
+/// shared (#798 round 26): the detach requests whose clients are not all in
+/// the session the request arrived for. tmux has one client list per server
+/// (cmd-detach-client.c): `-a` detaches every client of the server but the
+/// one it keeps, whatever session they are on, and `-t` names a client of any
+/// session. The per session arms (dispatch.rs) see only their own session's
+/// clients, so here `-a` first runs on every OTHER session keeping nobody but
+/// the `-t` client (a sender's id is only ever in its own session), and a `-t`
+/// client this session does not hold is detached by the session that does.
+/// Returns the request to dispatch on `sid`, or None when it was answered.
+#[allow(clippy::too_many_arguments)]
+fn detach_across(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
+    sid: usize,
+    req: CtrlReq,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    pty_system: &dyn portable_pty::PtySystem,
+    ended: &mut Vec<(usize, &'static str)>,
+) -> Option<CtrlReq> {
+    let others: Vec<usize> = sessions
+        .keys()
+        .copied()
+        .filter(|k| *k != sid && !ended.iter().any(|(e, _)| e == k))
+        .collect();
+    match req {
+        CtrlReq::DetachAllOtherClients(except_cid, keep, kill_parent) => {
+            for k in others {
+                let r = CtrlReq::DetachAllOtherClients(except_cid, keep.clone(), kill_parent);
+                let flow = run_in(sessions, groups, k, ids, bufs, ns, false, |app, lp| {
+                    super::dispatch::dispatch(app, lp, r, pty_system)
+                });
+                if flow == Some(Flow::EndSession) {
+                    ended.push((k, "destroy-unattached"));
+                }
+            }
+            Some(CtrlReq::DetachAllOtherClients(except_cid, keep, kill_parent))
+        }
+        CtrlReq::ForceDetachClientByTty(tty, kill_parent) => {
+            let here = sessions
+                .get(&sid)
+                .is_some_and(|s| crate::server::resolve_detach_target(&s.app, &tty).is_some());
+            let holder = if here {
+                None
+            } else {
+                others
+                    .into_iter()
+                    .find(|k| sessions.get(k).is_some_and(|s| crate::server::resolve_detach_target(&s.app, &tty).is_some()))
+            };
+            let Some(k) = holder else { return Some(CtrlReq::ForceDetachClientByTty(tty, kill_parent)) };
+            let flow = run_in(sessions, groups, k, ids, bufs, ns, false, |app, lp| {
+                super::dispatch::dispatch(app, lp, CtrlReq::ForceDetachClientByTty(tty, kill_parent), pty_system)
+            });
+            if flow == Some(Flow::EndSession) {
+                ended.push((k, "destroy-unattached"));
+            }
+            None
+        }
+        other => Some(other),
     }
 }
 
@@ -1537,16 +1675,19 @@ fn create_session_opts(
     .unwrap_or_else(|_| Err("create session failed: internal error (see crash.log)".to_string()));
     ids.take_back(app.next_win_id, app.next_pane_id);
     bufs.take_back(&mut app);
-    if let Err(msg) = result {
-        stop.store(true, Ordering::Release);
-        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
-        crate::session::remove_session_registry_files(std::path::Path::new(&crate::paths::port_file(&base)));
-        let windows = &mut app.windows;
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree::kill_all_children_batch(windows)));
-        return Err(msg);
-    }
-    if let (Ok(mut p), Some(tx)) = (globals.peers.write(), app.control_tx.clone()) {
-        p.push(Peer {
+    let mark = match result {
+        Ok(mark) => mark,
+        Err(msg) => {
+            stop.store(true, Ordering::Release);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+            crate::session::remove_session_registry_files(std::path::Path::new(&crate::paths::port_file(&base)));
+            let windows = &mut app.windows;
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree::kill_all_children_batch(windows)));
+            return Err(msg);
+        }
+    };
+    if let Some(tx) = app.control_tx.clone() {
+        let peer = Peer {
             sid,
             name: name.clone(),
             key: session_key,
@@ -1554,7 +1695,8 @@ fn create_session_opts(
             tx,
             aliases: aliases.clone(),
             identity: Arc::new(job_identity(app.control_port.unwrap_or(0), ns, &base)),
-        });
+        };
+        join_peers(globals, peer, mark);
     }
     Ok(Session { app, lp: SessionLoop::new(aliases), cwd, port, stop, _guard: guard })
 }
@@ -1579,7 +1721,7 @@ fn set_up_session(
     aliases: &Aliases,
     stop: &Arc<AtomicBool>,
     first_window: bool,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let sid = app.session_id;
     let session_key = app.session_key.clone();
     let (tx, rx) = channel;
@@ -1641,29 +1783,30 @@ fn set_up_session(
     crate::util::merge_session_env_into_app(app, &args.env);
     crate::config::populate_default_bindings(app);
     load_config(app);
+    // The server wide writes made so far (set -g, setenv -g, set-hook -g,
+    // bind): tmux keeps them once per server, so a new session has them
+    // before its first window and its hooks (#798 round 26, `apply_replayed`).
+    // The ones made from here until it is a peer are queued for it then
+    // (`join_peers`, from `mark`).
     {
         let patterns = app.update_environment.values();
         crate::environ::seed_session_from_start_env(&mut app.environment, &mut app.env_scopes, &patterns);
     }
-    // The server wide writes reach this session only once it is made
-    // (replay_globals), but tmux sizes a new session from the global table,
-    // so a `set -g default-size` made earlier counts now. Then the size, as
-    // the per session server takes it (cmd-new-session.c:249-280).
-    if let Some(value) = replayed_global_default_size(globals) {
+    let (replayed, mark) = replay_snapshot(globals);
+    apply_replayed(app, &replayed);
+    // tmux sizes a new session from the global table, so a `set -g
+    // default-size` made earlier counts now. Then the size, as the per
+    // session server takes it (cmd-new-session.c:249-280).
+    if let Some(value) = replayed_global_default_size(&replayed) {
         app.default_size = value;
     }
     crate::resize_window::size_new_session(app, args.width, args.height);
-    // The server wide writes made so far (set -g, setenv -g, set-hook -g,
-    // bind): tmux keeps them once per server, so a new session sees them.
-    // The server wide writes made so far are delivered to this session by
-    // the control connection that asked for it (`serve_control`), through
-    // its listener like any other delivery, before the CLI gets its reply.
     // No spare panes in step 2 (the refill channel is never set).
     app.warm_pane.target = 0;
     resize_all_panes(app);
     if !first_window {
         // A member joining a group with windows: they are lent to it.
-        return Ok(());
+        return Ok(mark);
     }
     let created = if let Some(ref raw) = args.raw {
         create_window_raw(pty_system, app, raw)
@@ -1675,7 +1818,7 @@ fn set_up_session(
     apply_initial_window_name(app, args.window_name.as_deref());
     crate::commands::fire_hooks(app, "client-attached");
     crate::commands::fire_hooks(app, "session-created");
-    Ok(())
+    Ok(mark)
 }
 
 /// `create_session` with the rest of it guarded too (#894): a panic before
@@ -1743,14 +1886,9 @@ fn run_hook_start(
             create_grouped_session(sessions, groups, &args, &target, ids, bufs, ns, msg_tx, pty_system, globals)
         });
         let msg = match result {
-            Ok(text) => {
-                if let Some(name) = text.lines().next().and_then(|l| l.strip_prefix("session=")) {
-                    let globals = globals.clone();
-                    let name = name.to_string();
-                    thread::spawn(move || replay_globals(&globals, &name));
-                }
-                return true;
-            }
+            // The server wide writes reached it as it was made
+            // (pply_replayed, join_peers).
+            Ok(_) => return true,
             Err(msg) => msg,
         };
         log_hook_start(&format!("new-session -t from a hook failed: {msg}"));
@@ -1765,10 +1903,7 @@ fn run_hook_start(
     let msg = match result {
         Ok(s) => {
             let sid = s.app.session_id;
-            let name = s.app.session_name.clone();
             sessions.insert(sid, s);
-            let globals = globals.clone();
-            thread::spawn(move || replay_globals(&globals, &name));
             return true;
         }
         Err(msg) => msg,
@@ -2222,23 +2357,19 @@ fn serve_gated(
 /// the per session one. Runs on the connection thread, never on the loop, so
 /// the loop is free to serve the deliveries. A delivery does not pass a
 /// listener, so the delivery itself is neither routed nor propagated.
+/// The deliveries go through the server's delivery thread, after any write
+/// queued before (a hook's), and this waits for them as it always did.
 fn apply_global_writes(line: &str, sid: usize, globals: &Globals) {
     let writes = router::global_writes(line);
     if writes.is_empty() {
         return;
     }
-    if let Ok(mut r) = globals.replay.lock() {
-        r.extend(writes.iter().cloned());
-    }
-    let others: Vec<Peer> = globals
-        .peers
-        .read()
-        .map(|p| p.iter().filter(|p| p.sid != sid).cloned().collect())
-        .unwrap_or_default();
-    for p in others {
-        for w in &writes {
-            deliver(&p, w);
-        }
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let queued = record_and_queue(globals, sid, writes, Box::new(move || {
+        let _ = done_tx.send(());
+    }));
+    if queued > 0 {
+        let _ = done_rx.recv();
     }
 }
 
@@ -2275,38 +2406,28 @@ fn refuse(stream: std::net::TcpStream, outcome: &Outcome, opening_lines: usize) 
 /// to every other session of the server and runs `then`, so what the source
 /// does next (its next command, its answer to the client) comes after every
 /// session has them. Called on the loop thread, which the deliveries need
-/// free, so it never waits here.
-pub(super) fn spread_writes_then(own: String, writes: Vec<String>, then: impl FnOnce() + Send + 'static) {
-    let others: Vec<Peer> = match LOOP_GLOBALS.with(|g| g.borrow().clone()) {
-        Some(globals) if !writes.is_empty() => {
-            if let Ok(mut r) = globals.replay.lock() {
-                r.extend(writes.iter().cloned());
-            }
-            globals
-                .peers
-                .read()
-                .map(|p| p.iter().filter(|p| p.name != own).cloned().collect())
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
-    thread::spawn(move || {
-        for p in &others {
-            for w in &writes {
-                deliver(p, w);
-            }
-        }
-        then();
+/// free, so it never waits here. The deliveries keep their order with every
+/// other server wide write (the delivery thread); `then` runs on a thread of
+/// its own once they are done, since a source job may make more writes.
+/// `own` is the session's id (a rename keeps it).
+pub(super) fn spread_writes_then(own: usize, writes: Vec<String>, then: impl FnOnce() + Send + 'static) {
+    let after: Box<dyn FnOnce() + Send> = Box::new(move || {
+        thread::spawn(then);
     });
+    match LOOP_GLOBALS.with(|g| g.borrow().clone()) {
+        Some(globals) if !writes.is_empty() => {
+            record_and_queue(&globals, own, writes, after);
+        }
+        _ => after(),
+    }
 }
 
 /// The global `default-size` the server wide writes so far leave: the value of
 /// the last `set -g default-size`, the default after a `set -gu`, `None` when
 /// no write names it.
-fn replayed_global_default_size(globals: &Globals) -> Option<String> {
-    let writes: Vec<String> = globals.replay.lock().map(|r| r.clone()).unwrap_or_default();
+fn replayed_global_default_size(writes: &[String]) -> Option<String> {
     let mut found = None;
-    for write in &writes {
+    for write in writes {
         let words = crate::commands::parse_command_line(write);
         if !matches!(words.first().map(String::as_str), Some("set-option" | "set")) {
             continue;
@@ -2352,39 +2473,118 @@ pub(crate) fn spread_hook_writes(app: &AppState, cmd: &str) {
         return;
     }
     let Some(globals) = LOOP_GLOBALS.with(|g| g.borrow().clone()) else { return };
-    if let Ok(mut r) = globals.replay.lock() {
-        r.extend(writes.iter().cloned());
-    }
-    let own = app.session_id;
-    let others: Vec<Peer> = globals
-        .peers
-        .read()
-        .map(|p| p.iter().filter(|p| p.sid != own).cloned().collect())
-        .unwrap_or_default();
-    if others.is_empty() {
-        return;
-    }
-    thread::spawn(move || {
-        for p in &others {
-            for w in &writes {
-                deliver(p, w);
-            }
-        }
-    });
+    // #798 round 26: queued, not a thread per command, so the other sessions
+    // get a hook's writes in the order it made them.
+    record_and_queue(&globals, app.session_id, writes, Box::new(|| {}));
 }
 
-fn replay_globals(globals: &Globals, name: &str) {
-    let peer = globals
-        .peers
-        .read()
-        .ok()
-        .and_then(|p| p.iter().find(|p| p.name == name).cloned());
-    if let Some(peer) = peer {
-        let writes: Vec<String> = globals.replay.lock().map(|r| r.clone()).unwrap_or_default();
-        for w in &writes {
-            deliver(&peer, w);
-        }
+/// The server wide writes made so far, for a session being made, and the
+/// mark `join_peers` takes the ones made after this from (#798 round 26).
+fn replay_snapshot(globals: &Globals) -> (Vec<String>, usize) {
+    match globals.replay.lock() {
+        Ok(r) => (r.iter().map(|(_, w)| w.clone()).collect(), r.len()),
+        Err(_) => (Vec::new(), 0),
     }
+}
+
+/// Apply the server wide writes made before this session existed to it, as
+/// lines of its config (they are all config directives, `is_global_write`),
+/// before its first window and its creation hooks, as tmux's new session
+/// finds the server's one global table (#798 round 26: they were delivered
+/// once the session was made, so a `set-hook -g session-created` set at run
+/// time never fired for it, and its own hook's `set -ga` came back again).
+/// A line that fails is not a config error of this session.
+fn apply_replayed(app: &mut AppState, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let warnings = app.config_warnings.len();
+    let warn_line = app.config_warn_line.take();
+    for line in lines {
+        crate::config::parse_config_line(app, &replayed_config_line(line));
+    }
+    app.config_warnings.truncate(warnings);
+    app.config_warn_line = warn_line;
+}
+
+/// A recorded server wide write as a config line that means what the same
+/// write means to a session's listener (`deliver`). The recorded form is the
+/// wire form: every operand double quoted (`router::without_target`), and a
+/// `-t TARGET` after the value still there (`set -g @k v -t B:`, a psmux
+/// extension the listener's `parse_set_option_args` reads). The config parser
+/// keeps the quotes of a set-hook name (`"session-created"` never fires) and
+/// takes everything after a set-option name as its value (`v" "-t" "B:`), so
+/// (r27) the words are parsed the way the listener parses them and requoted
+/// only where needed. bind-key and unbind-key lines are kept as recorded.
+fn replayed_config_line(line: &str) -> String {
+    let words = crate::commands::parse_command_line(line);
+    let Some((name, rest)) = words.split_first() else { return line.to_string() };
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let out: Vec<String> = match name.as_str() {
+        "set-option" | "set" | "set-window-option" | "setw" => {
+            let parsed = crate::cli::parse_set_option_args(&rest);
+            let mut out = vec![name.clone()];
+            let flags: String = parsed.flag_chars.chars().filter(|c| *c != 't').collect();
+            if !flags.is_empty() {
+                out.push(format!("-{flags}"));
+            }
+            if parsed.positionals.iter().any(|p| p.starts_with('-')) {
+                out.push("--".to_string());
+            }
+            if let Some(option) = parsed.positionals.first() {
+                out.push(option.to_string());
+            }
+            if parsed.positionals.len() > 1 {
+                // The listener stores the operands after the name joined by
+                // one space (connection.rs, set-option).
+                out.push(parsed.positionals[1..].join(" "));
+            }
+            out
+        }
+        "set-hook" | "set-environment" | "setenv" => words.clone(),
+        _ => return line.to_string(),
+    };
+    out.iter().map(|w| config_quote(w)).collect::<Vec<_>>().join(" ")
+}
+
+/// A word for a config line: bare when it holds only characters the config
+/// parser reads literally, else single quoted (literal in a config, no
+/// escapes, no `#` comment, no `$` expansion), else double quoted.
+fn config_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@_-./:,=+%^!".contains(c));
+    if plain {
+        word.to_string()
+    } else if !word.contains('\'') {
+        format!("'{word}'")
+    } else {
+        crate::util::quote_arg(word)
+    }
+}
+
+/// Make session `peer.sid` a peer: from now on writes are queued for it. The
+/// writes made between its `replay_snapshot` (`mark`) and now by OTHER
+/// sessions never reached it, so they are queued for it here, in order,
+/// under the same lock every writer queues under; its own (its config's
+/// hooks) it already holds.
+fn join_peers(globals: &Globals, peer: Peer, mark: usize) {
+    let Ok(r) = globals.replay.lock() else { return };
+    let sid = peer.sid;
+    let missed: Vec<String> = r
+        .iter()
+        .skip(mark)
+        .filter(|(origin, _)| *origin != sid)
+        .map(|(_, w)| w.clone())
+        .collect();
+    if let Ok(mut p) = globals.peers.write() {
+        p.push(peer.clone());
+    }
+    if !missed.is_empty() {
+        queue_deliveries(globals, vec![peer], missed, Box::new(|| {}));
+    }
+    drop(r);
 }
 
 /// The control listener protocol, spoken only by the shared CLI:
@@ -2474,13 +2674,13 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
     let outcome = rrx
         .recv_timeout(Duration::from_secs(60))
         .unwrap_or_else(|_| Outcome::Failed("no response from server (timed out)".into()));
-    // The server wide writes remembered so far (tmux keeps them once per
-    // server) are tried on a new session from this thread, so the loop is
-    // free to serve them, before the CLI hears it was made.
-    if let Outcome::Done(ref text) = outcome {
-        if let Some(name) = text.lines().next().and_then(|l| l.strip_prefix("session=")) {
-            replay_globals(globals, name);
-        }
+    // The new session has the server wide writes made before it (tmux keeps
+    // them once per server, `apply_replayed`); the ones queued while it was
+    // made (its own hooks' for the other sessions, others' for it) are
+    // delivered from this thread's wait, so the loop is free to serve them,
+    // before the CLI hears it was made.
+    if let Outcome::Done(_) = outcome {
+        flush_deliveries(globals);
     }
     let mut text = String::from("OK\n");
     text.push_str(&reply::reply_text(&outcome));
