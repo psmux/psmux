@@ -78,9 +78,12 @@ function Invoke-Psmux([string[]]$ArgList) {
     }
 }
 
-# Window-scoped read for one window: `show-options -w -v -t <window> <name>`.
+# Window-scoped read for one window: the value the window RESOLVES to,
+# `show-options -w -v -A -t <window> <name>`. Without -A a named query prints
+# the window's own value only, as tmux does (#1175 follow up), and these
+# checks compare what a sibling inherits.
 function Read-WinOpt($target, $name) {
-    (Invoke-Psmux @('show-options', '-w', '-v', '-t', $target, $name)).out
+    (Invoke-Psmux @('show-options', '-w', '-v', '-A', '-t', $target, $name)).out
 }
 function Read-GlobalOpt($sess, $name) {
     (Invoke-Psmux @('show-options', '-g', '-v', '-t', $sess, $name)).out
