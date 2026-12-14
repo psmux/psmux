@@ -2501,10 +2501,67 @@ fn apply_replayed(app: &mut AppState, lines: &[String]) {
     let warnings = app.config_warnings.len();
     let warn_line = app.config_warn_line.take();
     for line in lines {
-        crate::config::parse_config_line(app, line);
+        crate::config::parse_config_line(app, &replayed_config_line(line));
     }
     app.config_warnings.truncate(warnings);
     app.config_warn_line = warn_line;
+}
+
+/// A recorded server wide write as a config line that means what the same
+/// write means to a session's listener (`deliver`). The recorded form is the
+/// wire form: every operand double quoted (`router::without_target`), and a
+/// `-t TARGET` after the value still there (`set -g @k v -t B:`, a psmux
+/// extension the listener's `parse_set_option_args` reads). The config parser
+/// keeps the quotes of a set-hook name (`"session-created"` never fires) and
+/// takes everything after a set-option name as its value (`v" "-t" "B:`), so
+/// (r27) the words are parsed the way the listener parses them and requoted
+/// only where needed. bind-key and unbind-key lines are kept as recorded.
+fn replayed_config_line(line: &str) -> String {
+    let words = crate::commands::parse_command_line(line);
+    let Some((name, rest)) = words.split_first() else { return line.to_string() };
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let out: Vec<String> = match name.as_str() {
+        "set-option" | "set" | "set-window-option" | "setw" => {
+            let parsed = crate::cli::parse_set_option_args(&rest);
+            let mut out = vec![name.clone()];
+            let flags: String = parsed.flag_chars.chars().filter(|c| *c != 't').collect();
+            if !flags.is_empty() {
+                out.push(format!("-{flags}"));
+            }
+            if parsed.positionals.iter().any(|p| p.starts_with('-')) {
+                out.push("--".to_string());
+            }
+            if let Some(option) = parsed.positionals.first() {
+                out.push(option.to_string());
+            }
+            if parsed.positionals.len() > 1 {
+                // The listener stores the operands after the name joined by
+                // one space (connection.rs, set-option).
+                out.push(parsed.positionals[1..].join(" "));
+            }
+            out
+        }
+        "set-hook" | "set-environment" | "setenv" => words.clone(),
+        _ => return line.to_string(),
+    };
+    out.iter().map(|w| config_quote(w)).collect::<Vec<_>>().join(" ")
+}
+
+/// A word for a config line: bare when it holds only characters the config
+/// parser reads literally, else single quoted (literal in a config, no
+/// escapes, no `#` comment, no `$` expansion), else double quoted.
+fn config_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@_-./:,=+%^!".contains(c));
+    if plain {
+        word.to_string()
+    } else if !word.contains('\'') {
+        format!("'{word}'")
+    } else {
+        crate::util::quote_arg(word)
+    }
 }
 
 /// Make session `peer.sid` a peer: from now on writes are queued for it. The
