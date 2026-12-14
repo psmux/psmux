@@ -79,6 +79,10 @@ foreach ($pair in @(@("injector.cs", $injectorExe), @("conread.cs", $conreadExe)
         & $csc /nologo /optimize /out:$exe $src 2>&1 | Out-Null
     }
 }
+# The screen is read as UTF-8 (conread -u), so the side border is U+2502 on
+# every machine. Through the console code page it was one character on some and
+# two on others (0x84 0xA0 in code page 932), and the row count missed those.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $haveTools = (Test-Path $injectorExe) -and (Test-Path $conreadExe)
 Add-Result "injector and conread compiled" $haveTools ""
 if (-not $haveTools) { exit 1 }
@@ -120,7 +124,7 @@ function Drive([string]$Keys, [switch]$Dump) {
     Start-Sleep -Seconds 2
     $after = Active-Idx
     $screen = ""
-    if ($Dump) { $screen = (& $conreadExe $proc.Id 2>&1 | Out-String) }
+    if ($Dump) { $screen = (& $conreadExe $proc.Id -u 2>&1 | Out-String) }
     try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}
     Start-Sleep -Milliseconds 900
     return @{ Before = $before; After = $after; Screen = $screen }
@@ -149,10 +153,7 @@ Add-Result "exactly four window rows are visible (no pane rows)" ($windowRows -e
 # Every visible line carries its tmux jump key and a +/- expansion marker, so
 # counting them counts the tree: one session plus four windows, nothing else.
 # The old flat listing rendered eleven rows numbered "1." to "11." instead.
-# The side border is read back through a code page best fit, so it can come
-# back as any single character (a letter such as U+00AA once 0xA6 is decoded
-# as OEM): match one optional non blank in front of the key, not a class.
-$listRows = ([regex]::Matches($screen, '(?m)^\s*\S?\d+ [-+]')).Count
+$listRows = ([regex]::Matches($screen, '(?m)^\s*\u2502?\d+ [-+]')).Count
 Add-Result "exactly five visible lines (session plus its four windows)" ($listRows -eq 5) `
     "visible lines=$listRows"
 if ($listRows -ne 5) {
@@ -160,7 +161,7 @@ if ($listRows -ne 5) {
     $row = ($screen -split "`n" | Where-Object { $_ -match "0 -$SESSION" } | Select-Object -First 1)
     if ($row) { Write-Host ("  [row codes] " + (($row.TrimStart().Substring(0, [Math]::Min(8, $row.TrimStart().Length)).ToCharArray() | ForEach-Object { '{0:X4}' -f [int]$_ }) -join ' ')) }
 }
-Add-Result "no row uses the old 1-based 'N.' numbering" (-not ($screen -match '(?m)^\s*\S?\s*\d+\. ')) ""
+Add-Result "no row uses the old 1-based 'N.' numbering" (-not ($screen -match '(?m)^\s*\u2502?\s*\d+\. ')) ""
 # tmux stamps '0'+line on the visible lines, so with one session the keys are
 # 0 for the session and 1..4 for the four windows.
 Add-Result "session row carries jump key 0" ($screen -match "0 -$SESSION") ""
@@ -168,7 +169,7 @@ foreach ($n in 1..4) {
     Add-Result "window $n carries jump key $n" ($screen -match "$n \+\s+${n}: ") ""
 }
 # A collapsed row is marked '+' (tmux MODE_TREE_PREFIX_STYLE), expanded is '-'.
-Add-Result "no sixth visible line exists" (-not ($screen -match '(?m)^\S?5 [-+] ')) ""
+Add-Result "no sixth visible line exists" (-not ($screen -match '(?m)^\s*\u2502?5 [-+] ')) ""
 
 # ── Gap 1: the bare digit jumps, with no Enter ─────────────────────────
 Write-Test "a bare digit jumps and activates, no Enter typed"
