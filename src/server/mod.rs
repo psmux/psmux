@@ -3835,7 +3835,16 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 // so it must not restamp the activity clock: doing so would
                 // pin an unattended but chatty session at the 5ms cadence
                 // forever instead of letting it ramp down.
-                if pending.iter().any(|r| !matches!(r, CtrlReq::PtyWake)) {
+                //
+                // A DumpState is not a client talking either: an attached
+                // client asks for one every IDLE_FLOOR_MS (client.rs) even
+                // when nothing happens, so counting it held idle_secs under 2
+                // for as long as anyone was attached and the loop woke every
+                // 5ms instead of 16ms: 270 wakes/s of the server's main
+                // thread at an idle prompt (r26 thread_wakes, psmux-s VM).
+                // Keys, mouse, resize and commands still restamp. The shared
+                // server already excludes it (shared/server.rs).
+                if pending.iter().any(|r| !matches!(r, CtrlReq::PtyWake | CtrlReq::DumpState(..))) {
                     last_client_activity = Instant::now();
                 }
                 if pending.iter().any(|r| matches!(r, CtrlReq::PtyWake)) {
