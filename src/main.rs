@@ -9,6 +9,7 @@ mod cli;
 mod session;
 mod tree;
 mod choose_tree;
+mod chooser_prompt;
 mod customize;
 mod style;
 mod border_lines;
