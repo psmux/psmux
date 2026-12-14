@@ -81,19 +81,14 @@ fn issue605_fast_shell_still_surges() {
 }
 
 #[test]
-fn issue605_blank_spares_past_slow_boot_turn_surge_off() {
+fn issue605_blank_spare_past_slow_boot_turns_surge_off() {
     // The backstop calls these spares ready at 1.5 s; the pool must keep
     // looking, and spares still blank at WARM_SLOW_BOOT mean a slow shell.
     let mut pool = WarmPool::new(3);
     pool.push(spare605(1, WARM_SLOW_BOOT + Duration::from_millis(100)));
     pool.refresh_all(Instant::now());
     assert!(pool.iter().next().unwrap().ready, "backstop readiness is unchanged");
-    assert!(!pool.slow_shell(), "one slow boot is not a verdict");
-    pool.refresh_all(Instant::now());
-    assert!(!pool.slow_shell(), "the same spare does not vote twice");
-    pool.push(spare605(2, WARM_SLOW_BOOT + Duration::from_millis(50)));
-    pool.refresh_all(Instant::now());
-    assert!(pool.slow_shell(), "two spares blank for longer than WARM_SLOW_BOOT");
+    assert!(pool.slow_shell(), "blank for longer than WARM_SLOW_BOOT");
     run_of_two(&mut pool);
     assert!(!pool.is_surging(), "a slow shell must not surge");
     assert_eq!(pool.effective_target(false), 3, "the target stays the configured depth");
@@ -110,11 +105,11 @@ fn issue605_prompt_drawn_after_the_backstop_is_measured() {
     assert!(!pool.slow_shell(), "1.6 s and blank is not yet a verdict");
     // Age them past the threshold, then draw the prompts.
     for wp in pool.iter_mut() {
-        wp.spawned_at -= Duration::from_millis(2600);
+        wp.spawned_at -= WARM_SLOW_BOOT;
         draw_prompt(wp);
     }
     pool.refresh_all(Instant::now());
-    assert!(pool.slow_shell(), "prompts 4.2 s after spawn are a slow shell");
+    assert!(pool.slow_shell(), "prompts drawn after WARM_SLOW_BOOT are a slow shell");
     run_of_two(&mut pool);
     assert!(!pool.is_surging());
 }
@@ -124,10 +119,9 @@ fn issue605_a_fast_boot_clears_the_verdict() {
     // The shell got faster (profile edited, machine quiet): surging comes back.
     let mut pool = WarmPool::new(3);
     pool.push(spare605(1, WARM_SLOW_BOOT + Duration::from_millis(500)));
-    pool.push(spare605(2, WARM_SLOW_BOOT + Duration::from_millis(400)));
     pool.refresh_all(Instant::now());
     assert!(pool.slow_shell());
-    let wp = spare605(3, Duration::from_millis(500));
+    let wp = spare605(2, Duration::from_millis(500));
     draw_prompt(&wp);
     pool.push(wp);
     pool.refresh_all(Instant::now());
@@ -168,12 +162,10 @@ fn issue605_surge_spares_do_not_vote() {
 }
 
 #[test]
-fn issue605_one_fast_boot_between_slow_ones_resets_the_count() {
+fn issue605_a_borderline_vm_boot_is_still_fast() {
+    // 3 s blank was seen for profile free pwsh beside a surge in the farm.
     let mut pool = WarmPool::new(3);
-    assert!(!pool.learn_boot(Some(WARM_SLOW_BOOT + Duration::from_millis(1)), WARM_SLOW_BOOT));
-    assert!(!pool.learn_boot(Some(Duration::from_millis(600)), Duration::from_millis(600)));
-    assert!(!pool.learn_boot(Some(WARM_SLOW_BOOT + Duration::from_millis(1)), WARM_SLOW_BOOT));
-    assert!(!pool.slow_shell(), "slow, fast, slow is not two in a row");
-    assert!(pool.learn_boot(None, WARM_SLOW_BOOT + Duration::from_millis(1)));
-    assert!(pool.slow_shell());
+    assert!(!pool.learn_boot(None, Duration::from_millis(3200)));
+    assert!(!pool.learn_boot(Some(Duration::from_millis(3400)), Duration::from_millis(3400)));
+    assert!(!pool.slow_shell());
 }

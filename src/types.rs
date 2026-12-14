@@ -982,10 +982,6 @@ pub struct WarmPool {
     /// blank at that age; cleared when one boots faster. While set the pool
     /// never surges. See [`WarmPool::is_surging`].
     slow_shell: bool,
-    /// Slow boots seen in a row; [`WarmPool::learn_boot`] needs two before it
-    /// calls the shell slow, so one spare that happened to boot beside
-    /// something heavy does not turn the surge off.
-    slow_votes: u8,
 }
 
 /// Default depth of the spare shell pool (`warm-pool-size`).
@@ -1041,7 +1037,13 @@ pub const WARM_SURGE_HOLD: std::time::Duration = std::time::Duration::from_secs(
 /// sessions of nine panes each spawned 208 spares for 72 panes, trimmed 110 of
 /// them, held the CPU at 100% throughout, and split prompts took up to 32 and
 /// 40 s while the user's pane fought the surge for the CPU.
-pub const WARM_SLOW_BOOT: std::time::Duration = std::time::Duration::from_millis(3000);
+///
+/// Five seconds, not three: in the farm VMs a profile free pwsh spare booting
+/// beside a surge was sometimes still blank at 3 s, which turned the surge off
+/// for a fast shell (#661 suite p50 54 ms on master, 281 to 430 ms with 3 s).
+/// The slow profile spares of #605 drew their prompt 4 to 30 s after spawn,
+/// most of them 6 to 9 s.
+pub const WARM_SLOW_BOOT: std::time::Duration = std::time::Duration::from_millis(5000);
 
 /// How close together two claims have to be to count as a run.
 ///
@@ -1068,7 +1070,7 @@ pub fn default_warm_pool_size() -> usize {
 
 impl WarmPool {
     pub fn new(target: usize) -> Self {
-        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false, slow_votes: 0 }
+        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false }
     }
     /// Claim the oldest spare whatever its state. Used by the shrink and
     /// teardown paths, which only want the process handle back.
@@ -1249,25 +1251,17 @@ impl WarmPool {
     /// (`text_after`), or how long it has been blank. Returns true when the
     /// verdict changed.
     ///
-    /// One fast boot is enough to call the shell fast again; a slow verdict
-    /// needs two slow boots in a row.
+    /// The latest boot decides, either way: the verdict follows a profile
+    /// that was edited, or a machine that went quiet.
     pub fn learn_boot(&mut self, text_after: Option<std::time::Duration>, age: std::time::Duration) -> bool {
         let slow = match text_after {
             Some(t) => t >= WARM_SLOW_BOOT,
             None if age >= WARM_SLOW_BOOT => true,
             None => return false,
         };
-        let before = self.slow_shell;
-        if slow {
-            self.slow_votes = self.slow_votes.saturating_add(1);
-            if self.slow_votes >= 2 {
-                self.slow_shell = true;
-            }
-        } else {
-            self.slow_votes = 0;
-            self.slow_shell = false;
-        }
-        before != self.slow_shell
+        let changed = slow != self.slow_shell;
+        self.slow_shell = slow;
+        changed
     }
     /// Expire the surge window now. Tests need this because the real one lasts
     /// [`WARM_SURGE_HOLD`], and a unit test must not sleep for five seconds.
