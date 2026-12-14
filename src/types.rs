@@ -703,6 +703,12 @@ pub struct WarmPane {
     /// Whether this spare's screen has shown any visible character yet (a
     /// prompt, a banner). Rechecked only when its output changes.
     pub shows_text: bool,
+    /// How long after spawn the screen first showed text: the shell's real
+    /// boot time, profile included. Kept watching after the
+    /// [`WARM_READY_MAX_WAIT`] backstop has called the spare ready, because a
+    /// shell that needs longer than the backstop is exactly the case the pool
+    /// has to learn about (#605, see [`WarmPool::slow_shell`]).
+    pub text_after: Option<std::time::Duration>,
     /// The directory this spare's shell was STARTED in: the `cwd` handed to
     /// `CreateProcessW`, read back off the command it was built with.
     ///
@@ -882,22 +888,7 @@ impl WarmPane {
         if self.ready {
             return true;
         }
-        let dv = self.data_version.load(std::sync::atomic::Ordering::Relaxed);
-        if dv != self.last_dv {
-            self.last_dv = dv;
-            self.last_change = now;
-            // The reader thread parses a batch before it bumps the version, so
-            // the screen read here already holds whatever that batch drew.
-            if !self.shows_text && screen_has_text(&self.term) {
-                self.shows_text = true;
-                crate::warm_trace!(
-                    "pool: spare pane={} shows text {:.1}ms after spawn dv={}",
-                    self.pane_id,
-                    now.saturating_duration_since(self.spawned_at).as_secs_f64() * 1000.0,
-                    dv
-                );
-            }
-        }
+        let dv = self.watch_output(now);
         // #661: a spare is ready once its screen shows something, which for
         // pwsh is the prompt itself, drawn in one batch with nothing after it.
         // Readiness used to be WARM_READY_QUIET of silence, and a pwsh that is
@@ -915,6 +906,30 @@ impl WarmPane {
             self.ready_via_backstop = true;
         }
         self.ready
+    }
+    /// Track this spare's output: the last `data_version` and when it moved,
+    /// and the moment its screen first shows text. Returns the current
+    /// `data_version`. Returns early, without touching the screen, once text
+    /// has been seen, so a booted spare costs one relaxed load per call.
+    pub fn watch_output(&mut self, now: std::time::Instant) -> u64 {
+        let dv = self.data_version.load(std::sync::atomic::Ordering::Relaxed);
+        if dv != self.last_dv {
+            self.last_dv = dv;
+            self.last_change = now;
+            // The reader thread parses a batch before it bumps the version, so
+            // the screen read here already holds whatever that batch drew.
+            if !self.shows_text && screen_has_text(&self.term) {
+                self.shows_text = true;
+                self.text_after = Some(now.saturating_duration_since(self.spawned_at));
+                crate::warm_trace!(
+                    "pool: spare pane={} shows text {:.1}ms after spawn dv={}",
+                    self.pane_id,
+                    now.saturating_duration_since(self.spawned_at).as_secs_f64() * 1000.0,
+                    dv
+                );
+            }
+        }
+        dv
     }
 }
 
@@ -955,6 +970,12 @@ pub struct WarmPool {
     /// go backwards, which is what produced `%2 %3 %12 %4`. They are dropped on
     /// arrival instead.
     issued_floor: usize,
+    /// The shell takes longer than [`WARM_SLOW_BOOT`] to show anything (#605:
+    /// a pwsh `$PROFILE` of 4 to 5 seconds). Learned from the spares
+    /// themselves: set when one shows its first text that late, or is still
+    /// blank at that age; cleared when one boots faster. While set the pool
+    /// never surges. See [`WarmPool::is_surging`].
+    slow_shell: bool,
 }
 
 /// Default depth of the spare shell pool (`warm-pool-size`).
@@ -997,6 +1018,21 @@ pub const WARM_POOL_SURGE_FACTOR: usize = 4;
 /// back while they are still looking at the result.
 pub const WARM_SURGE_HOLD: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// A shell that needs this long to draw its first text is too slow for a
+/// surge to help (#605).
+///
+/// A surge spawns up to [`WARM_POOL_SURGE_MAX`] spares at once, at the class
+/// of the panes being created, so that a run of creations shares one shell
+/// startup. That only pays when a spare boots well inside [`WARM_SURGE_HOLD`].
+/// pwsh 7 with no profile draws its prompt in about 0.4 s, and 1.2 to 1.4 s
+/// inside a surge. With a `$PROFILE` of four seconds, each surge spare is four
+/// seconds of CPU, the batch outlives the surge window, and the trim then kills
+/// the surplus before any of it was used: measured in a 4 CPU VM, eight
+/// sessions of nine panes each spawned 208 spares for 72 panes, trimmed 110 of
+/// them, held the CPU at 100% throughout, and split prompts took up to 32 and
+/// 40 s while the user's pane fought the surge for the CPU.
+pub const WARM_SLOW_BOOT: std::time::Duration = std::time::Duration::from_millis(3000);
+
 /// How close together two claims have to be to count as a run.
 ///
 /// A surge needs a RUN: a claim with another claim just before it (see
@@ -1022,7 +1058,7 @@ pub fn default_warm_pool_size() -> usize {
 
 impl WarmPool {
     pub fn new(target: usize) -> Self {
-        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0 }
+        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false }
     }
     /// Claim the oldest spare whatever its state. Used by the shrink and
     /// teardown paths, which only want the process handle back.
@@ -1099,11 +1135,39 @@ impl WarmPool {
     }
     /// Recompute readiness for every spare. Returns how many just flipped to
     /// ready, so the caller can trace the edge.
+    ///
+    /// Also learns the shell's boot time ([`WarmPool::learn_boot`]): spares
+    /// the backstop already called ready are still watched until they show
+    /// text, since the slow shells are precisely the ones that outlive it.
     pub fn refresh_all(&mut self, now: std::time::Instant) -> usize {
         let mut flipped = 0;
+        let mut verdicts = Vec::new();
         for wp in self.spares.iter_mut() {
             if !wp.ready && wp.refresh_ready(now) {
                 flipped += 1;
+            }
+            if !wp.shows_text {
+                wp.watch_output(now);
+            }
+            let age = now.saturating_duration_since(wp.spawned_at);
+            // Each boot is reported once: `take` leaves `None` behind, and
+            // `shows_text` stays set.
+            if let Some(t) = wp.text_after.take() {
+                verdicts.push((wp.pane_id, Some(t), age));
+            } else if !wp.shows_text && age >= WARM_SLOW_BOOT {
+                verdicts.push((wp.pane_id, None, age));
+            }
+        }
+        for (id, text_after, age) in verdicts {
+            if self.learn_boot(text_after, age) {
+                crate::warm_trace!(
+                    "pool: shell boot {} (spare pane={} text_after={:?} age={:.0}ms), surge {}",
+                    if self.slow_shell { "SLOW" } else { "fast" },
+                    id,
+                    text_after.map(|t| t.as_millis()),
+                    age.as_secs_f64() * 1000.0,
+                    if self.slow_shell { "off" } else { "on" }
+                );
             }
         }
         flipped
@@ -1158,7 +1222,26 @@ impl WarmPool {
         self.surge_until = None;
     }
     pub fn is_surging(&self) -> bool {
-        matches!(self.surge_until, Some(t) if std::time::Instant::now() < t)
+        !self.slow_shell && matches!(self.surge_until, Some(t) if std::time::Instant::now() < t)
+    }
+    /// Whether the pool has learned that its shell boots slower than
+    /// [`WARM_SLOW_BOOT`]. A slow shell never surges, and its refills keep
+    /// booting below the panes the user is waiting on.
+    pub fn slow_shell(&self) -> bool {
+        self.slow_shell
+    }
+    /// Learn the shell's boot time from one spare: the first text it drew
+    /// (`text_after`), or how long it has been blank. Returns true when the
+    /// verdict changed.
+    pub fn learn_boot(&mut self, text_after: Option<std::time::Duration>, age: std::time::Duration) -> bool {
+        let slow = match text_after {
+            Some(t) => t >= WARM_SLOW_BOOT,
+            None if age >= WARM_SLOW_BOOT => true,
+            None => return false,
+        };
+        let changed = slow != self.slow_shell;
+        self.slow_shell = slow;
+        changed
     }
     /// Expire the surge window now. Tests need this because the real one lasts
     /// [`WARM_SURGE_HOLD`], and a unit test must not sleep for five seconds.

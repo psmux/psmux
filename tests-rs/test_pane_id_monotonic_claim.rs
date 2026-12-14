@@ -56,6 +56,7 @@ fn spare(pane_id: usize) -> crate::types::WarmPane {
         trace_settled: false,
         ready_via_backstop: false,
         shows_text: false,
+        text_after: None,
         spawn_cwd: None,
         host_colors: None,
     }
