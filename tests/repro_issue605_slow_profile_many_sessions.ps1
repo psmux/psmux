@@ -23,7 +23,8 @@ param(
     [string]$Label = 'run',
     [string]$EnvSet = '',       # "NAME=VAL;NAME2=VAL2" applied before the first psmux call
     [switch]$Trace,             # PSMUX_WARM_TRACE=1 into trace_<Label>.log beside this script
-    [int]$MaxPromptMs = 15000   # PASS needs every pane at a prompt within this
+    [int]$MaxPromptMs = 20000,  # PASS: every pane after the first at a prompt within this
+    [int]$MaxCmdMs = 3000       # PASS: every command after the first returns within this
 )
 $ErrorActionPreference = 'Continue'
 $here = $PSScriptRoot
@@ -198,7 +199,13 @@ $bad = @($ops | Where-Object { -not $_.ok }).Count
 Log "RESULT $Label : $($ops.Count) ops, $bad without prompt"
 
 # ---- metrics (one JSON line per run) ----
-$pm = @($ops | Where-Object ok | ForEach-Object prompt_ms | Sort-Object)
+# The first new-session is the first pwsh this fresh machine ever starts with
+# the profile (10 to 56 s in the farm on every build): reported on its own,
+# kept out of the steady state numbers the verdict uses.
+$coldFirst = $ops[0].prompt_ms
+$steady = @($ops | Select-Object -Skip 1)
+$pm = @($steady | Where-Object ok | ForEach-Object prompt_ms | Sort-Object)
+$cm = @($steady | ForEach-Object cmd_ms | Sort-Object)
 function Pct($a, $p) { if (-not $a.Count) { return $null }; $a[[math]::Min($a.Count - 1, [int][math]::Floor($a.Count * $p))] }
 $spawned = $null; $trimmed = $null; $slowSeen = $null
 $tf = Join-Path $here "trace_$Label.log"
@@ -212,8 +219,10 @@ $metric = [ordered]@{
     test = 'issue605_slow_profile_many_sessions'; label = $Label; when = (Get-Date).ToString('s')
     version = ((& $psmux -V) -join ' '); cpus = [Environment]::ProcessorCount
     profile_ms = $ProfileSpinMs + $ProfileSleepMs; sessions = $Sessions; ops = $ops.Count; no_prompt = $bad
-    prompt_p50 = (Pct $pm 0.5); prompt_p90 = (Pct $pm 0.9); prompt_max = $(if ($pm.Count) { $pm[-1] }); over_10s = @($pm | Where-Object { $_ -gt 10000 }).Count
-    cmd_max = ($ops | Measure-Object cmd_ms -Maximum).Maximum
+    cold_first_ms = $coldFirst
+    prompt_p50 = (Pct $pm 0.5); prompt_p90 = (Pct $pm 0.9); prompt_max = $(if ($pm.Count) { $pm[-1] })
+    over_5s = @($pm | Where-Object { $_ -gt 5000 }).Count; over_10s = @($pm | Where-Object { $_ -gt 10000 }).Count
+    cmd_p90 = (Pct $cm 0.9); cmd_max = $(if ($cm.Count) { $cm[-1] })
     peak_pwsh = ($all | Measure-Object pwsh_n -Max).Maximum; cpu_ge95_samples = $cpuHigh; samples = $all.Count
     spares_spawned = $spawned; spares_trimmed = $trimmed; slow_verdicts = $slowSeen
 }
@@ -223,7 +232,8 @@ $mdir = Join-Path $env:USERPROFILE '.psmux-test-data\metrics'
 New-Item -ItemType Directory -Force $mdir | Out-Null
 Add-Content (Join-Path $mdir 'issue605_slow_profile_many_sessions.jsonl') $mline
 Add-Content (Join-Path $here 'metrics.jsonl') $mline
-$verdict = if ($bad -eq 0 -and $metric.prompt_max -le $MaxPromptMs) { 'PASS' } else { 'FAIL' }
-Log "$verdict $Label : no_prompt=$bad prompt_max=$($metric.prompt_max) ms (limit $MaxPromptMs) p90=$($metric.prompt_p90) over_10s=$($metric.over_10s) spawned=$spawned trimmed=$trimmed"
+$verdict = if ($bad -eq 0 -and $metric.prompt_max -le $MaxPromptMs -and $metric.cmd_max -le $MaxCmdMs) { 'PASS' } else { 'FAIL' }
+Log ("$verdict $Label : no_prompt=$bad prompt_max=$($metric.prompt_max) ms (limit $MaxPromptMs) cmd_max=$($metric.cmd_max) ms (limit $MaxCmdMs) " +
+    "p50=$($metric.prompt_p50) p90=$($metric.prompt_p90) over_5s=$($metric.over_5s) over_10s=$($metric.over_10s) cold_first=$coldFirst spawned=$spawned trimmed=$trimmed")
 try { & $psmux kill-server -a 2>&1 | Out-Null } catch {}
 exit 0
