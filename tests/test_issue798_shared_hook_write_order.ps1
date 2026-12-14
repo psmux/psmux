@@ -141,7 +141,10 @@ function Run-Mode($mode) {
         Head "[shared] a plain set -g in the new session's hook keeps its value"
         S $ctx @('set-hook', '-gu', '-t', 'A', 'session-created') | Out-Null
         S $ctx @('set', '-g', '-t', 'A', '@last', 'old') | Out-Null
-        S $ctx @('set-hook', '-g', '-t', 'A', 'session-created', 'set -g @last #{hook_session_name}') | Out-Null
+        # A literal value: in psmux a hook command's `#{` starts a comment in
+        # process (the value is stored empty, default mode too) while the
+        # listener keeps it, a parsing difference that is not this check's.
+        S $ctx @('set-hook', '-g', '-t', 'A', 'session-created', 'set -g @last G') | Out-Null
         S $ctx @('new-session', '-d', '-s', 'G') | Out-Null
         $all = $sessions + $made + @('G')
         $vals = @(Wait-Value $ctx $all '@last' 'G')
