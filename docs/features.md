@@ -174,7 +174,7 @@ See [claude-code.md](claude-code.md) for detailed setup and troubleshooting.
 - `choose-session` (`Prefix + s`): browse sessions only, same live preview support
 - `choose-buffer` (`Prefix + =`): pick from paste buffers with preview
 - `choose-client`: view connected clients
-- `customize-mode`: interactive options editor
+- `customize-mode`: interactive options editor with a [search and a filter](keybindings.md#customize-mode-customize-mode)
 - **Digit-jump** (all pickers): type a number and press `Enter` to jump directly to that row (1-based). A `go to N` indicator appears at the bottom; `Backspace` edits the number, `Esc` cancels. Every row is numbered so the mapping is visible at a glance. See [keybindings.md](keybindings.md#picker-navigation-choose-session-choose-tree-choose-buffer-list-keys-customize) for the full key reference.
 
 ## Multi-Shell Support
