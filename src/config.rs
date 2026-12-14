@@ -1412,11 +1412,25 @@ fn startup_option_applies_early(l: &str) -> bool {
 /// An option whose only effect is how the client draws: the status line,
 /// the window list in it, pane borders, messages and the other styles and
 /// colours. The first frame needs these; nothing a command runs reads them.
+///
+/// base-index and pane-base-index count too: the first frame shows them as
+/// the first window's and pane's numbers (`0:pwsh` then `1:pwsh` was the
+/// follow up on #1164). They are safe early because psmux numbers windows
+/// relative to base-index: the first window is made at the base in effect and
+/// a later `set base-index` shifts every window by the difference
+/// (rebase_window_indices), so whether the line applies before or after the
+/// first window, or before or after a kept `new-window`, the job running it
+/// again in its turn leaves the same numbers, those of tmux, where the
+/// whole config runs before the first window is made. Pane numbers are
+/// pane-base-index plus the pane's position, drawn and resolved from the
+/// current value.
 fn draw_only_option(name: &str) -> bool {
     if name.starts_with('@') {
         return false;
     }
-    name.ends_with("-style")
+    name == "base-index"
+        || name == "pane-base-index"
+        || name.ends_with("-style")
         || name.ends_with("-format")
         || name.ends_with("-colour")
         || name.ends_with("-color")

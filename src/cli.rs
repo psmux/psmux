@@ -1462,6 +1462,7 @@ CONFIGURATION COMMANDS:
         -u                  Unset (reset to default)
         -a                  Append to current value
         -q                  Quiet (no error on unknown option)
+    set-window-option, setw Set a window option (set-option -w)
     show-options, show      Show all options and values
     show-window-options, showw  Show window-scoped options
     source-file, source     Execute commands from a config file

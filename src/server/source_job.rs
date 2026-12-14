@@ -20,7 +20,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc;
 
-use crate::types::{CtrlReq, DeferredConfigLine, DeferredKind, SourceOutcome, SourceReplayResult};
+use crate::types::{CtrlReq, DeferredConfigLine, DeferredKind, SourceOutcome, SourceReplayResult, SourceReplayRunResult};
 
 /// What a source job needs from the server, so the job can be run against a
 /// stand-in in tests.
@@ -32,6 +32,26 @@ pub(crate) trait SourceJobIo {
     /// Parse one deferred config line on the server loop. None when the loop
     /// did not answer, which ends the job.
     fn replay(&mut self, item: DeferredConfigLine) -> Option<SourceReplayResult>;
+    /// Parse a run of deferred config lines in order, stopping after a line
+    /// that kept lines of its own (they run before the rest). Returns the
+    /// results and the lines not reached. None when the loop did not answer.
+    /// The server parses the whole run in one turn of its loop, so no frame
+    /// is drawn halfway through it (#1164); this default, one line at a
+    /// time, is what a stand in needs.
+    fn replay_run(&mut self, items: Vec<DeferredConfigLine>) -> Option<SourceReplayRunResult> {
+        let mut out = SourceReplayRunResult::default();
+        let mut items: VecDeque<DeferredConfigLine> = items.into();
+        while let Some(item) = items.pop_front() {
+            let result = self.replay(item)?;
+            let nested = !result.deferred.is_empty();
+            out.results.push(result);
+            if nested {
+                break;
+            }
+        }
+        out.rest = items.into();
+        Some(out)
+    }
 }
 
 /// The server this job runs in, reached the way any client reaches it.
@@ -89,6 +109,12 @@ impl SourceJobIo for ServerIo {
     fn replay(&mut self, item: DeferredConfigLine) -> Option<SourceReplayResult> {
         let (rtx, rrx) = mpsc::channel();
         self.tx.send(CtrlReq::SourceReplay(item, rtx)).ok()?;
+        rrx.recv().ok()
+    }
+
+    fn replay_run(&mut self, items: Vec<DeferredConfigLine>) -> Option<SourceReplayRunResult> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx.send(CtrlReq::SourceReplayRun(items, rtx)).ok()?;
         rrx.recv().ok()
     }
 }
@@ -151,8 +177,25 @@ pub(crate) fn run_source_job(
                     break;
                 }
             },
-            DeferredKind::Directive(_) | DeferredKind::Block(_) => match io.replay(item) {
-                Some(result) => {
+            DeferredKind::Directive(_) | DeferredKind::Block(_) => {
+                // This line and every config line after it up to the next
+                // command go as one run: tmux runs a config's lines back to
+                // back without drawing, so a frame must not show the state
+                // between two of them (#1164: a plugin.conf's `base-index 1`
+                // drawn before the config's own `base-index 0` on the next
+                // line). Nothing can observe the state between them: only a
+                // command could, and a command ends the run.
+                let mut run = vec![item];
+                while queue.front().is_some_and(|l| !matches!(l.kind, DeferredKind::Command(_))) {
+                    run.push(queue.pop_front().unwrap());
+                }
+                let Some(done) = io.replay_run(run) else { break };
+                for next in done.rest.into_iter().rev() {
+                    queue.push_front(next);
+                }
+                // Lines a replayed line kept run next, before the lines the
+                // run did not reach.
+                for result in done.results {
                     // A replayed line's warnings are errors for the client,
                     // as the parse's are (config::source_runtime).
                     outcome.errors.extend(result.warnings.iter().cloned());
@@ -161,8 +204,7 @@ pub(crate) fn run_source_job(
                         queue.push_front(next);
                     }
                 }
-                None => break,
-            },
+            }
         }
     }
     (warnings, outcome)

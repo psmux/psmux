@@ -4062,6 +4062,15 @@ pub struct SourceReplayResult {
     pub deferred: Vec<DeferredConfigLine>,
 }
 
+/// The answer to CtrlReq::SourceReplayRun: one result per line parsed, in
+/// order, and the lines after the last one, not parsed because that one kept
+/// lines that run first.
+#[derive(Debug, Default)]
+pub struct SourceReplayRunResult {
+    pub results: Vec<SourceReplayResult>,
+    pub rest: Vec<DeferredConfigLine>,
+}
+
 /// The move of a `select-window -n`, `-p` or `-l`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelativeWindow { Next, Prev, Last }
@@ -4670,6 +4679,12 @@ pub enum CtrlReq {
     /// A config line a source job kept, parsed now on the server loop with its
     /// file and line (issue #842, config::replay_deferred_line).
     SourceReplay(DeferredConfigLine, mpsc::Sender<SourceReplayResult>),
+    /// A run of config lines a source job kept with no command between them,
+    /// parsed one after another in one turn of the server loop, so no frame
+    /// shows the state halfway through the run (#1164). The loop stops after
+    /// a line that kept lines of its own, which must run before the rest, and
+    /// answers with the results so far and the lines it did not reach.
+    SourceReplayRun(Vec<DeferredConfigLine>, mpsc::Sender<SourceReplayRunResult>),
     /// A source job has run its last line: its warnings, and the answer for
     /// the client that ran `source-file`, if that client waits.
     SourceJobDone {

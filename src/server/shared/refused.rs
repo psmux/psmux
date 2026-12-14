@@ -38,6 +38,7 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         | CtrlReq::ClaimPrepare(..)
         | CtrlReq::SourceJobDone { .. }
         | CtrlReq::SourceReplay(..)
+        | CtrlReq::SourceReplayRun(..)
         | CtrlReq::InFile(..)
         | CtrlReq::DebugStall(..)
         | CtrlReq::PaneForwardExtract(..)

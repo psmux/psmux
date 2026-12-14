@@ -321,3 +321,119 @@ fn each_command_goes_with_the_file_it_was_read_from() {
     run_source_job(&mut io, lines, Vec::new(), Vec::new());
     assert_eq!(io.files, vec!["parent", "child", "parent"]);
 }
+
+// #1164: config lines with no command between them go to the server as one
+// run, parsed in one turn of its loop, so no frame shows the state halfway
+// through (a plugin.conf's `base-index 1` drawn before the config's own
+// `base-index 0` on the next line).
+
+/// A server that takes runs, as the real one does, and logs each run whole.
+#[derive(Default)]
+struct RunServer {
+    inner: FakeServer,
+    runs: Vec<Vec<String>>,
+}
+
+impl SourceJobIo for RunServer {
+    fn run_command(&mut self, file: &str, line: &str) -> std::io::Result<String> {
+        self.inner.run_command(file, line)
+    }
+
+    fn replay(&mut self, item: DeferredConfigLine) -> Option<SourceReplayResult> {
+        self.inner.replay(item)
+    }
+
+    fn replay_run(&mut self, items: Vec<DeferredConfigLine>) -> Option<crate::types::SourceReplayRunResult> {
+        self.runs.push(
+            items
+                .iter()
+                .map(|l| match &l.kind {
+                    DeferredKind::Directive(t) | DeferredKind::Block(t) | DeferredKind::Command(t) => t.clone(),
+                })
+                .collect(),
+        );
+        // The real loop parses until a line keeps lines of its own: the
+        // trait's default does the same one line at a time.
+        let mut out = crate::types::SourceReplayRunResult::default();
+        let mut items: std::collections::VecDeque<DeferredConfigLine> = items.into();
+        while let Some(item) = items.pop_front() {
+            let r = self.inner.replay(item)?;
+            let nested = !r.deferred.is_empty();
+            out.results.push(r);
+            if nested {
+                break;
+            }
+        }
+        out.rest = items.into();
+        Some(out)
+    }
+}
+
+#[test]
+fn issue1164_config_lines_between_commands_go_as_one_run() {
+    let mut io = RunServer::default();
+    let lines = vec![
+        line("f", 1, cmd("run-shell 'exit 0'")),
+        line("f", 2, dir("set -g @plugin 'psmux-plugins/psmux-sensible'")),
+        line("f", 3, dir("set -g base-index 0")),
+        line("f", 4, dir("set -g pane-base-index 0")),
+        line("f", 5, cmd("new-window")),
+        line("f", 6, dir("set -g @x 1")),
+    ];
+    run_source_job(&mut io, lines, Vec::new(), Vec::new());
+    assert_eq!(
+        io.runs,
+        vec![
+            vec![
+                "set -g @plugin 'psmux-plugins/psmux-sensible'".to_string(),
+                "set -g base-index 0".to_string(),
+                "set -g pane-base-index 0".to_string(),
+            ],
+            vec!["set -g @x 1".to_string()],
+        ]
+    );
+    // Still strictly in file order.
+    assert_eq!(
+        io.inner.log,
+        vec![
+            "run run-shell 'exit 0'",
+            "replay set -g @plugin 'psmux-plugins/psmux-sensible'",
+            "replay set -g base-index 0",
+            "replay set -g pane-base-index 0",
+            "run new-window",
+            "replay set -g @x 1",
+        ]
+    );
+}
+
+#[test]
+fn issue1164_a_run_stops_where_a_line_keeps_lines_and_those_run_first() {
+    let mut io = RunServer::default();
+    io.inner.replays.insert(
+        "source-file child".to_string(),
+        Some(SourceReplayResult {
+            warnings: Vec::new(),
+            deferred: vec![line("child", 1, cmd("new-window -n c")), line("child", 2, dir("set -g @c 1"))],
+        }),
+    );
+    let lines = vec![
+        line("f", 1, dir("set -g @a 1")),
+        line("f", 2, dir("source-file child")),
+        line("f", 3, dir("set -g @b 1")),
+    ];
+    run_source_job(&mut io, lines, Vec::new(), Vec::new());
+    assert_eq!(
+        io.inner.log,
+        vec![
+            "replay set -g @a 1",
+            "replay source-file child",
+            "run new-window -n c",
+            "replay set -g @c 1",
+            "replay set -g @b 1",
+        ]
+    );
+    // The first run was cut after the source-file; the rest came back as a
+    // run of its own once the child's command had run.
+    assert_eq!(io.runs[0], vec!["set -g @a 1", "source-file child", "set -g @b 1"]);
+    assert_eq!(io.runs[1], vec!["set -g @c 1", "set -g @b 1"]);
+}
