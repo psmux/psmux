@@ -1734,7 +1734,13 @@ pub(crate) fn dispatch(
                         crate::layout::dump_window_layout(&mut app, wid)
                             .and_then(|layout| {
                                 let border_lines =
-                                    options::get_option_value(&app, "pane-border-lines");
+                                    crate::pane_style::window_value(
+                                        &app,
+                                        app.windows.iter().find(|w| w.id == wid),
+                                        "pane-border-lines",
+                                    )
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| options::get_option_value(&app, "pane-border-lines"));
                                 let border_indicators =
                                     crate::pane_border::PaneBorderIndicators::parse(
                                         &options::get_option_value(

@@ -550,7 +550,9 @@ fn only_catalog_window_names_are_window_scoped_writes() {
     for name in crate::server::option_catalog::WINDOW_OPTION_NAMES {
         assert!(is_window_scoped_write(name), "{} is declared window scope", name);
     }
-    for name in ["status-left", "prefix", "escape-time", "mouse", "pane-border-style"] {
+    // pane-border-style used to be listed here; it is a window and pane
+    // option in tmux and became window scoped with #1175.
+    for name in ["status-left", "prefix", "escape-time", "mouse", "status-style"] {
         assert!(!is_window_scoped_write(name), "{} must stay where it was", name);
     }
     // User options take the scope of the flags, as in tmux: `setw @k` is the

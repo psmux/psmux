@@ -709,6 +709,15 @@ pub static WINDOW_OPTION_NAMES: &[&str] = &[
     "window-status-bell-style",
     "window-status-last-style",
     "pane-border-indicators",
+    // Window and pane options in tmux (options-table.c, #1175): `set -w`
+    // keeps them on that window, which is drawn with pane > window > global.
+    "window-style",
+    "window-active-style",
+    "pane-border-style",
+    "pane-active-border-style",
+    "pane-border-format",
+    "pane-border-lines",
+    "pane-border-status",
     "main-pane-width",
     "main-pane-height",
     "window-size",

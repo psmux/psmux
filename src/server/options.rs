@@ -632,6 +632,9 @@ pub(crate) fn set_window_option(
     value: &str,
 ) -> Result<(), String> {
     crate::server::option_catalog::validate_option_value(name, value)?;
+    if crate::pane_style::is_name(name) {
+        crate::pane_style::validate(name, value)?;
+    }
     let Some(window) = app.windows.get_mut(window_index) else {
         return Err(format!("can't find window: {}", window_index));
     };
@@ -706,6 +709,10 @@ pub(crate) fn apply_set_window_option(
         if option == "window-size" {
             refresh_window_sizes(app);
         }
+        // The window's label row comes or goes (#288, #1175).
+        if option == "pane-border-status" {
+            crate::tree::resize_all_panes(app);
+        }
         return String::new();
     }
     if only_if_unset && window_local_option(app, index, option).is_some() {
@@ -714,7 +721,10 @@ pub(crate) fn apply_set_window_option(
         }
         return format!("ERROR: already set: {}", option);
     }
-    let value = if append && option.starts_with('@') {
+    let value = if append && crate::pane_style::is_name(option) {
+        // A style appends with a comma, to the window's own value (#1175).
+        crate::pane_style::appended(option, window_local_option(app, index, option), value)
+    } else if append && option.starts_with('@') {
         // A user option appends to what THIS window stores (tmux reads the
         // target table with options_get_only for a user option).
         format!("{}{}", window_local_option(app, index, option).unwrap_or(""), value)
@@ -745,6 +755,7 @@ pub(crate) fn apply_set_window_option(
             }
             refresh_window_sizes(app);
         }
+        "pane-border-status" => crate::tree::resize_all_panes(app),
         _ => {}
     }
     String::new()

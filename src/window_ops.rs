@@ -65,13 +65,14 @@ impl PaneLabelRow {
     /// Resolve from the live options, including the #414 default: only an
     /// explicitly emptied `pane-border-format` turns the label row off.
     pub(crate) fn from_options(app: &AppState) -> Self {
-        let status = match app.builtin_text_options.get("pane-border-status").map(String::as_str) {
+        // The shown window's own values, else the global ones (#1175).
+        let status = match crate::pane_style::active_window_value(app, "pane-border-status") {
             Some("top") => "top",
             Some("bottom") => "bottom",
             _ => "off",
         };
         let format_empty = matches!(
-            app.builtin_text_options.get("pane-border-format").map(String::as_str),
+            crate::pane_style::active_window_value(app, "pane-border-format"),
             Some("")
         );
         Self { status: if format_empty { "off" } else { status } }
