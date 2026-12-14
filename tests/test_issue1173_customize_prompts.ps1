@@ -114,9 +114,11 @@ function Selected { $s = State; ($s.customize_options | Where-Object { $_.i -eq 
 function Buf { [string](State).customize_edit_buf }
 
 # Close the list as a user does: C-g for a prompt that is still open, then q.
+# C-g closes the list itself when no prompt is open, so it is sent only to one.
 function Close-Customize {
     if (-not (Active)) { return }
-    Keys '^g{SLEEP:120}q' 0
+    $st = State
+    Keys $(if ($st.customize_prompt -or $st.customize_editing) { '^g{SLEEP:120}q' } else { 'q' }) 0
     if (-not (Wait-Until { -not (Active) } 3000)) { Keys '{ESC}{SLEEP:120}{ESC}' 0; Wait-Until { -not (Active) } 3000 | Out-Null }
 }
 function Open-Customize {
@@ -279,7 +281,24 @@ function Test-Mode([string]$mode) {
     Keys 'c'
     Is 'c clears the filter' (@((State).customize_options).Count) $all
 
-    Write-Head "$mode 7. the screen"
+    Write-Head "$mode 7. Ctrl and Alt over the list"
+    P set-option -g status-left 'keep' | Out-Null
+    foreach ($k in '^d', '{ALT:d}') {
+        Select-Row 'status-left'
+        Keys $k
+        Is "$k resets nothing" "$(Opt 'status-left'), open $(Active)" 'keep, open True'
+        P set-option -g status-left 'keep' | Out-Null
+    }
+    Open-Customize
+    $rows = @((State).customize_options | ForEach-Object n)
+    foreach ($step in @('^n', 1), @('^n', 2), @('^p', 1), @('^f', 21), @('^b', 1), @('^k', 1), @('{ALT:j}', 1)) {
+        Keys $step[0]
+        Is "$($step[0]) is on row $($step[1])" (Selected) $rows[$step[1]]
+    }
+    Keys '^g'
+    Is 'C-g closes the list' (Active) 'False'
+
+    Write-Head "$mode 8. the screen"
     $long = ('abcdefghi ' * 12) + 'END'
     P set-option -g status-left $long | Out-Null
     Select-Row 'status-left'
@@ -295,14 +314,14 @@ function Test-Mode([string]$mode) {
     $line = ([string]$scr[$cur[1] + 1]).PadRight(200)
     Is 'Home shows its start' $line.Substring($cur[0], 9) 'abcdefghi'
 
-    Write-Head "$mode 8. status-keys vi"
+    Write-Head "$mode 9. status-keys vi"
     P set-option -g status-keys vi | Out-Null
     Start-Sleep -Milliseconds 400
     Is 'Escape, 0, i, then typing'      (Edit 'status-left' 'abc' '{ESC}{SLEEP:200}0iX')  'Xabc'
     Is 'Escape, b, x'                   (Edit 'status-left' 'ab cd' '{ESC}{SLEEP:200}bx') 'ab d'
     P set-option -g status-keys emacs | Out-Null
 
-    Write-Head "$mode 9. paste"
+    Write-Head "$mode 10. paste"
     if ($noClipboard) { Write-Skip 'PSMUX_TEST_NO_CLIPBOARD is set' }
     else {
         $saved = try { Get-Clipboard -Raw -EA Stop } catch { $null }

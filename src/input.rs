@@ -1481,7 +1481,7 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                     _ => { customize::edit_key(app, &crate::config::format_key_binding(&(key.code, key.modifiers))); }
                 }
             } else {
-                match key.code {
+                match customize::list_key(key.code, key.modifiers) {
                     KeyCode::Esc | KeyCode::Char('q') => { app.mode = Mode::Passthrough; }
                     KeyCode::Up | KeyCode::Char('k') => { customize::navigate(app, -1); }
                     KeyCode::Down | KeyCode::Char('j') => { customize::navigate(app, 1); }

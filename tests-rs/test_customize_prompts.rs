@@ -232,3 +232,31 @@ fn the_frame_names_the_prompt_and_gives_the_cursor_in_bytes() {
     let json = crate::popup::serialize_popup_overlay(app);
     assert!(json.contains("\"customize_editing\":false,\"customize_cursor\":0,\"customize_prompt\":\"search\""));
 }
+
+#[test]
+fn a_character_with_ctrl_or_alt_is_not_the_list_s_plain_key() {
+    const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    for (c, key) in [
+        ('g', KeyCode::Esc),
+        ('[', KeyCode::Esc),
+        ('p', KeyCode::Up),
+        ('n', KeyCode::Down),
+        ('b', KeyCode::PageUp),
+        ('f', KeyCode::PageDown),
+    ] {
+        assert_eq!(list_key(KeyCode::Char(c), CTRL), key, "C-{c}");
+    }
+    for c in "dcjkhlq1".chars() {
+        assert_eq!(list_key(KeyCode::Char(c), CTRL), KeyCode::Null, "C-{c}");
+    }
+    for c in "dcgjkhlqGnpbf1".chars() {
+        assert_eq!(list_key(KeyCode::Char(c), ALT), KeyCode::Null, "M-{c}");
+    }
+    assert_eq!(list_key(KeyCode::Char('q'), KeyModifiers::NONE), KeyCode::Esc);
+    for c in "dcgjkhl1".chars() {
+        assert_eq!(list_key(KeyCode::Char(c), KeyModifiers::NONE), KeyCode::Char(c));
+    }
+    assert_eq!(list_key(KeyCode::Char('G'), KeyModifiers::SHIFT), KeyCode::Char('G'));
+    assert_eq!(list_key(KeyCode::Enter, KeyModifiers::NONE), KeyCode::Enter);
+}

@@ -6299,7 +6299,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     crate::choose_tree::SearchDir::Backward => "customize-search-again prev\n".into(),
                                 });
                             } else {
-                                match key.code {
+                                match crate::customize::list_key(key.code, key.modifiers) {
                                     KeyCode::Esc | KeyCode::Char('q') => {
                                         customize_num_buffer.clear();
                                         cmd_batch.push("overlay-close\n".into());
@@ -6342,7 +6342,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         }
                                     }
                                     KeyCode::Char('d') => { cmd_batch.push("customize-reset-default\n".into()); }
-                                    KeyCode::Char('c') if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                                    KeyCode::Char('c') => {
                                         cmd_batch.push("customize-filter \n".into());
                                     }
                                     KeyCode::Char(c) if c.is_ascii_digit() => {

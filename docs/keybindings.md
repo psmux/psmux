@@ -283,9 +283,9 @@ Browsing:
 
 | Key | Action |
 |-----|--------|
-| `Up` / `k` / `h` | Move selection up |
-| `Down` / `j` / `l` | Move selection down |
-| `PageUp` / `PageDown` | Move selection by 20 rows |
+| `Up` / `k` / `h` / `Ctrl+p` | Move selection up |
+| `Down` / `j` / `l` / `Ctrl+n` | Move selection down |
+| `PageUp` / `Ctrl+b`, `PageDown` / `Ctrl+f` | Move selection by 20 rows |
 | `g` / `Home` | Jump to the first option |
 | `G` / `End` | Jump to the last option |
 | `1`..`9`, `0` | Append digit to the jump buffer |
@@ -296,7 +296,7 @@ Browsing:
 | `n` / `N` | Repeat the search forward / backward |
 | `f` | Filter: show only the options whose name holds the text |
 | `c` | Clear the filter |
-| `Esc` / `q` | Close the editor |
+| `Esc` / `q` / `Ctrl+g` | Close the editor |
 
 In a prompt (the value, the search or the filter):
 

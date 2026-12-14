@@ -9,6 +9,7 @@
 
 use crate::choose_tree::SearchDir;
 use crate::types::{AppState, CustomizePrompt, Mode};
+use crossterm::event::{KeyCode, KeyModifiers};
 use std::time::Instant;
 
 /// How many rows of the list the server takes a client to show. Clients differ
@@ -41,6 +42,26 @@ pub fn scroll_to_show(scroll: usize, at: usize, rows: usize) -> usize {
         at + 1 - rows
     } else {
         scroll
+    }
+}
+
+/// The key the list acts on for `code` with `mods`, while no prompt is open.
+/// C-g and C-[ close it and C-p, C-n, C-b and C-f move, as in tmux
+/// (mode-tree.c:1640-1692 in 3.8) and the choosers. Any other character with
+/// Ctrl or Alt is not the list's: C-d must not reset an option.
+pub fn list_key(code: KeyCode, mods: KeyModifiers) -> KeyCode {
+    use crate::choose_tree::ModeKey;
+    match crate::choose_tree::mode_tree_alias(code, mods, false) {
+        Some(ModeKey::Exit) => KeyCode::Esc,
+        Some(ModeKey::Up) => KeyCode::Up,
+        Some(ModeKey::Down) => KeyCode::Down,
+        Some(ModeKey::PageUp) => KeyCode::PageUp,
+        Some(ModeKey::PageDown) => KeyCode::PageDown,
+        _ => match code {
+            KeyCode::Char('[') if mods == KeyModifiers::CONTROL => KeyCode::Esc,
+            KeyCode::Char(_) if mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => KeyCode::Null,
+            _ => code,
+        },
     }
 }
 
