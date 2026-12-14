@@ -946,7 +946,7 @@ fn best_client_name(ns: Option<&str>) -> Option<String> {
 /// so routing there is left alone.
 fn switch_client_route(ns: Option<&str>, client: Option<&str>) -> Option<String> {
     if crate::server::shared::resolve_for_this_process() == Ok(crate::server::shared::ServerMode::Shared) {
-        return None;
+        return shared_switch_client_route(ns, client);
     }
     if let Some(c) = client {
         let wanted = client_target_tty(c).unwrap_or_else(|| c.to_string());
@@ -967,6 +967,49 @@ fn switch_client_route(ns: Option<&str>, client: Option<&str>) -> Option<String>
     let listings = query_every_session(ns, &line);
     let routed = env::var("PSMUX_TARGET_SESSION").ok();
     crate::cli::best_client_session(&listings, routed.as_deref())
+}
+
+/// `switch_client_route` on a shared server (#798, r27). Every session of the
+/// namespace is on one server and each answers a bare `list-clients` with
+/// every client of it, so the session holding the client is the one whose
+/// name is the client's `client_session`. The line goes to that session,
+/// whose switch-client acts on its own client: `-c` names the client, and
+/// outside a pane it is the most recently active client of the server
+/// (tmux's cmd_find_best_client). It was left in the session the CLI routed
+/// to, so `switch-client -c X` moved another session's client.
+fn shared_switch_client_route(ns: Option<&str>, client: Option<&str>) -> Option<String> {
+    let wanted = match client {
+        Some(c) => client_target_tty(c).unwrap_or_else(|| c.to_string()),
+        None => {
+            let tmux_env = env::var("TMUX").ok();
+            let psmux_dir = std::path::PathBuf::from(crate::paths::psmux_dir());
+            if crate::session::pane_session_in_namespace(ns, tmux_env.as_deref(), &psmux_dir).is_some() {
+                return None;
+            }
+            best_client_name(ns)?
+        }
+    };
+    let line = format!("list-clients -F {}\n", crate::util::quote_arg("#{client_name} #{client_session}"));
+    let prefix = ns.map(|n| format!("{n}__"));
+    let holder = query_every_session(ns, &line).into_iter().find(|(base, text)| {
+        let name = match &prefix {
+            Some(p) => base.strip_prefix(p.as_str()).unwrap_or(base),
+            None => base.as_str(),
+        };
+        text.lines().any(|l| {
+            l.trim_end()
+                .split_once(" ")
+                .is_some_and(|(tty, sess)| sess == name && crate::cli::client_spec_matches(tty.trim(), &wanted))
+        })
+    });
+    match (holder, client) {
+        (Some((base, _)), _) => Some(base),
+        (None, Some(c)) => {
+            eprintln!("psmux: can't find client: {}", c);
+            std::process::exit(1);
+        }
+        (None, None) => None,
+    }
 }
 
 /// A CLI command list (see [`crate::cli::split_cli_command_list`]): `args`
