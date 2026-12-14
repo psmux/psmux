@@ -2757,6 +2757,7 @@ pub(crate) fn dispatch(
                     // focus, so "active pane" here is the target. Both
                     // attributes apply in this single request; the temp
                     // focus restores right after it.
+                    app.pane_style_local |= style.is_some();
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
                         if let Some(t) = title {
@@ -2764,7 +2765,7 @@ pub(crate) fn dispatch(
                             p.title = t;
                         }
                         if let Some(s) = style {
-                            p.pane_style = Some(s);
+                            crate::pane_style::select_pane_style(p, &s);
                         }
                     }
                     meta_dirty = true;
@@ -3254,9 +3255,10 @@ pub(crate) fn dispatch(
                 }
                 // copied from server/mod.rs run_server (line 4692 at f6611646)
                 CtrlReq::SetPaneStyle(style) => {
+                    app.pane_style_local = true;
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
-                        p.pane_style = Some(style);
+                        crate::pane_style::select_pane_style(p, &style);
                     }
                 }
                 // copied from server/mod.rs run_server (line 4434 at f6611646)

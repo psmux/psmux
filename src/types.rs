@@ -2368,6 +2368,11 @@ pub struct AppState {
     pub cursor_colour: crate::cursor_colour::CursorColourOption,
     /// What crate::style_colours has pushed into the panes.
     pub style_colours: crate::style_colours::StyleColours,
+    /// Set once a pane or window holds a drawing option of its own
+    /// (`set -p` / `set -w` window-style, pane-border-style, ...; #1175), so
+    /// frames and the colour pass look for per pane values. See
+    /// crate::pane_style.
+    pub pane_style_local: bool,
     /// window-size: "smallest", "largest", "manual", "latest" (default "latest")
     pub window_size: String,
     /// `default-size` (session option): the size of a session and of a new
@@ -3773,6 +3778,7 @@ impl AppState {
             scroll_on_clear: crate::scroll_on_clear::ScrollOnClear::default(),
             cursor_colour: crate::cursor_colour::CursorColourOption::default(),
             style_colours: crate::style_colours::StyleColours::default(),
+            pane_style_local: false,
             status_format: crate::option_array::OptionArray::with_default(
                 crate::option_array::spec("status-format").expect("status-format is in ARRAY_OPTIONS"),
             ),
