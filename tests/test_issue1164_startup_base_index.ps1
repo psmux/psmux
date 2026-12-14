@@ -187,6 +187,7 @@ function Invoke-Case([string]$name, [string[]]$confLines, [int]$wantWin, [int]$w
 $sensible = "set -g @plugin 'psmux-plugins/psmux-sensible'"
 $cases = @(
     @{ N = 'reporter';   L = @($sensible, 'set -g base-index 0', 'set -g pane-base-index 0'); W = 0; P = 0 },
+    @{ N = 'sensfirst';  L = @($sensible, "run-shell 'exit 0'", 'set -g base-index 0', 'set -g pane-base-index 0'); W = 0; P = 0 },
     @{ N = 'runsensible'; L = @("run-shell 'exit 0'", $sensible, 'set -g base-index 0', 'set -g pane-base-index 0'); W = 0; P = 0 },
     @{ N = 'runshell0';  L = @("run-shell 'exit 0'", 'set -g base-index 0', 'set -g pane-base-index 0'); W = 0; P = 0 },
     @{ N = 'runshell5';  L = @("run-shell 'exit 0'", 'set -g base-index 5', 'set -g pane-base-index 3'); W = 5; P = 3 },
