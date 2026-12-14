@@ -7412,6 +7412,30 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     meta_dirty = true;
                     let _ = resp.send(result);
                 }
+                CtrlReq::SourceReplayRun(items, resp) => {
+                    // A run of kept config lines with no command between
+                    // them, each handled as the SourceReplay arm handles one,
+                    // all in this one turn of the loop so no frame shows the
+                    // state halfway through the run (#1164).
+                    let mut done = crate::types::SourceReplayRunResult::default();
+                    let mut items = std::collections::VecDeque::from(items);
+                    while let Some(item) = items.pop_front() {
+                        let spawn_inputs = pool_spawn_inputs(&app);
+                        let result = crate::config::replay_deferred_line(&mut app, &item);
+                        reconcile_pool_after_source(&mut app, &*pty_system, &spawn_inputs);
+                        drop(spawn_plugin_scripts(&mut app));
+                        let nested = !result.deferred.is_empty();
+                        done.results.push(result);
+                        if nested {
+                            break;
+                        }
+                    }
+                    done.rest = items.into();
+                    resize_all_panes(&mut app);
+                    state_dirty = true;
+                    meta_dirty = true;
+                    let _ = resp.send(done);
+                }
                 CtrlReq::SourceJobDone { warnings, new_from, outcome, waiter } => {
                     // The source's warnings, the parse's and the commands',
                     // are reported now that the whole file has run. The
