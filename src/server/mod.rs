@@ -4808,32 +4808,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         // clock-mode-style, the active window's or the global one.
                         crate::clock_style::append_frame_json(&app, &mut combined_buf);
                         crate::pane_style::append_frame_json(&app, &mut combined_buf);
-                        // Inject pane-border-status and pane-border-format
-                        if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
-                            if combined_buf.ends_with('}') {
-                                combined_buf.pop();
-                                combined_buf.push_str(",\"pane_border_status\":\"");
-                                combined_buf.push_str(&json_escape_string(pbs));
-                                combined_buf.push('"');
-                                if let Some(pbf) = app.builtin_text_options.get("pane-border-format") {
-                                    combined_buf.push_str(",\"pane_border_format\":\"");
-                                    combined_buf.push_str(&json_escape_string(pbf));
-                                    combined_buf.push('"');
-                                }
-                                combined_buf.push('}');
-                            }
-                        }
-                        // Inject pane-border-lines independently — it may be set
-                        // without pane-border-status.
-                        if let Some(pbl) = app.builtin_text_options.get("pane-border-lines") {
-                            if combined_buf.ends_with('}') {
-                                combined_buf.pop();
-                                combined_buf.push_str(",\"pane_border_lines\":\"");
-                                combined_buf.push_str(&json_escape_string(pbl));
-                                combined_buf.push('"');
-                                combined_buf.push('}');
-                            }
-                        }
+                        // pane-border-status, -format and -lines: the shown window's (#1175).
+                        crate::pane_style::append_border_frame_json(&app, &mut combined_buf);
                         helpers::append_copy_ln_json(&app, &mut combined_buf);
                         helpers::append_floats_json(&app, &mut combined_buf);
                         // set-titles: when on, ship the expanded set-titles-string
@@ -5209,7 +5185,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         crate::layout::dump_window_layout(&mut app, wid)
                             .and_then(|layout| {
                                 let border_lines =
-                                    options::get_option_value(&app, "pane-border-lines");
+                                    crate::pane_style::window_value(
+                                        &app,
+                                        app.windows.iter().find(|w| w.id == wid),
+                                        "pane-border-lines",
+                                    )
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| options::get_option_value(&app, "pane-border-lines"));
                                 let border_indicators =
                                     crate::pane_border::PaneBorderIndicators::parse(
                                         &options::get_option_value(
@@ -9767,33 +9749,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 // clock-mode-style, the active window's or the global one.
                 crate::clock_style::append_frame_json(&app, &mut combined_buf);
-                        crate::pane_style::append_frame_json(&app, &mut combined_buf);
-                // Inject pane-border-status and pane-border-format
-                if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
-                    if combined_buf.ends_with('}') {
-                        combined_buf.pop();
-                        combined_buf.push_str(",\"pane_border_status\":\"");
-                        combined_buf.push_str(&json_escape_string(pbs));
-                        combined_buf.push('"');
-                        if let Some(pbf) = app.builtin_text_options.get("pane-border-format") {
-                            combined_buf.push_str(",\"pane_border_format\":\"");
-                            combined_buf.push_str(&json_escape_string(pbf));
-                            combined_buf.push('"');
-                        }
-                        combined_buf.push('}');
-                    }
-                }
-                // Inject pane-border-lines independently — it may be set
-                // without pane-border-status.
-                if let Some(pbl) = app.builtin_text_options.get("pane-border-lines") {
-                    if combined_buf.ends_with('}') {
-                        combined_buf.pop();
-                        combined_buf.push_str(",\"pane_border_lines\":\"");
-                        combined_buf.push_str(&json_escape_string(pbl));
-                        combined_buf.push('"');
-                        combined_buf.push('}');
-                    }
-                }
+                crate::pane_style::append_frame_json(&app, &mut combined_buf);
+                // pane-border-status, -format and -lines: the shown window's (#1175).
+                crate::pane_style::append_border_frame_json(&app, &mut combined_buf);
                 helpers::append_copy_ln_json(&app, &mut combined_buf);
                 helpers::append_floats_json(&app, &mut combined_buf);
                 // set-titles: when on, ship the expanded set-titles-string so the

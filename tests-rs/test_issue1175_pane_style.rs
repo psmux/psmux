@@ -278,3 +278,88 @@ fn a_panes_own_window_style_answers_its_default_background() {
     crate::style_colours::reconcile(&mut app);
     assert_eq!(bg(&app, 1), None);
 }
+
+// ── `set -w`: the window level of the same options (#1175 follow up) ──
+
+fn setw(app: &mut AppState, name: &str, value: &str, append: bool) -> String {
+    crate::server::options::apply_set_window_option(app, "@5", name, value, false, append, false, false)
+}
+
+fn two_windows() -> AppState {
+    let mut app = app();
+    app.windows.push(make_window(6, vec![make_pane(3)], 0));
+    app
+}
+
+#[test]
+fn set_w_stores_every_drawing_option_on_that_window_only() {
+    let mut app = two_windows();
+    for (name, value) in [
+        ("window-style", "bg=colour52"),
+        ("window-active-style", "bg=colour55"),
+        ("pane-border-style", "fg=colour201"),
+        ("pane-active-border-style", "fg=colour202"),
+        ("pane-border-format", "W"),
+        ("pane-border-lines", "double"),
+        ("pane-border-status", "top"),
+    ] {
+        let global = app.builtin_text_options.get(name).cloned();
+        assert_eq!(setw(&mut app, name, value, false), "", "{}", name);
+        assert_eq!(app.windows[0].window_options.get(name).map(String::as_str), Some(value), "{}", name);
+        assert_eq!(app.windows[1].window_options.get(name), None, "{} must stay on @5", name);
+        assert_eq!(app.builtin_text_options.get(name).cloned(), global, "{}: global untouched", name);
+        assert_eq!(window_value(&app, app.windows.get(0), name), Some(value));
+        assert!(crate::server::options::is_window_option(name), "{} is a window option", name);
+    }
+}
+
+#[test]
+fn set_w_appends_a_style_with_a_comma_and_refuses_bad_choices() {
+    // tmux 3.4: set -w fg=red, then -wa ,bg=blue -> fg=red,,bg=blue.
+    let mut app = two_windows();
+    setw(&mut app, "pane-border-style", "fg=red", false);
+    assert_eq!(setw(&mut app, "pane-border-style", ",bg=blue", true), "");
+    assert_eq!(app.windows[0].window_options.get("pane-border-style").map(String::as_str), Some("fg=red,,bg=blue"));
+    setw(&mut app, "pane-border-lines", "double", false);
+    assert_eq!(setw(&mut app, "pane-border-lines", "bogus", false), "ERROR: unknown value: bogus");
+    assert_eq!(setw(&mut app, "pane-border-status", "sideways", false), "ERROR: unknown value: sideways");
+    assert_eq!(app.windows[0].window_options.get("pane-border-lines").map(String::as_str), Some("double"));
+    // -wu: the window inherits again.
+    crate::server::options::apply_set_window_option(&mut app, "@5", "pane-border-lines", "", true, false, false, false);
+    assert_eq!(app.windows[0].window_options.get("pane-border-lines"), None);
+}
+
+#[test]
+fn the_frame_carries_the_shown_windows_border_status_and_lines() {
+    let mut app = two_windows();
+    app.builtin_text_options.insert("pane-border-status".into(), "bottom".into());
+    let frame = |app: &AppState| {
+        let mut buf = String::from("{\"a\":1}");
+        append_border_frame_json(app, &mut buf);
+        buf
+    };
+    assert_eq!(frame(&app), "{\"a\":1,\"pane_border_status\":\"bottom\"}");
+    setw(&mut app, "pane-border-status", "top", false);
+    setw(&mut app, "pane-border-format", "W", false);
+    setw(&mut app, "pane-border-lines", "heavy", false);
+    assert_eq!(frame(&app), "{\"a\":1,\"pane_border_status\":\"top\",\"pane_border_format\":\"W\",\"pane_border_lines\":\"heavy\"}");
+    // The other window shows the global values.
+    app.active_idx = 1;
+    assert_eq!(frame(&app), "{\"a\":1,\"pane_border_status\":\"bottom\"}");
+}
+
+#[test]
+fn a_panes_value_beats_its_windows_which_beats_the_global() {
+    let mut app = two_windows();
+    setw(&mut app, "window-style", "bg=colour52", false);
+    set(&mut app, "%1", "window-style", "bg=colour53");
+    let mut buf = String::from("{}");
+    append_frame_json(&app, &mut buf);
+    assert!(buf.contains("{\"id\":1,\"s\":\"bg=colour53\"}"), "{}", buf);
+    assert!(buf.contains("{\"id\":2,\"s\":\"bg=colour52\"}"), "{}", buf);
+    // The other window holds nothing of its own: its pane is not in the frame.
+    app.active_idx = 1;
+    let mut buf = String::from("{}");
+    append_frame_json(&app, &mut buf);
+    assert_eq!(buf, "{}");
+}

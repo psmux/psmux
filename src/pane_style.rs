@@ -177,6 +177,52 @@ pub(crate) fn select_pane_style(pane: &mut Pane, style: &str) {
     pane.pane_style = Some(style.to_string());
 }
 
+/// A window's `name`: its own `set -w` value, else the global one. For the
+/// window level readers (label row, border lines, the frame), #1175.
+pub(crate) fn window_value<'a>(app: &'a AppState, window: Option<&'a Window>, name: &str) -> Option<&'a str> {
+    window
+        .and_then(|w| w.window_options.get(name))
+        .or_else(|| app.builtin_text_options.get(name))
+        .map(String::as_str)
+}
+
+/// [`window_value`] for the window the client shows.
+pub(crate) fn active_window_value<'a>(app: &'a AppState, name: &str) -> Option<&'a str> {
+    window_value(app, app.windows.get(app.active_idx), name)
+}
+
+/// Append the shown window's `pane_border_status` (with its
+/// `pane_border_format`) and `pane_border_lines` to a frame, each the
+/// window's own value or the global one. One copy for the three frame
+/// writers.
+pub(crate) fn append_border_frame_json(app: &AppState, buf: &mut String) {
+    use crate::server::helpers::json_escape_string;
+    if let Some(pbs) = active_window_value(app, "pane-border-status") {
+        if buf.ends_with('}') {
+            buf.pop();
+            buf.push_str(",\"pane_border_status\":\"");
+            buf.push_str(&json_escape_string(pbs));
+            buf.push('"');
+            if let Some(pbf) = active_window_value(app, "pane-border-format") {
+                buf.push_str(",\"pane_border_format\":\"");
+                buf.push_str(&json_escape_string(pbf));
+                buf.push('"');
+            }
+            buf.push('}');
+        }
+    }
+    // pane-border-lines may be set without pane-border-status.
+    if let Some(pbl) = active_window_value(app, "pane-border-lines") {
+        if buf.ends_with('}') {
+            buf.pop();
+            buf.push_str(",\"pane_border_lines\":\"");
+            buf.push_str(&json_escape_string(pbl));
+            buf.push('"');
+            buf.push('}');
+        }
+    }
+}
+
 fn json_field(buf: &mut String, key: &str, value: Option<&str>) {
     if let Some(value) = value {
         buf.push_str(",\"");
