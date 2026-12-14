@@ -259,9 +259,14 @@ $wv = (Invoke-Psmux @('show-options', '-wv', '-t', "${SESSION}:zero", 'remain-on
 if ($wv -eq 'on') { Write-Pass "the combined -wv token answers per window: $wv" }
 else { Write-Fail "-wv -t zero remain-on-exit = [$wv]" }
 
+# tmux 3.4: a named query prints a window's OWN value only; the inherited one
+# needs -A (cmd-show-options.c:192-207, #1175 follow up).
 $showw = (Invoke-Psmux @('showw', '-v', '-t', "${SESSION}:one", 'remain-on-exit')).out
-if ($showw -eq 'off') { Write-Pass "the showw spelling answers per window too: $showw" }
-else { Write-Fail "showw -v -t one remain-on-exit = [$showw]" }
+if ($showw -eq '') { Write-Pass "showw -v on a window that does not set it prints nothing (tmux parity)" }
+else { Write-Fail "showw -v -t one remain-on-exit = [$showw] (want empty)" }
+$showwa = (Invoke-Psmux @('showw', '-vA', '-t', "${SESSION}:one", 'remain-on-exit')).out
+if ($showwa -eq 'off') { Write-Pass "showw -vA answers with the inherited value: $showwa" }
+else { Write-Fail "showw -vA -t one remain-on-exit = [$showwa]" }
 
 # ---------------------------------------------------------------------------
 # Arm 5: raw TCP, straight at the server parser (no CLI guard in the way).

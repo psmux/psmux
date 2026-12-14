@@ -55,10 +55,12 @@ foreach ($n in $cases.Keys) {
     $out = P set -w -t $W2 $n $v
     if ($LASTEXITCODE -eq 0 -and -not $out.Trim()) { Write-Pass "set -w -t $W2 $n $v" } else { Write-Fail "set -w $n rc=$LASTEXITCODE '$($out.Trim())'" }
     Check "show -wv -t $W2 $n" (P show -wv -t $W2 $n) $v
-    # A named `show -wv` answers with the inherited value in psmux for every
-    # window option (tmux prints nothing without -A); the listing below
-    # checks ownership.
-    Check "other window $W1 inherits $n" (P show -wv -t $W1 $n) $globals[$n]
+    # tmux 3.4: a named query prints the window's own value only; -A adds
+    # the inherited one with a '*' marker.
+    Check "other window $W1 does not own $n" (P show -wv -t $W1 $n) ''
+    Check "other window $W1 inherits $n with -vA" (P show -wvA -t $W1 $n) $globals[$n]
+    Check "named show -wA marks the inherited $n" (P show -wA -t $W1 $n) "$n* $($globals[$n])"
+    Check "named show -wA leaves $W2's own $n unmarked" (P show -wA -t $W2 $n) "$n $v"
     Check "global $n unchanged" (P show -gwv $n) $globals[$n]
 }
 $listing = P show -w -t $W2
