@@ -1707,23 +1707,24 @@ pub fn parse_menu_definition(def: &str, x: Option<i16>, y: Option<i16>) -> Menu 
         y,
     };
     
-    let parts: Vec<&str> = def.split_whitespace().collect();
+    // Quotes group words, so a name, title or command can hold spaces.
+    let parts = parse_command_line(def);
     if parts.is_empty() {
         return menu;
     }
-    
+
     let mut i = 0;
     while i < parts.len() {
         if parts[i] == "-T" {
             if let Some(title) = parts.get(i + 1) {
-                menu.title = title.trim_matches('"').to_string();
+                menu.title = title.clone();
                 i += 2;
                 continue;
             }
         }
-        
+
         if let Some(name) = parts.get(i) {
-            let name = name.trim_matches('"').to_string();
+            let name = name.clone();
             if name.is_empty() || name == "-" {
                 menu.items.push(MenuItem {
                     name: String::new(),
@@ -1733,8 +1734,8 @@ pub fn parse_menu_definition(def: &str, x: Option<i16>, y: Option<i16>) -> Menu 
                 });
                 i += 1;
             } else {
-                let key = parts.get(i + 1).map(|k| k.trim_matches('"').chars().next()).flatten();
-                let command = parts.get(i + 2).map(|c| c.trim_matches('"').to_string()).unwrap_or_default();
+                let key = parts.get(i + 1).and_then(|k| k.chars().next());
+                let command = parts.get(i + 2).cloned().unwrap_or_default();
                 menu.items.push(MenuItem {
                     name,
                     key,
@@ -1759,6 +1760,18 @@ pub fn parse_menu_definition(def: &str, x: Option<i16>, y: Option<i16>) -> Menu 
     }
     
     menu
+}
+
+/// Expand the formats in a menu's title, item names and item commands when
+/// it opens, as tmux's menu_add_item does (menu.c): `#{@option}` in a label
+/// shows its value, and a command runs with the values of the moment the
+/// menu was shown. Untimed: a command's `50%` is not strftime.
+pub fn expand_menu_formats(menu: &mut Menu, app: &AppState) {
+    menu.title = crate::format::expand_format_untimed(&menu.title, app);
+    for item in menu.items.iter_mut().filter(|i| !i.is_separator) {
+        item.name = crate::format::expand_format_untimed(&item.name, app);
+        item.command = crate::format::expand_format_untimed(&item.command, app);
+    }
 }
 
 /// Ensure a run-shell command uses -b (background) so it does not
@@ -3724,8 +3737,9 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
         "display-menu" | "menu" => {
             // parse_menu_definition reads quoted items, so they are quoted again.
             let rest = requote(&parts[1..]);
-            let menu = parse_menu_definition(&rest, None, None);
+            let mut menu = parse_menu_definition(&rest, None, None);
             if !menu.items.is_empty() {
+                expand_menu_formats(&mut menu, app);
                 app.mode = Mode::MenuMode { menu };
             }
         }
@@ -5454,6 +5468,10 @@ mod tests_issue426_split_pane_alias;
 mod tests_issue470_menu_popup;
 
 #[cfg(test)]
+#[path = "../tests-rs/test_menu_format_expansion.rs"]
+mod tests_menu_format_expansion;
+
+#[cfg(test)]
 #[path = "../tests-rs/test_killwindow_bad_target.rs"]
 mod tests_killwindow_bad_target;
 
@@ -5544,3 +5562,7 @@ mod tests_clipboard_paste_hold;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1080_bind_key_attached_table.rs"]
 mod tests_issue1080_bind_key_attached_table;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_menu_quoted_fields.rs"]
+mod tests_menu_quoted_fields;

@@ -11,6 +11,9 @@
 // Usage: conptycap.exe <outFile> <cols> <rows> <flags> <command line...>
 //   flags: 0 = default (conhost re-renders), 8 = PSEUDOCONSOLE_PASSTHROUGH_MODE
 //
+// CONPTYCAP_STAMPS=<file> also writes one line per read, "<ms> <offset> <len>",
+// where ms counts from just before CreateProcess (#1164: when each byte came).
+//
 // Compile: csc /nologo /optimize /out:conptycap.exe conptycap.cs
 
 using System;
@@ -126,6 +129,8 @@ static class ConPtyCap
         siex.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
         siex.lpAttributeList = attr;
         PROCESS_INFORMATION pi;
+        string stampsPath = Environment.GetEnvironmentVariable("CONPTYCAP_STAMPS");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         bool ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, EXTENDED_STARTUPINFO_PRESENT, IntPtr.Zero, null, ref siex, out pi);
         Log("CreateProcess ok=" + ok + " err=" + Marshal.GetLastWin32Error() + " childPid=" + pi.pid);
         // The pseudo console's own conhost, asked of the child it serves. On
@@ -140,6 +145,7 @@ static class ConPtyCap
 
         long total = 0;
         var fs = new FileStream(outFile, FileMode.Create, FileAccess.Write);
+        StreamWriter stamps = string.IsNullOrEmpty(stampsPath) ? null : new StreamWriter(stampsPath, false);
         var reader = new Thread(() =>
         {
             byte[] buf = new byte[16384];
@@ -147,8 +153,10 @@ static class ConPtyCap
             {
                 uint r;
                 if (!ReadFile(outRead, buf, (uint)buf.Length, out r, IntPtr.Zero) || r == 0) break;
+                double ms = clock.Elapsed.TotalMilliseconds;
                 fs.Write(buf, 0, (int)r);
                 fs.Flush();
+                if (stamps != null) { stamps.WriteLine(ms.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " " + total + " " + r); stamps.Flush(); }
                 total += r;
             }
         });
@@ -161,6 +169,7 @@ static class ConPtyCap
         WaitForSingleObject(pi.hProcess, (uint)drainMs);
         Thread.Sleep(2000);
         try { fs.Flush(); fs.Close(); } catch { }
+        try { if (stamps != null) stamps.Close(); } catch { }
         Log("CONPTYCAP_DONE bytes=" + total);
         // Close the pseudo console before leaving, on a thread that may block,
         // with a bounded wait. Windows 10 (build 19045) keeps the pseudo

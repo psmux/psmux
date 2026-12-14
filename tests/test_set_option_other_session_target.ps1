@@ -161,14 +161,24 @@ function Start-Sessions {
     }
 }
 
+# The processes of this test's own namespace. A warm standby another suite
+# left in the default namespace runs the same binary and is not this test's.
+function Get-OwnProcesses {
+    $own = " -L $Namespace "
+    $ids = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -eq $ExePath -and "$($_.CommandLine) ".Contains($own) } |
+        ForEach-Object { [int]$_.ProcessId })
+    @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -in $ids })
+}
+
 function Stop-Server {
     [void](P @('kill-server'))
-    $gone = Wait-Until { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath }).Count -eq 0 } 10000
-    Check $gone "no process of this binary is left after kill-server"
+    $gone = Wait-Until { (Get-OwnProcesses).Count -eq 0 } 10000
+    Check $gone "no process of namespace $Namespace is left after kill-server"
 }
 
 function Server-Threads {
-    $process = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath })
+    $process = Get-OwnProcesses
     ($process | ForEach-Object { $_.Threads.Count } | Measure-Object -Sum).Sum
 }
 

@@ -46,7 +46,7 @@ Start-Sleep -Milliseconds 1500
 $opts = & $psmux show-options -t opt0 2>&1 | Out-String
 Write-Host "  INFO: show-options output length: $($opts.Length)" -ForegroundColor Gray
 
-Test-Assert "allow-rename is on by default" ($opts -match "allow-rename\s+on")
+Test-Assert "allow-rename is off by default (tmux, #1162)" ($opts -match "allow-rename\s+off")
 Test-Assert "bell-action is any by default" ($opts -match "bell-action\s+any")
 Test-Assert "activity-action is other by default" ($opts -match "activity-action\s+other")
 Test-Assert "silence-action is other by default" ($opts -match "silence-action\s+other")

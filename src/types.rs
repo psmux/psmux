@@ -2060,6 +2060,11 @@ pub struct AppState {
     /// the bottom with no selection (window-copy.c window_copy_pagedown1 and
     /// window_copy_cmd_scroll_down, #1161).
     pub copy_scroll_exit: bool,
+    /// Panes whose window name automatic-rename last took from a child
+    /// program (#1162). When that child is gone the name goes back to the
+    /// pane's own process, as tmux's `#{pane_current_command}` would; a
+    /// window that never had a child name keeps its name (#229).
+    pub auto_named_from_child: std::collections::HashSet<usize>,
     /// Set by a copy-mode command that changes only how the mode is drawn, with
     /// nothing in the pane or the layout to notice. The server loop turns it
     /// into one frame and clears it. tmux says the same thing by returning
@@ -3635,6 +3640,7 @@ impl AppState {
             copy_search_marks: false,
             copy_hide_position: false,
             copy_scroll_exit: false,
+            auto_named_from_child: std::collections::HashSet::new(),
             copy_needs_redraw: false,
             in_process_option_writes: Vec::new(),
             named_registers: std::collections::HashMap::new(),
@@ -3702,7 +3708,9 @@ impl AppState {
             word_separators: crate::grid_reader::DEFAULT_WORD_SEPARATORS.to_string(),
             renumber_windows: false,
             automatic_rename: true,
-            allow_rename: true,
+            // tmux's default (options-table.c): a program may not rename the
+            // window unless the user allows it (#1162).
+            allow_rename: false,
             allow_set_title: false,
             program_status: false,
             monitor_activity: false,

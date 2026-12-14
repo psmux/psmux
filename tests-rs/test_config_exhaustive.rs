@@ -173,8 +173,9 @@ fn default_automatic_rename() {
 
 #[test]
 fn default_allow_rename() {
+    // tmux's default is off (#1162).
     let app = mock_app();
-    assert!(app.allow_rename);
+    assert!(!app.allow_rename);
 }
 
 #[test]

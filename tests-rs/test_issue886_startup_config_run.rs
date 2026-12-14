@@ -44,7 +44,9 @@ fn options_before_the_first_command_apply_and_the_rest_is_kept() {
         "set -g status-left BEFORE\nsplit-window -h\nset -g status-right AFTER\n",
     );
     assert_eq!(app.status_left, "BEFORE");
-    assert_ne!(app.status_right, "AFTER", "the line after the command waits for it");
+    // The option after the command still runs again in its turn in the job,
+    // and it applies at once too, so the first frame has it (#1164).
+    assert_eq!(app.status_right, "AFTER");
     assert_eq!(
         kept_lines(&app),
         vec!["command: split-window -h".to_string(), "directive: set -g status-right AFTER".to_string()]
@@ -64,7 +66,8 @@ fn kept_lines_carry_their_line_numbers() {
 fn a_run_shell_without_b_holds_the_lines_after_it() {
     let mut app = AppState::new("s".to_string());
     startup_parse(&mut app, "run-shell 'exit 0'\nset -g status-left LATER\n");
-    assert_ne!(app.status_left, "LATER");
+    // Applied at once for the first frame as well (#1164), and kept.
+    assert_eq!(app.status_left, "LATER");
     assert_eq!(
         kept_lines(&app),
         vec!["command: run-shell 'exit 0'".to_string(), "directive: set -g status-left LATER".to_string()]
@@ -76,7 +79,9 @@ fn a_run_shell_with_only_a_delay_is_kept_too() {
     let mut app = AppState::new("s".to_string());
     startup_parse(&mut app, "run-shell -d 2\nset -g status-left LATER\n");
     assert_eq!(kept_lines(&app).first().map(String::as_str), Some("command: run-shell -d 2"));
-    assert_ne!(app.status_left, "LATER");
+    assert_eq!(kept_lines(&app).len(), 2, "the option still runs after the delay");
+    // And applies at once for the first frame (#1164).
+    assert_eq!(app.status_left, "LATER");
 }
 
 #[test]
@@ -271,4 +276,104 @@ fn a_job_commands_file_is_current_only_while_its_request_runs() {
     restore_current_config_file(&mut saved);
     assert_eq!(current_config_file(), "C:\\cfg\\b.conf");
     set_current_config_file("");
+}
+
+// ── #1164: options after the first command also apply at once ─────────────
+// tmux runs the whole config before the first client's command, so the first
+// frame has the config's status-style. psmux keeps the lines after the
+// config's first command for the source job; a plain set/setw among them now
+// applies at once as well, and still runs again in file order in the job.
+
+/// The reporter's solarized colours behind a run-shell.
+const SOLARIZED_AFTER_RUN: &str = "run-shell 'exit 0'\n\
+set-option -g status-style fg=colour136,bg=colour235 #yellow and base02\n\
+set-window-option -g window-status-style fg=colour244,bg=default #base0 and default\n\
+set-window-option -g window-status-current-style fg=colour166,bg=default #orange and default\n\
+set-option -g pane-border-style fg=colour235 #base02\n\
+set-option -g pane-active-border-style fg=colour240 #base01\n\
+set-option -g message-style fg=colour166,bg=colour235 #orange and base02\n";
+
+#[test]
+fn issue1164_the_status_style_after_a_run_shell_is_there_for_the_first_frame() {
+    let mut app = AppState::new("s".to_string());
+    let default_style = app.status_style.clone();
+    startup_parse(&mut app, SOLARIZED_AFTER_RUN);
+    assert_ne!(app.status_style, default_style);
+    assert!(app.status_style.contains("colour235"), "status-style is {:?}", app.status_style);
+    assert!(app.message_style.contains("colour235"), "message-style is {:?}", app.message_style);
+    assert!(app.pane_border_style.contains("colour235"));
+    assert!(app.pane_active_border_style.contains("colour240"));
+    // Every line is still kept for the job, in file order.
+    let kept = kept_lines(&app);
+    assert_eq!(kept.len(), 7);
+    assert_eq!(kept[0], "command: run-shell 'exit 0'");
+    assert!(kept[1].starts_with("directive: set-option -g status-style"));
+}
+
+#[test]
+fn issue1164_applying_early_writes_no_warnings_twice() {
+    let mut app = AppState::new("s".to_string());
+    startup_parse(&mut app, "run-shell 'exit 0'\nset -g no-such-option 1\n");
+    // The job reports it when the line runs in its turn; the early apply is quiet.
+    assert!(app.config_warnings.is_empty(), "warnings: {:?}", app.config_warnings);
+    assert_eq!(kept_lines(&app).len(), 2);
+}
+
+#[test]
+fn issue1164_appends_and_only_if_unset_wait_for_their_turn() {
+    let mut app = AppState::new("s".to_string());
+    let before = app.status_right.clone();
+    startup_parse(&mut app, "run-shell 'exit 0'\nset -ga status-right X\nset -go status-left first\n");
+    assert_eq!(app.status_right, before, "an append applied twice would double");
+    assert_ne!(app.status_left, "first", "-o waits so an earlier script can win");
+    assert_eq!(kept_lines(&app).len(), 3);
+}
+
+#[test]
+fn issue1164_only_set_and_setw_apply_early() {
+    assert!(startup_option_applies_early("set -g status-style bg=red"));
+    assert!(startup_option_applies_early("set-option -gq status-style bg=red"));
+    assert!(startup_option_applies_early("setw -g window-status-style fg=red"));
+    assert!(startup_option_applies_early("set -t s -g status-left x"));
+    assert!(startup_option_applies_early("set -gu status-left"));
+    assert!(!startup_option_applies_early("set -ga status-right x"));
+    assert!(!startup_option_applies_early("set -a -g status-right x"));
+    assert!(!startup_option_applies_early("set -go @x 1"));
+    assert!(!startup_option_applies_early("setw -ag window-status-format x"));
+    assert!(!startup_option_applies_early("bind x kill-pane"));
+    assert!(!startup_option_applies_early("set-hook -g after-new-window 'x'"));
+    assert!(!startup_option_applies_early("source-file ~/x.conf"));
+    // A -t value that looks like flags is a value, not -a.
+    assert!(startup_option_applies_early("set -t -abc -g status-left x"));
+    // Only options that change how psmux draws: a user option, the mouse or
+    // the shell keep tmux's order (#886), so a script sees the lines before it.
+    assert!(startup_option_applies_early("set -g pane-active-border-style fg=colour240"));
+    assert!(startup_option_applies_early("setw -g window-status-current-format '#I'"));
+    assert!(startup_option_applies_early("set -g display-panes-colour red"));
+    assert!(startup_option_applies_early("set -g status off"));
+    assert!(!startup_option_applies_early("set -g @after on"));
+    assert!(!startup_option_applies_early("set -g mouse on"));
+    assert!(!startup_option_applies_early("set -g default-shell pwsh"));
+    assert!(!startup_option_applies_early("set -g prefix C-a"));
+}
+
+#[test]
+fn issue1164_a_user_option_after_a_run_shell_still_waits_for_it() {
+    // tests/test_issue886_startup_config_run.ps1 C: tmux sets @after only
+    // once the shell is done.
+    let mut app = AppState::new("s".to_string());
+    let mouse_default = app.mouse_enabled;
+    let flip = if mouse_default { "off" } else { "on" };
+    startup_parse(&mut app, &format!("run-shell 'exit 0'\nset -g @after on\nset -g mouse {}\n", flip));
+    assert!(app.global_session_user_options.get("@after").is_none());
+    assert_eq!(app.mouse_enabled, mouse_default, "a behaviour option waits too");
+    assert_eq!(kept_lines(&app).len(), 3);
+}
+
+#[test]
+fn issue1164_a_warm_standby_and_a_config_without_commands_are_unchanged() {
+    let mut app = AppState::new("s".to_string());
+    startup_parse(&mut app, "set -g status-style bg=colour235\n");
+    assert!(app.status_style.contains("colour235"));
+    assert!(app.startup_source_lines.is_empty());
 }

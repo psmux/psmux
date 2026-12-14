@@ -766,6 +766,90 @@ pub(crate) fn window_name_check_due(
     last_check.elapsed().as_millis() >= throttle_ms
 }
 
+/// `window_name_check_due` for a window, also counting output the activity
+/// check has not seen yet: `last_output_time` only moves when
+/// `check_window_activity` runs (a frame request, or once a second), so on its
+/// own it made a rename wait up to a second longer than the throttle (#1162).
+pub(crate) fn window_name_check_due_for(win: &Window, last_check: std::time::Instant) -> bool {
+    if last_check.elapsed().as_millis() < 1000 {
+        return false;
+    }
+    win.last_output_time > last_check || window_data_version(win) != win.last_seen_version
+}
+
+/// automatic-rename's answer for a pane from its foreground lookup (#1162).
+///
+/// `found` is the child program, if any. With one, the window takes its name
+/// and the pane is remembered as named after a child. With none, a window
+/// that was named after a child goes back to the pane's own process (`own`,
+/// asked only then): the program exited and the shell is in front again,
+/// which tmux shows. A window never named after a child keeps its name, so a
+/// session started with a command does not flash to the shell name before
+/// that command's process appears (#229). `None`: leave the name alone.
+pub(crate) fn auto_rename_answer(
+    named_from_child: &mut std::collections::HashSet<usize>,
+    pane_id: usize,
+    found: Option<String>,
+    own: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    match found {
+        Some(name) => {
+            named_from_child.insert(pane_id);
+            Some(name)
+        }
+        None if named_from_child.remove(&pane_id) => own(),
+        None => None,
+    }
+}
+
+/// When a name check counts as made: the time of the process table it read,
+/// not the time it ran (#1162). A check on a table older than the pane's
+/// output then stays owed (`window_name_check_due_for`) and runs again once
+/// the background refresh has landed. Never earlier than 900 ms ago, so a
+/// table that stays stale (a failing refresh) costs a retry every 100 ms at
+/// most, not one per loop iteration. `None` (no table cached, the lookup
+/// walked inline) is fresh: `now`.
+pub(crate) fn name_check_dated_by_table(
+    now: std::time::Instant,
+    table_at: Option<std::time::Instant>,
+) -> std::time::Instant {
+    match table_at {
+        Some(at) => {
+            let floor = now.checked_sub(std::time::Duration::from_millis(900)).unwrap_or(now);
+            at.max(floor).min(now)
+        }
+        None => now,
+    }
+}
+
+/// Is a window's name check owed now? The same conditions the rename loop
+/// applies before its process table walk, without the walk, so the server
+/// loop can ask this every second.
+///
+/// The rename runs when a client asks for a frame, and a check that comes
+/// within the throttle of the previous one is skipped. A program that draws
+/// once and then waits (nvim at startup, the shell prompt after nvim exits)
+/// left no later trigger, so the name stayed stale until the next output,
+/// usually the next key press (#1162). tmux queues a timer for the skipped
+/// check (names.c `name_time_callback`); the server loop asks this on every
+/// iteration instead (a few atomic loads per window, no process walk).
+pub(crate) fn window_name_check_pending(app: &AppState) -> bool {
+    if app.mode.in_copy() {
+        return false;
+    }
+    let global_auto = app.automatic_rename;
+    app.windows.iter().any(|w| {
+        if w.manual_rename {
+            return false;
+        }
+        if !crate::server::options::win_flag(w, "automatic-rename", global_auto) && !app.allow_rename {
+            return false;
+        }
+        crate::tree::active_pane(&w.root, &w.active_path)
+            .is_some_and(|p| !p.dead && window_name_check_due_for(w, p.last_title_check))
+    })
+}
+
 pub(crate) fn combined_data_version(app: &AppState) -> u64 {
     let mut v = crate::program_status::version(app);
     v = v.wrapping_add(((!app.host_events.is_empty()) as u64).wrapping_mul(0x7501_9001));
@@ -1995,3 +2079,7 @@ mod test_stale_confirm;
 #[cfg(test)]
 #[path = "../../tests-rs/test_disc694_other_end_frame.rs"]
 mod test_disc694_other_end_frame;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_issue1162_window_rename.rs"]
+mod test_issue1162_window_rename;

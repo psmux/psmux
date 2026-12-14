@@ -214,8 +214,15 @@ try {
         P $Namespaces[1] @('kill-server') | Out-Null
         Remove-Item Env:PSMUX_SERVER_MODE -ErrorAction SilentlyContinue
         P $Namespaces[0] @('kill-server') | Out-Null
-        $gone = Wait-Until { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ExePath }).Count -eq 0 } 10000
-        Check $gone "no process of this binary is left after kill-server"
+        # Only processes of this test's own namespaces count: a warm standby
+        # another suite left in the default namespace is not this test's.
+        $gone = Wait-Until {
+            @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                $line = "$($_.CommandLine) "
+                $_.ExecutablePath -eq $ExePath -and @($Namespaces | Where-Object { $line.Contains(" -L $_ ") }).Count -gt 0
+            }).Count -eq 0
+        } 10000
+        Check $gone "no process of namespaces $($Namespaces -join ', ') is left after kill-server"
     }
     foreach ($name in $Original.Keys) {
         if ($null -eq $Original[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
