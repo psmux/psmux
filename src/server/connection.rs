@@ -6196,7 +6196,12 @@ match cmd {
                 // the one `@name` store (#728).
                 let inherited = |n: &str| -> Option<String> {
                     let (frtx, frrx) = mpsc::channel::<String>();
-                    if n.starts_with('@') {
+                    // A pane drawing option psmux keeps global only (#1175)
+                    // inherits the global value.
+                    if n.starts_with('@')
+                        || (crate::pane_style::is_name(n)
+                            && !crate::server::options::is_window_option(n))
+                    {
                         let _ = tx.send(CtrlReq::ShowOptionValue(frtx, n.to_string()));
                     } else {
                         let _ = tx.send(CtrlReq::ShowWindowOptionValue(
@@ -8675,7 +8680,12 @@ fn dispatch_control_command(
                 // user option store (#728).
                 let inherited = |n: &str| -> Option<String> {
                     let (frtx, frrx) = mpsc::channel::<String>();
-                    if n.starts_with('@') {
+                    // A pane drawing option psmux keeps global only (#1175)
+                    // inherits the global value.
+                    if n.starts_with('@')
+                        || (crate::pane_style::is_name(n)
+                            && !crate::server::options::is_window_option(n))
+                    {
                         let _ = tx.send(CtrlReq::ShowOptionValue(frtx, n.to_string()));
                     } else {
                         let _ = tx.send(CtrlReq::ShowWindowOptionValue(

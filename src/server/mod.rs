@@ -4807,6 +4807,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         }
                         // clock-mode-style, the active window's or the global one.
                         crate::clock_style::append_frame_json(&app, &mut combined_buf);
+                        crate::pane_style::append_frame_json(&app, &mut combined_buf);
                         // Inject pane-border-status and pane-border-format
                         if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
                             if combined_buf.ends_with('}') {
@@ -5267,20 +5268,21 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     meta_dirty = true;
                 }
                 CtrlReq::SetPaneStyle(style) => {
-                    // Per-pane styling (e.g. "bg=default,fg=blue") matching
-                    // tmux's `-P` flag which sets window-style + window-active-style.
-                    // Store on the pane for API compatibility; ConPTY rendering
-                    // doesn't support per-pane fg/bg tinting yet.
+                    // tmux's `-P` sets the pane's window-style and
+                    // window-active-style, which the pane is drawn with (#1175).
+                    app.pane_style_local = true;
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
-                        p.pane_style = Some(style);
+                        crate::pane_style::select_pane_style(p, &style);
                     }
+                    meta_dirty = true;
                 }
                 CtrlReq::SetPaneAttrs { title, style } => {
                     // select-pane -T/-P (#592): runs under a temporary -t
                     // focus, so "active pane" here is the target. Both
                     // attributes apply in this single request; the temp
                     // focus restores right after it.
+                    app.pane_style_local |= style.is_some();
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
                         if let Some(t) = title {
@@ -5288,7 +5290,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             p.title = t;
                         }
                         if let Some(s) = style {
-                            p.pane_style = Some(s);
+                            crate::pane_style::select_pane_style(p, &s);
                         }
                     }
                     meta_dirty = true;
@@ -9765,6 +9767,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 // clock-mode-style, the active window's or the global one.
                 crate::clock_style::append_frame_json(&app, &mut combined_buf);
+                        crate::pane_style::append_frame_json(&app, &mut combined_buf);
                 // Inject pane-border-status and pane-border-format
                 if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
                     if combined_buf.ends_with('}') {
