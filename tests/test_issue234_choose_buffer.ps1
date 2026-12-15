@@ -178,24 +178,30 @@ if ($captured -match "PASTE_MARKER_234") {
 Write-Host "`n--- Part D: TUI Visual Verification ---" -ForegroundColor Yellow
 
 $SESSION_TUI = "i234_tui"
-& $PSMUX kill-session -t $SESSION_TUI 2>&1 | Out-Null
+# Shared server mode (#798): paste buffers are one store per server, as in
+# tmux (paste.c), so in the first session's server the TUI session would see
+# its buffers too. It gets a -L namespace of its own there, which gives it a
+# fresh server and an empty store as in default mode.
+$tuiL = @(); $tuiPortName = $SESSION_TUI
+if ($env:PSMUX_SERVER_MODE -eq 'shared') { $tuiL = @('-L', "i234tui$PID"); $tuiPortName = "i234tui${PID}__$SESSION_TUI" }
+& $PSMUX @tuiL kill-session -t $SESSION_TUI 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
 Remove-Item "$psmuxDir\$SESSION_TUI.*" -Force -EA SilentlyContinue
 
-$proc = Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$SESSION_TUI -PassThru
+$proc = Start-Process -FilePath $PSMUX -ArgumentList (@($tuiL) + @("new-session","-s",$SESSION_TUI)) -PassThru
 Start-Sleep -Seconds 4
 
 # Verify TUI session is alive
-& $PSMUX has-session -t $SESSION_TUI 2>$null
+& $PSMUX @tuiL has-session -t $SESSION_TUI 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Fail "TUI session creation failed"
 } else {
     # Test 10: Add buffers to TUI session and verify list-buffers
     Write-Host "[Test 10] TUI: Adding buffers and listing" -ForegroundColor Yellow
-    & $PSMUX set-buffer -t $SESSION_TUI "TUI Buffer One"
-    & $PSMUX set-buffer -t $SESSION_TUI "TUI Buffer Two"
+    & $PSMUX @tuiL set-buffer -t $SESSION_TUI "TUI Buffer One"
+    & $PSMUX @tuiL set-buffer -t $SESSION_TUI "TUI Buffer Two"
     Start-Sleep -Milliseconds 500
-    $tui_list = & $PSMUX list-buffers -t $SESSION_TUI 2>&1 | Out-String
+    $tui_list = & $PSMUX @tuiL list-buffers -t $SESSION_TUI 2>&1 | Out-String
     if ($tui_list -match "buffer0:" -and $tui_list -match "buffer1:") {
         Write-Pass "TUI: Two buffers visible in list-buffers"
     } else {
@@ -204,10 +210,10 @@ if ($LASTEXITCODE -ne 0) {
 
     # Test 11: delete-buffer-at via TUI session
     Write-Host "[Test 11] TUI: delete-buffer-at removes buffer" -ForegroundColor Yellow
-    $null = Send-TcpCommand -Session $SESSION_TUI -Command "delete-buffer-at 0"
+    $null = Send-TcpCommand -Session $tuiPortName -Command "delete-buffer-at 0"
     Start-Sleep -Milliseconds 1000
-    $afterList = & $PSMUX list-buffers -t $SESSION_TUI 2>&1 | Out-String
-    $afterBufCount = (& $PSMUX list-buffers -t $SESSION_TUI 2>&1 | Where-Object { $_ -match '^buffer\d+:' }).Count
+    $afterList = & $PSMUX @tuiL list-buffers -t $SESSION_TUI 2>&1 | Out-String
+    $afterBufCount = (& $PSMUX @tuiL list-buffers -t $SESSION_TUI 2>&1 | Where-Object { $_ -match '^buffer\d+:' }).Count
     if ($afterBufCount -eq 1) {
         Write-Pass "TUI: Buffer deleted, 1 remaining"
     } else {
@@ -216,11 +222,11 @@ if ($LASTEXITCODE -ne 0) {
 
     # Test 12: paste-buffer-at in TUI session
     Write-Host "[Test 12] TUI: paste-buffer-at pastes into pane" -ForegroundColor Yellow
-    & $PSMUX send-keys -t $SESSION_TUI "clear" Enter 2>&1 | Out-Null
+    & $PSMUX @tuiL send-keys -t $SESSION_TUI "clear" Enter 2>&1 | Out-Null
     Start-Sleep -Seconds 1
-    $null = Send-TcpCommand -Session $SESSION_TUI -Command "paste-buffer-at 0"
+    $null = Send-TcpCommand -Session $tuiPortName -Command "paste-buffer-at 0"
     Start-Sleep -Seconds 1
-    $captured = & $PSMUX capture-pane -t $SESSION_TUI -p 2>&1 | Out-String
+    $captured = & $PSMUX @tuiL capture-pane -t $SESSION_TUI -p 2>&1 | Out-String
     if ($captured -match "TUI Buffer") {
         Write-Pass "TUI: paste-buffer-at pasted content into pane"
     } else {
@@ -228,9 +234,10 @@ if ($LASTEXITCODE -ne 0) {
     }
 
     # Cleanup TUI
-    & $PSMUX kill-session -t $SESSION_TUI 2>&1 | Out-Null
+    & $PSMUX @tuiL kill-session -t $SESSION_TUI 2>&1 | Out-Null
     try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}
 }
+if ($tuiL) { & $PSMUX @tuiL kill-server 2>&1 | Out-Null }
 
 # === TEARDOWN ===
 Cleanup
