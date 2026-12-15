@@ -1989,6 +1989,11 @@ fn set_up_session(
         // The record a user can look at, as the per session server writes
         // it after its config load (#370); the client is told over the port.
         write_config_warnings_log(&app.config_warnings);
+    } else {
+        // tmux runs the config, and so its plugins, once per server: the
+        // first session started them. Left queued here, a later source-file
+        // in this session would start them again.
+        app.pending_plugin_scripts.clear();
     }
     // The server wide writes made so far (set -g, setenv -g, set-hook -g,
     // bind): tmux keeps them once per server, so a new session has them
@@ -2033,6 +2038,10 @@ fn set_up_session(
     crate::commands::fire_hooks(app, "session-created");
     if runs_startup_config {
         start_startup_config_job(app);
+        // The plugin scripts the config declared, as the per session server
+        // starts them once its window exists; the loop answers their psmux
+        // calls once this session is in it.
+        drop(spawn_plugin_scripts(app));
     }
     Ok(mark)
 }
