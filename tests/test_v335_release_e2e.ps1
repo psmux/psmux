@@ -48,6 +48,16 @@ function Test-Case {
     }
 }
 
+# Shared server mode (#798) has no spare pool: a new window or split always
+# cold spawns its shell, so the two "warm pane prompt < 200ms" timings are
+# skipped there with a visible line. Every other case runs in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Test-WarmCase {
+    param([string]$Name, [scriptblock]$Test)
+    if ($SharedMode) { Write-Host "  [SKIP] ${Name}: shared server mode has no spare pool (one server per namespace, #798)" -ForegroundColor DarkYellow; return }
+    Test-Case $Name $Test
+}
+
 # Clean slate
 & $PSMUX kill-server 2>&1 | Out-Null
 Start-Sleep -Seconds 2
@@ -81,7 +91,7 @@ Write-Host "--- Warm pane CPR fix ---" -ForegroundColor Yellow
 Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s","rc1","-d" -WindowStyle Hidden
 Start-Sleep -Seconds 6
 
-Test-Case "Warm pane: new-window prompt < 200ms" {
+Test-WarmCase "Warm pane: new-window prompt < 200ms" {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Send-TcpCommand "rc1" "new-window" | Out-Null
     for ($i = 0; $i -lt 200; $i++) {
@@ -96,7 +106,7 @@ Test-Case "Warm pane: new-window prompt < 200ms" {
 
 Start-Sleep -Seconds 3
 
-Test-Case "Warm pane: split-window prompt < 200ms" {
+Test-WarmCase "Warm pane: split-window prompt < 200ms" {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Send-TcpCommand "rc1" "split-window" | Out-Null
     for ($i = 0; $i -lt 200; $i++) {
