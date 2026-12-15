@@ -202,7 +202,7 @@ Start-Sleep -Milliseconds 4000
 Check ((Floats) -eq 1) "prefix * opened a float" "no float"
 
 if (-not (Set-ClipboardVerified "PASTEMARK")) {
-    Write-Info ("the clipboard never took PASTEMARK in 5 s; it holds [{0}]" -f (try { Get-Clipboard -Raw } catch { '?' }))
+    Write-Info ("the clipboard never took PASTEMARK in 5 s; it holds [{0}]" -f $(try { Get-Clipboard -Raw } catch { '?' }))
 }
 Start-Sleep -Milliseconds 400
 Inj "^v"
@@ -210,7 +210,7 @@ Start-Sleep -Milliseconds 1500
 $pr = Screen
 $mark = -1
 for ($i = 0; $i -lt $pr.Count; $i++) { if (([string]$pr[$i]).IndexOf("PASTEMARK") -ge 0) { $mark = $i; break } }
-Write-Info ("PASTEMARK landed on row {0}; the clipboard holds [{1}]" -f $mark, (try { Get-Clipboard -Raw } catch { '?' }))
+Write-Info ("PASTEMARK landed on row {0}; the clipboard holds [{1}]" -f $mark, $(try { Get-Clipboard -Raw } catch { '?' }))
 Write-Info ("row 0, the pane behind: [{0}]" -f ([string]$pr[0]).Trim())
 Check ($mark -gt 0) "the paste is in the float" "it is on row $mark, the pane behind"
 Check ((([string]$pr[0]).IndexOf("PASTEMARK")) -lt 0) "nothing leaked to the pane behind" `
@@ -232,15 +232,16 @@ Check ($wp -match '^2') "and #{window_panes} agrees" "it reads [$wp]"
 #
 # The choosers are built from a tree the server sends, and that tree is a
 # third list again: it carried only the tiled panes, so the float had no row
-# and the window there was one pane short.
+# and the window there was one pane short. A window row has no "(N panes)"
+# since #1160, so the window is expanded and its pane rows are counted.
 
 Write-Head "3. choose-tree counts the float"
-Inj "^b{SLEEP:400}w"
-Start-Sleep -Milliseconds 1200
-$row = ""
-foreach ($l in (Screen)) { $s2 = [string]$l; if ($s2 -match '\(\d+ panes\)') { $row = $s2.Trim(); break } }
-Write-Info ("the window row reads [{0}]" -f $row)
-Check ($row -match '\(2 panes\)') "choose-tree counts the float" "it reads [$row]"
+Inj "^b{SLEEP:400}w{SLEEP:1200}{RIGHT}"
+Start-Sleep -Milliseconds 800
+# A pane row is its jump key, its indent and "index: name", with no +/- marker.
+$panes = @(foreach ($l in (Screen)) { if ([string]$l -match '\d\s{3,}(\d+: [\w.-]+)') { $Matches[1] } })
+Write-Info ("the window's pane rows read [{0}]" -f ($panes -join '] ['))
+Check ($panes.Count -eq 2) "choose-tree lists the float" "it lists $($panes.Count) panes"
 Inj "{ESC}"
 Start-Sleep -Milliseconds 500
 
