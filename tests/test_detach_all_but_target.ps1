@@ -62,7 +62,16 @@ try {
     Write-Host "`n=== -a without -t from the CLI still detaches every client ===" -ForegroundColor Yellow
     $a = Start-Client 'st'; $b = Start-Client 'st'
     Px detach-client -a | Out-Null
-    if ((Wait-Exit $a.P) -and (Wait-Exit $b.P)) { Write-Pass "both clients exited" } else { Write-Fail "a client survived detach-client -a" }
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        # A shared server is one tmux server: a CLI caller outside any pane
+        # has no client of its own, so tmux takes the most recently active
+        # client as the target client and -a keeps it (cmd-queue.c:605-606
+        # CMD_CLIENT_TFLAG -> cmd_find_client(item, NULL) -> cmd-find.c:1293-1295
+        # cmd_find_best_client; cmd-detach-client.c:95-103 `loop != tc`).
+        $aGone = Wait-Exit $a.P 3000; $bGone = Wait-Exit $b.P 3000
+        if ([int]$aGone + [int]$bGone -eq 1) { Write-Pass "shared: exactly one client exited, the current one stays as in tmux" } else { Write-Fail "shared: a exited=$aGone b exited=$bGone (want exactly one)" }
+        Px list-clients -F '#{client_name}' | ForEach-Object { Px detach-client -t $_ | Out-Null }
+    } elseif ((Wait-Exit $a.P) -and (Wait-Exit $b.P)) { Write-Pass "both clients exited" } else { Write-Fail "a client survived detach-client -a" }
 
     Write-Host "`n=== destroy-unattached: detach -t of the last client destroys the session ===" -ForegroundColor Yellow
     for ($round = 1; $round -le 3; $round++) {
