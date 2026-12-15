@@ -437,6 +437,10 @@ pub(crate) struct SessionLoop {
     /// receiver of its process, so they are pushed this session's frames
     /// too. Left when the connection closes (its ClientDetach).
     pub viewers: HashSet<u64>,
+    /// The key (`types::frame_key`) of the last frame each receiver was
+    /// given: a byte for byte copy is not pushed again (#232 follow up, as
+    /// `types::frame_owed` does for run_server's receivers).
+    pub pushed_keys: std::collections::HashMap<u64, u64>,
     pub last_push: Instant,
     /// The session's command aliases: the same table as `app.command_aliases`,
     /// which its connection threads read (run_server's `shared_aliases`).
@@ -465,6 +469,7 @@ impl SessionLoop {
             frame: super::frame::FrameCache::new(),
             clients: HashSet::new(),
             viewers: HashSet::new(),
+            pushed_keys: std::collections::HashMap::new(),
             last_push: now,
             renamed: false,
             last_alert_check: now,

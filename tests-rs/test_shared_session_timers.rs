@@ -61,10 +61,22 @@ fn a_persistent_reader_is_pushed_the_session_frames() {
     lp.clients.insert(attached);
     lp.viewers.insert(viewer);
     lp.viewers.insert(attached);
-    crate::server::shared::frame::push_to_session_clients(&lp, "{\"f\":1}", None);
+    crate::server::shared::frame::push_to_session_clients(&mut lp, "{\"f\":1}", None);
     assert_eq!(rv.try_recv().ok().as_deref(), Some("{\"f\":1}"), "the reader got the frame");
     assert_eq!(ra.try_recv().ok().as_deref(), Some("{\"f\":1}"), "the attached client got it");
     assert!(ra.try_recv().is_err(), "once only, though it is in both sets");
+
+    // #232 follow up: the same frame again is not pushed again.
+    crate::server::shared::frame::push_to_session_clients(&mut lp, "{\"f\":1}", None);
+    assert!(rv.try_recv().is_err(), "a byte for byte copy is not pushed to the reader");
+    assert!(ra.try_recv().is_err(), "nor to the attached client");
+    crate::server::shared::frame::push_to_session_clients(&mut lp, "{\"f\":2}", None);
+    assert_eq!(rv.try_recv().ok().as_deref(), Some("{\"f\":2}"), "a changed frame is");
+    assert_eq!(ra.try_recv().ok().as_deref(), Some("{\"f\":2}"));
+    // refresh-client and attach clear what was delivered: the copy goes out.
+    lp.pushed_keys.clear();
+    crate::server::shared::frame::push_to_session_clients(&mut lp, "{\"f\":2}", None);
+    assert_eq!(rv.try_recv().ok().as_deref(), Some("{\"f\":2}"), "after a clear the same frame is owed");
     crate::types::remove_directive_channel(viewer);
     crate::types::remove_directive_channel(attached);
 }

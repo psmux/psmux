@@ -123,6 +123,7 @@ pub(crate) fn dispatch(
                     lp.dump_state_seen_full.remove(&cid);
                     lp.clients.remove(&cid);
                     lp.viewers.remove(&cid);
+                    lp.pushed_keys.remove(&cid);
                     if app.reap_client(cid) {
                         if crate::resize_window::refresh_dynamic_window_sizes(app) {
                             resize_all_panes(app);
@@ -623,6 +624,7 @@ pub(crate) fn dispatch(
                 // copied from server/mod.rs run_server (line 3734 at 86a78100)
                 CtrlReq::ClientAttach(cid, pid, features) => {
                     lp.clients.insert(cid); // shared: frames go to this session's clients only
+                    lp.pushed_keys.clear(); // a full repaint: every receiver is owed the frame
                     // Registration and the attached counter are one idempotent
                     // operation. A duplicate attach for the same connection
                     // must not leave the session permanently ghost-attached.
@@ -774,6 +776,7 @@ pub(crate) fn dispatch(
                 CtrlReq::PrefixEnd => { app.client_prefix_active = false; state_dirty = true; }
                 // copied from server/mod.rs run_server (line 4275 at 86a78100)
                 CtrlReq::ClientSize(cid, w, h) => { 
+                    lp.pushed_keys.clear(); // a resize repaints from scratch
                     app.client_sizes.insert(cid, (w, h));
                     app.latest_client_id = Some(cid);
                     app.latest_size_client_id = Some(cid);
@@ -3482,6 +3485,7 @@ pub(crate) fn dispatch(
                 CtrlReq::RefreshClient => {
                     app.shipped_image_ids.clear();
                     crate::types::invalidate_delivered_frames();
+                    lp.pushed_keys.clear(); // a full repaint: every receiver is owed the frame
                     state_dirty = true;
                     meta_dirty = true;
                 }
@@ -4458,6 +4462,7 @@ fn detach_these(app: &mut AppState, lp: &mut SessionLoop, targets: &[u64], direc
         }
         lp.clients.remove(cid);
         lp.viewers.remove(cid);
+        lp.pushed_keys.remove(cid);
         lp.dump_state_seen_full.remove(cid);
         if !control::detach_control_client(app, *cid) {
             if told.contains(cid) {
