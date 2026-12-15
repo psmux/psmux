@@ -1024,6 +1024,7 @@ hatch you want for one invocation rather than forever.
 | `PSMUX_CONFIG_FILE` | Replaces the config file search entirely. Set for you by `psmux -f <file>`. A leading `~` is expanded |
 | `PSMUX_DATA_DIR` | Absolute path of the directory that holds the server registry (`.port`, `.key`, `.sid`, `.pid` files), logs and other runtime state, instead of `~\.psmux`. Two data directories are fully independent: each has its own single server guard, so both can hold a session of the same name, including the `__warm__` standby. Must be absolute and non empty |
 | `PSMUX_DEFAULT_SESSION` | Session name used when nothing else determines one |
+| `PSMUX_CLAUDE_COMPAT` | `0` (or `off`, `false`, `no`) stops psmux answering `/bin/sh` to Claude Code's own `show-options -gv default-shell` check, so its teammates run in process again. Default on; see [Claude Code](claude-code.md#the-default-shell-check-claude-code-21346-and-later) |
 | `PSMUX_SESSION_NAME` | Target session for a bare `psmux` or a control mode invocation. psmux also sets this itself when it spawns |
 | `PSMUX_TARGET_SESSION` | Session that CLI commands address when you give no `-t`. Exported into panes, which is how a command run inside a pane knows where it is |
 | `PSMUX_TARGET_FULL` | The full `session:window.pane` target string for CLI commands. Set by the global `-t` parse |

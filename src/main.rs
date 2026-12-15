@@ -82,6 +82,7 @@ mod pane_look;
 mod clipboard_read;
 mod clock_style;
 mod conpty_host;
+mod claude_compat;
 
 use std::io::{self, Write, Read as _, BufRead as _, IsTerminal};
 use std::time::Duration;
@@ -5686,6 +5687,13 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 if resp.trim_start().starts_with("ERROR") {
                     eprintln!("psmux: {}", resp.trim_start().trim_start_matches("ERROR:").trim());
                     std::process::exit(1);
+                }
+                // Claude Code's teammate pre flight reads default-shell and
+                // runs teammates in process unless it looks POSIX (#1175);
+                // only that query, from Claude Code itself, hears /bin/sh.
+                if let Some(posix) = claude_compat::answer_for_this_client(&cmd_args, &resp) {
+                    println!("{}", posix);
+                    return Ok(());
                 }
                 print!("{}", resp);
                 return Ok(());
