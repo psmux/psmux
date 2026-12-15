@@ -428,7 +428,7 @@ fn set_option_silence_action() {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 2. SHOW-OPTIONS: tmux flags AgHpqst:vw
+// 2. SHOW-OPTIONS: tmux flags AgF:Hpqst:vw
 // ═════════════════════════════════════════════════════════════════════════════
 
 #[test]

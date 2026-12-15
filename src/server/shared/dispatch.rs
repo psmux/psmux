@@ -1852,6 +1852,9 @@ pub(crate) fn dispatch(
                 CtrlReq::UserOptionListing(resp, table, values_only) => {
                     let _ = resp.send(crate::server::options::render_user_option_listing(&app, table, values_only));
                 }
+                CtrlReq::ShowOptionsFormat(request, resp) => {
+                    let _ = resp.send(crate::server::show_format::render(&app, &request));
+                }
                 CtrlReq::SessionOptionQuery(resp, name, global) => {
                     let _ = resp.send(crate::server::options::session_option_query(&app, &name, global));
                 }

@@ -154,6 +154,16 @@ pub(crate) fn array_option_show_lines(app: &AppState, name: &str, values_only: b
     array_option_show_lines_scoped(app, name, values_only, false, false)
 }
 
+/// The array option `base` as `show-options` reads it: with `global` the
+/// global array a session array option (update-environment) may be shadowing.
+pub(crate) fn array_option_scoped<'a>(app: &'a AppState, base: &str, global: bool) -> Option<&'a OptionArray> {
+    if global && is_session_array_option(base) && session_overrides(app, base) {
+        app.session_array_globals.get(base)
+    } else {
+        array_option(app, base)
+    }
+}
+
 /// [`array_option_show_lines`] for the table `-g` and `-A` pick. For a
 /// session array option (update-environment) `global` reads the global array
 /// the session may be shadowing, and `mark_inherited` puts tmux's `*` after
@@ -170,13 +180,7 @@ pub(crate) fn array_option_show_lines_scoped(
         return String::new();
     };
     let session_array = is_session_array_option(base);
-    let shadowed = session_array && global && session_overrides(app, base);
-    let array = if shadowed {
-        app.session_array_globals.get(base)
-    } else {
-        array_option(app, base)
-    };
-    let Some(array) = array else {
+    let Some(array) = array_option_scoped(app, base, global) else {
         return String::new();
     };
     let text = array_show_text(array, base, key, values_only);

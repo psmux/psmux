@@ -194,7 +194,7 @@ pub(crate) fn window_panes<'a>(window: &'a Window, mut visit: impl FnMut(&'a Pan
 /// The window id and pane id a `-p` target names: "" for the active pane, a
 /// `%N` or `N` pane id, or a pane spec, as
 /// crate::server::options::resolve_option_target_pane reads them.
-fn find_pane(app: &AppState, target: &str) -> Result<(usize, usize), String> {
+pub(crate) fn find_pane(app: &AppState, target: &str) -> Result<(usize, usize), String> {
     let raw = target.trim().trim_matches('"');
     let miss = || format!("can't find pane: {}", raw);
     let pane_id = if raw.is_empty() {
@@ -316,10 +316,38 @@ pub(crate) fn global_value(key: Option<&ArrayKey>, value: &str) -> Result<String
     canonical_value(key, value)
 }
 
-/// `show-options` for the option (cmd-show-options.c:118-140): the table the
-/// flags name, or with `inherited` the first table up the chain that holds
-/// it, its lines marked `*` when it is not the one named. A table that does
-/// not hold the option prints nothing.
+/// The array `show-options` reads (cmd-show-options.c:118-140): the table
+/// `scope` names, or with `inherited` the first one up the chain that holds
+/// the option, and whether that is a parent of the one named. `None` when no
+/// table asked for holds it.
+pub(crate) fn table<'a>(
+    app: &'a AppState,
+    scope: Scope,
+    target: &str,
+    inherited: bool,
+) -> Result<Option<(&'a OptionArray, bool)>, String> {
+    let tables = &app.pane_colours;
+    Ok(match scope {
+        Scope::Global => Some((&tables.global, false)),
+        Scope::Window => match tables.windows.get(&find_window(app, target)?) {
+            Some(array) => Some((array, false)),
+            None if inherited => Some((&tables.global, true)),
+            None => None,
+        },
+        Scope::Pane => {
+            let (window_id, pane_id) = find_pane(app, target)?;
+            match tables.panes.get(&pane_id) {
+                Some(array) => Some((array, false)),
+                None if inherited => Some((effective(tables, window_id, pane_id).0, true)),
+                None => None,
+            }
+        }
+    })
+}
+
+/// `show-options` for the option: the lines of the [`table`] the flags name,
+/// marked `*` when it is a parent's. A table that does not hold the option
+/// prints nothing.
 pub(crate) fn show(
     app: &AppState,
     scope: Scope,
@@ -335,34 +363,10 @@ pub(crate) fn show(
         Ok((_, key)) => key,
         Err(e) => return format!("ERROR: {}\n", e),
     };
-    let tables = &app.pane_colours;
-    let (array, parent) = match scope {
-        Scope::Global => (Some(&tables.global), false),
-        Scope::Window => {
-            let id = match find_window(app, target) {
-                Ok(id) => id,
-                Err(e) => return format!("ERROR: {}\n", e),
-            };
-            match tables.windows.get(&id) {
-                Some(array) => (Some(array), false),
-                None if inherited => (Some(&tables.global), true),
-                None => (None, false),
-            }
-        }
-        Scope::Pane => {
-            let (window_id, pane_id) = match find_pane(app, target) {
-                Ok(ids) => ids,
-                Err(e) => return format!("ERROR: {}\n", e),
-            };
-            match tables.panes.get(&pane_id) {
-                Some(array) => (Some(array), false),
-                None if inherited => (Some(effective(tables, window_id, pane_id).0), true),
-                None => (None, false),
-            }
-        }
-    };
-    let Some(array) = array else {
-        return String::new();
+    let (array, parent) = match table(app, scope, target, inherited) {
+        Ok(Some(found)) => found,
+        Ok(None) => return String::new(),
+        Err(e) => return format!("ERROR: {}\n", e),
     };
     let mark = if parent { "*" } else { "" };
     let line = |key: &ArrayKey, value: &str| {
