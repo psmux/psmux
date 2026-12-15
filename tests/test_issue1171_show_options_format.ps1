@@ -135,9 +135,12 @@ function Test-Format($mode) {
     Is 'a hook'                 (P show -g -F $ALL after-new-window) 'after-new-window|0|1|1|1|1|0|0|0|0|display-message x'
     Is 'an inherited option'    (P show -A -t s -F $ALL status-justify) 'status-justify||0|1|0|0|1|0|0|0|left'
     P set -w -t s mode-keys vi | Out-Null; P set -w -t s remain-on-exit on | Out-Null
-    Is 'show -w, its own'       (P show -w -t s -F $ALL mode-keys)  'mode-keys||0|1|0|0|0|0|0|0|vi'
+    Is 'show -w, its own'       (P show -w -t s -F $ALL remain-on-exit) 'remain-on-exit||0|1|0|0|0|0|0|0|on'
     Is 'show -gw'               (P show -gw -F $ALL mode-keys)      'mode-keys||0|1|0|0|0|0|0|0|emacs'
-    Is 'showw'                  (P showw -t s -F '#{option_name}=#{option_value}' mode-keys) 'mode-keys=vi'
+    Is 'showw'                  (P showw -t s -F '#{option_name}=#{option_value}' remain-on-exit) 'remain-on-exit=on'
+    Is 'show -w, not its own'   (P show -w -t s -F $ALL window-style) ''
+    Is 'show -wA of it'         (P show -wA -t s -F '#{option_name}|#{option_is_parent}' window-style) 'window-style|1'
+    Is 'show -w of an option of the session' (P show -w -t s -F $ALL status-left) ''
     Is 'show-window-options -g' (P show-window-options -g -F '#{option_name}=#{option_value}' mode-keys) 'mode-keys=emacs'
 
     Is 'show -p of an option of the session, not set there' (P show -p -t s -F $ALL status-left) ''

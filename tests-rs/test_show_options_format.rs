@@ -131,17 +131,34 @@ fn a_hook_is_an_array_marked_as_a_hook() {
 
 #[test]
 fn inherited_is_marked_with_capital_a_only() {
-    let app = running(&["set -g status-left L", "set status-right R", "set -w mode-keys vi"]);
+    let app = running(&["set -g status-left L", "set status-right R", "set -w monitor-activity on"]);
     assert_eq!(show(&app, &["-A"], "status-left"), "status-left||0|1|0|0|1|1|0|0|L\n");
     assert_eq!(show(&app, &["-g"], "status-left"), "status-left||0|1|0|0|0|1|0|0|L\n");
     assert_eq!(show(&app, &["-A"], "status-right"), "status-right||0|1|0|0|0|1|0|0|R\n");
-    assert_eq!(show(&app, &["-wA"], "mode-keys"), "mode-keys||0|1|0|0|0|0|0|0|vi\n");
+    assert_eq!(show(&app, &["-wA"], "monitor-activity"), "monitor-activity||0|1|0|0|0|0|0|0|on\n");
     assert_eq!(show(&app, &["-gw"], "mode-keys"), "mode-keys||0|1|0|0|0|0|0|0|emacs\n");
     assert_eq!(show(&app, &["-wA"], "remain-on-exit"), "remain-on-exit||0|1|0|0|1|0|0|0|off\n");
     // Not the pane's, not the session's own: nothing without -A.
     assert_eq!(show(&app, &["-p"], "status-left"), "");
     assert_eq!(show(&app, &["-pA"], "status-left"), "status-left||0|1|0|0|1|1|0|0|L\n");
     assert_eq!(show(&app, &["-p"], "status-right"), "status-right||0|1|0|0|0|1|0|0|R\n");
+}
+
+#[test]
+fn a_named_window_query_reads_the_windows_own_table() {
+    let app = running(&["set -w monitor-activity on", "set -g status-left L"]);
+    assert_eq!(show(&app, &["-w"], "monitor-activity"), "monitor-activity||0|1|0|0|0|0|0|0|on\n");
+    // Not the window's own: nothing without -A, as `show -w` without -F.
+    assert_eq!(show(&app, &["-w"], "remain-on-exit"), "");
+    assert_eq!(show(&app, &["-w"], "status-left"), "");
+    assert_eq!(show(&app, &["-wA"], "remain-on-exit"), "remain-on-exit||0|1|0|0|1|0|0|0|off\n");
+    assert_eq!(show(&app, &["-wA"], "status-left"), "status-left||0|1|0|0|1|1|0|0|L\n");
+    assert_eq!(show(&app, &["-wA"], "pane-base-index"), "pane-base-index||0|1|0|0|1|0|0|0|0\n");
+    // psmux: libtmux reads pane-base-index with `show -wv` (#321), so it
+    // answers without -A too, unmarked. tmux 3.8 prints nothing here.
+    assert_eq!(show(&app, &["-w"], "pane-base-index"), "pane-base-index||0|1|0|0|0|0|0|0|0\n");
+    let app = running(&["set -w pane-base-index 1"]);
+    assert_eq!(show(&app, &["-w"], "pane-base-index"), "pane-base-index||0|1|0|0|0|0|0|0|1\n");
 }
 
 #[test]

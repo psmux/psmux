@@ -313,6 +313,27 @@ fn scalar(app: &AppState, request: &ShowFormatRequest, name: &str) -> Result<Opt
         let window = target_window(app, request)?;
         return Ok(Some((options::get_window_option_value_for(app, name, Some(window)), true)));
     }
+    // `-w` without `-g` answers from the window's own table, as the query
+    // without `-F` does (connection.rs window_named_option): an option the
+    // window does not hold prints nothing unless `-A` asks for the parent
+    // (cmd-show-options.c:144-149 in tmux 3.8), apart from the few libtmux
+    // reads (#321). pane-base-index, which only a window holds, is its own.
+    if request.window && !request.global && !request.pane {
+        let window = target_window(app, request)?;
+        let of_window = option_catalog::WINDOW_OPTION_NAMES.contains(&name) || options::is_window_local_only(name);
+        if of_window && !options::window_option_is_inherited(app, window, name) {
+            return Ok(Some((options::get_window_option_value_for(app, name, Some(window)), false)));
+        }
+        if !request.inherited && !crate::server::connection::WINDOW_QUERY_GLOBAL_FALLBACK.contains(&name) {
+            return Ok(None);
+        }
+        let value = if options::is_window_option(name) {
+            options::get_window_option_value_for(app, name, Some(window))
+        } else {
+            options::get_option_value(app, name)
+        };
+        return Ok(Some((value, request.inherited)));
+    }
     if options::is_session_option(name) {
         let (value, inherited) = options::session_option_query(app, name, request.global);
         // With `-p` an option the session only inherits prints nothing.

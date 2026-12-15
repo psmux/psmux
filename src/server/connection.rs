@@ -982,7 +982,7 @@ pub(crate) fn target_can_fail(cmd: &str) -> bool {
 /// Options libtmux and tmuxp read with `show -wv` although the window never
 /// holds them (#321): they keep answering with the inherited value without
 /// `-A`, a deliberate difference from tmux.
-const WINDOW_QUERY_GLOBAL_FALLBACK: &[&str] = &["pane-base-index", "base-index", "mouse"];
+pub(crate) const WINDOW_QUERY_GLOBAL_FALLBACK: &[&str] = &["pane-base-index", "base-index", "mouse"];
 
 /// tmux's named `show-options -w [-A] -t <window> <name>` for a table option
 /// (cmd-show-options.c:192-207): the window's own value, else nothing; with
