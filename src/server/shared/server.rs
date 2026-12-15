@@ -1914,6 +1914,12 @@ fn create_session_opts(
         .and_then(crate::util::session_start_dir);
 
     let mut app = AppState::new(name.clone());
+    // r27 (#608): the session's `priority` is the class the server runs at,
+    // as run_server sets it before its config (server/mod.rs "Claim a
+    // scheduling class"): PSMUX_PRIORITY in the server's environment, else
+    // the default. The config below may set it again. It used to stay at the
+    // default whatever the environment chose, so show-options misreported it.
+    app.priority = crate::platform::resolve_priority(None, false);
     if app.host_colors.is_none() {
         if let Ok(spec) = std::fs::read_to_string(crate::paths::host_colors_file()) {
             let hc = crate::types::HostColors::from_spec(spec.trim());
@@ -2095,6 +2101,17 @@ fn set_up_session(
         app.default_size = value;
     }
     crate::resize_window::size_new_session(app, args.width, args.height);
+    // r27: `conpty-host` (crate::conpty_host), a server option read at
+    // server start: run_server applies it once its config ran, before the
+    // first window. The shared server never did, so `auto` and a directory
+    // were ignored and #{conpty_host_reason} said "conpty-host is inbox".
+    // Here the first session's config decides it, once per server.
+    {
+        static CONPTY_HOST_APPLIED: std::sync::Once = std::sync::Once::new();
+        CONPTY_HOST_APPLIED.call_once(|| {
+            let _ = crate::conpty_host::apply(&crate::conpty_host::setting_of(app));
+        });
+    }
     // No spare panes in step 2 (the refill channel is never set).
     app.warm_pane.target = 0;
     resize_all_panes(app);
