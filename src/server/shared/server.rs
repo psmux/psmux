@@ -1434,6 +1434,16 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         lp.meta_dirty = true;
         lp.state_dirty = true;
     }
+    // copied from run_server (4681f566): tmux's click timer (DoubleClick1Pane
+    // after the double click window) and the built-in multi click finish.
+    // Without it a double or triple click selected but never copied, and a
+    // DoubleClick1Pane binding never ran.
+    if (app.click_state.is_some() || app.click_finish_at.is_some())
+        && crate::window_ops::click_timer_tick(app)
+    {
+        lp.state_dirty = true;
+        lp.meta_dirty = true;
+    }
     if lp.last_alert_check.elapsed() >= Duration::from_secs(1) {
         lp.last_alert_check = Instant::now();
         let alerts = helpers::check_window_activity(app);
@@ -1452,6 +1462,38 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
     if lp.last_registry_check.elapsed() >= Duration::from_secs(5) {
         lp.last_registry_check = Instant::now();
         ensure_session_registry_files(app);
+    }
+    // copied from run_server (4681f566): the results of an in process
+    // run-shell (a hook's, a key binding's), which nothing drained here, so a
+    // `-b` job's failure never reached the status line and a foreground
+    // job's output never opened its popup.
+    if let Some(rx) = app.run_shell_rx.as_ref() {
+        let mut results = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            results.push(item);
+        }
+        for (title, text) in results {
+            if title == crate::run_shell::STATUS_TITLE {
+                app.status_message = Some((text, Instant::now(), None));
+                lp.state_dirty = true;
+            } else if !text.is_empty() {
+                let lines: Vec<&str> = text.lines().collect();
+                let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
+                let height = (lines.len() as u16 + 2).max(5);
+                app.mode = Mode::PopupMode {
+                    look: crate::popup::PopupLook::titled(&title),
+                    command: title,
+                    output: text,
+                    process: None,
+                    width: width.min(120),
+                    height,
+                    close: Default::default(),
+                    popup_pane: None,
+                    scroll_offset: 0,
+                };
+                lp.state_dirty = true;
+            }
+        }
     }
     if let Some(rx) = app.format_job_rx.as_ref() {
         let mut fresh = Vec::new();
