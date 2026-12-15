@@ -51,6 +51,11 @@ $SESSION = "i635_main"
 $CFGSESS = "i635_cfg"
 
 $script:TestsPassed = 0
+# Shared server mode (#798): one server per namespace reads its config only
+# when it starts, as tmux does (server-client.c:2918). The config file arm
+# runs in a -L namespace of its own there; $script:NsArgs is that -L.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$script:NsArgs = @()
 $script:TestsFailed = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red;   $script:TestsFailed++ }
@@ -59,7 +64,7 @@ function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor Gray }
 $script:OutFile = Join-Path $env:TEMP "i635_out.txt"
 $script:ErrFile = Join-Path $env:TEMP "i635_err.txt"
 function Invoke-Psmux([string[]]$ArgList) {
-    $proc = Start-Process -FilePath $PSMUX -ArgumentList $ArgList -NoNewWindow -Wait -PassThru `
+    $proc = Start-Process -FilePath $PSMUX -ArgumentList (@($script:NsArgs) + @($ArgList)) -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput $script:OutFile -RedirectStandardError $script:ErrFile
     [pscustomobject]@{
         rc  = $proc.ExitCode
@@ -67,8 +72,8 @@ function Invoke-Psmux([string[]]$ArgList) {
         err = "$(Get-Content $script:ErrFile -Raw -EA SilentlyContinue)".Trim()
     }
 }
-function New-PsmuxSession($name)    { & $PSMUX new-session -d -s $name 2>&1 | Out-Null }
-function Remove-PsmuxSession($name) { & $PSMUX kill-session -t $name 2>&1 | Out-Null }
+function New-PsmuxSession($name)    { & $PSMUX @script:NsArgs new-session -d -s $name 2>&1 | Out-Null }
+function Remove-PsmuxSession($name) { & $PSMUX @script:NsArgs kill-session -t $name 2>&1 | Out-Null }
 function Test-SessionAlive($name)   { return ((Invoke-Psmux @('has-session','-t',$name)).rc -eq 0) }
 
 function Get-WindowCount($name) {
@@ -277,9 +282,10 @@ $cfg = Join-Path $env:TEMP "i635_psmux.conf"
 ) | Set-Content $cfg -Encoding UTF8
 
 Remove-Item "$PSMUX_DIR\config-warnings.log" -Force -EA SilentlyContinue
+if ($script:SharedMode) { $script:NsArgs = @('-L', "i635cfg$PID") }
 Remove-PsmuxSession $CFGSESS
 Start-Sleep -Milliseconds 400
-& $PSMUX -f $cfg new-session -d -s $CFGSESS 2>&1 | Out-Null
+& $PSMUX @script:NsArgs -f $cfg new-session -d -s $CFGSESS 2>&1 | Out-Null
 if (-not (Wait-SessionReady $CFGSESS)) {
     Write-Fail "config-route session did not start"
 } else {
@@ -303,6 +309,8 @@ if (-not (Wait-SessionReady $CFGSESS)) {
         Write-Fail "config file: the good binding (F7) was lost"
     }
 }
+
+if ($script:SharedMode) { & $PSMUX @script:NsArgs kill-server 2>&1 | Out-Null; $script:NsArgs = @() }
 
 # ---------------------------------------------------------------- SECTION 5 --
 Write-Host "`n--- 5. Key-binding route (bind-key at bind time, like cmd-bind-key.c) ---" -ForegroundColor Cyan
