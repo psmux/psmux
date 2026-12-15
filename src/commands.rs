@@ -2621,6 +2621,12 @@ pub(crate) fn set_buffer_wire_line(set: &SetBufferArgs) -> String {
 /// (CMD_CLIENT_CANFAIL, cmd-set-buffer.c:40). The CLI routes a `-t` naming a
 /// session to that session's server, where it is this server's own.
 pub(crate) fn set_buffer_foreign_session(app: &AppState, target: &str) -> Option<String> {
+    // #798: a shared server keeps one set of paste buffers for all its
+    // sessions, as tmux does, so `-t` naming another of its sessions writes
+    // the same store (an if-shell or a hook running in process got here).
+    if crate::server::shared::in_shared_server_process() {
+        return None;
+    }
     let spec = if target.contains(':') { target.to_string() } else { format!("{}:", target) };
     foreign_session_in_spec(app, &spec)
 }
