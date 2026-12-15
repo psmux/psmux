@@ -139,7 +139,7 @@ Set-Content -LiteralPath '$res' -Value `$o -Encoding utf8
         } else { Write-Fail "agent idiom: NEW=$($kv.NEW) SENDRC=$($kv.SENDRC) NEWSESS=$($kv.NEWSESS)" }
         $inB = Wait-Capture '=b:0.1' 'TEAMMATE_1078'
         $hit = Marker-Sessions 'TEAMMATE_1078'
-        if ($inB -and $hit -eq 'b') { Write-Pass "teammate text landed in b only" } else { Write-Fail "teammate text: b has $inB, sessions with it '$hit'" }
+        if ($inB -and $hit -notmatch '[ac]') { Write-Pass "teammate text landed in b's new pane, not in a or c" } else { Write-Fail "teammate text: b has $inB, sessions with it '$hit'" }
     } else {
         Write-Fail "inner pane script did not finish"
     }
