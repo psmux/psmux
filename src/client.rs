@@ -4314,10 +4314,17 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     #[allow(unused_assignments)]
     let mut srv_customize_scroll: usize = 0;
     #[allow(unused_assignments)]
-    let mut srv_customize_editing = false;
+    let mut srv_customize_prompt: Option<crate::types::CustomizePrompt> = None;
+    // The prompt this client last asked for, until a frame shows one: keys
+    // typed meanwhile are its text, not commands of the list.
+    let mut customize_prompt_asked: Option<(crate::types::CustomizePrompt, Instant)> = None;
+    // status-keys vi: command mode at the open customize-mode prompt.
+    let mut customize_vi_command = false;
     #[allow(unused_assignments)]
     let mut srv_customize_cursor: usize = 0;
+    #[allow(unused_assignments)]
     let mut srv_customize_edit_buf = String::new();
+    #[allow(unused_assignments)]
     let mut srv_customize_filter = String::new();
     #[allow(unused_assignments)]
     let mut srv_customize_options: Vec<CustomizeOption> = Vec::new();
@@ -4721,8 +4728,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         customize_selected: usize,
         #[serde(default)]
         customize_scroll: usize,
+        /// The open prompt: "value", "search" or "filter".
         #[serde(default)]
-        customize_editing: bool,
+        customize_prompt: Option<String>,
         #[serde(default)]
         customize_cursor: usize,
         #[serde(default)]
@@ -6252,30 +6260,55 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             }
                         }
                         else if srv_customize_active {
-                            if srv_customize_editing {
-                                match key.code {
-                                    KeyCode::Esc => { cmd_batch.push("customize-edit-cancel\n".into()); }
-                                    KeyCode::Enter => { cmd_batch.push("customize-edit-confirm\n".into()); }
-                                    KeyCode::Backspace => {
-                                        // The cursor is a byte offset (the server parks it
-                                        // at edit_buffer.len()); remove the whole character
-                                        // before it, not byte cursor-1, which panicked on a
-                                        // value ending in a multi byte char (#712 audit).
-                                        let mut buf = srv_customize_edit_buf.clone();
-                                        if crate::util::str_remove_char_before(&mut buf, srv_customize_cursor) {
-                                            cmd_batch.push(format!("customize-edit-update {}\n", buf));
-                                        }
+                            if customize_prompt_now(srv_customize_prompt, customize_prompt_asked).is_some() {
+                                let action = if status_keys_vi {
+                                    match vi_prompt_key(&mut customize_vi_command, key.code, key.modifiers) {
+                                        ViPromptKey::Key(code, mods) => customize_prompt_key(code, mods),
+                                        ViPromptKey::Edit(name) => CustomizeKey::Edit(name.to_string()),
+                                        ViPromptKey::Done => CustomizeKey::Nothing,
                                     }
-                                    KeyCode::Char(c) => {
-                                        let mut buf = srv_customize_edit_buf.clone();
-                                        let at = crate::util::str_prefix_within(&buf, srv_customize_cursor).len();
-                                        buf.insert(at, c);
-                                        cmd_batch.push(format!("customize-edit-update {}\n", buf));
+                                } else {
+                                    customize_prompt_key(key.code, key.modifiers)
+                                };
+                                match action {
+                                    CustomizeKey::Confirm => {
+                                        customize_prompt_asked = None;
+                                        cmd_batch.push("customize-edit-confirm\n".into());
                                     }
-                                    _ => {}
+                                    CustomizeKey::Cancel => {
+                                        customize_prompt_asked = None;
+                                        cmd_batch.push("customize-edit-cancel\n".into());
+                                    }
+                                    CustomizeKey::Edit(name) => { cmd_batch.push(format!("customize-edit-key {}\n", name)); }
+                                    // A character right after a paste the prompt
+                                    // has taken is the host's copy of it (#290).
+                                    #[cfg(windows)]
+                                    CustomizeKey::Text(_) if paste_suppress_until.is_some_and(|t| Instant::now() < t) => {}
+                                    CustomizeKey::Text(c) => {
+                                        cmd_batch.push(format!("customize-edit-text {}\n", base64_encode(c.encode_utf8(&mut [0u8; 4]))));
+                                        paste_gesture.record_char(c);
+                                    }
+                                    CustomizeKey::Nothing => {}
                                 }
+                            } else if crate::choose_tree::opens_search(key.code, key.modifiers)
+                                || key.code == KeyCode::Char('f') && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            {
+                                let prompt = if key.code == KeyCode::Char('f') {
+                                    crate::types::CustomizePrompt::Filter
+                                } else {
+                                    crate::types::CustomizePrompt::Search
+                                };
+                                cmd_batch.push(format!("customize-prompt {}\n", prompt.name()));
+                                customize_prompt_asked = Some((prompt, Instant::now()));
+                                customize_vi_command = false;
+                                customize_num_buffer.clear();
+                            } else if let Some(dir) = crate::choose_tree::repeat_search(key.code, key.modifiers) {
+                                cmd_batch.push(match dir {
+                                    crate::choose_tree::SearchDir::Forward => "customize-search-again next\n".into(),
+                                    crate::choose_tree::SearchDir::Backward => "customize-search-again prev\n".into(),
+                                });
                             } else {
-                                match key.code {
+                                match crate::customize::list_key(key.code, key.modifiers) {
                                     KeyCode::Esc | KeyCode::Char('q') => {
                                         customize_num_buffer.clear();
                                         cmd_batch.push("overlay-close\n".into());
@@ -6296,6 +6329,8 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         // existing edit-on-Enter behavior.
                                         if customize_num_buffer.is_empty() {
                                             cmd_batch.push("customize-edit\n".into());
+                                            customize_prompt_asked = Some((crate::types::CustomizePrompt::Value, Instant::now()));
+                                            customize_vi_command = false;
                                         } else {
                                             let want_pos = customize_num_buffer.parse::<usize>().ok()
                                                 .filter(|n| *n >= 1 && *n <= srv_customize_options.len());
@@ -6316,13 +6351,8 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         }
                                     }
                                     KeyCode::Char('d') => { cmd_batch.push("customize-reset-default\n".into()); }
-                                    KeyCode::Char('/') => {
-                                        // Toggle filter: if filter active, clear it
-                                        if !srv_customize_filter.is_empty() {
-                                            cmd_batch.push("customize-filter \n".into());
-                                        }
-                                        // For entering a new filter, we would need a mini prompt.
-                                        // For now, users type filter text via subsequent keystrokes.
+                                    KeyCode::Char('c') => {
+                                        cmd_batch.push("customize-filter \n".into());
                                     }
                                     KeyCode::Char(c) if c.is_ascii_digit() => {
                                         if customize_num_buffer.len() < 6 {
@@ -8157,6 +8187,10 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 selection_changed = true;
                                 true
                             }
+                            _ if srv_customize_active => {
+                                cmd_batch.extend(customize_paste_line(&data, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
+                                true
+                            }
                             _ => route_paste_to_overlay(
                                 &data,
                                 command_input, &mut command_buf, command_back,
@@ -9538,11 +9572,16 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // Event::Paste already does (#290). Sending it to the pane as
                 // well is #744: the text showed up on the shell's command line
                 // behind the prompt.
-                let consumed = route_paste_to_overlay(
-                    &paste_pend,
-                    command_input, &mut command_buf, command_back,
-                    renaming, &mut rename_buf,
-                );
+                let consumed = if srv_customize_active {
+                    cmd_batch.extend(customize_paste_line(&paste_pend, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
+                    true
+                } else {
+                    route_paste_to_overlay(
+                        &paste_pend,
+                        command_input, &mut command_buf, command_back,
+                        renaming, &mut rename_buf,
+                    )
+                };
                 if !consumed {
                     let encoded = base64_encode(&paste_pend);
                     cmd_batch.push(format!("send-paste {}\n", encoded));
@@ -9588,11 +9627,16 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             // (#744). This is the path that reaches a prompt
                             // when the characters never arrived as key events
                             // at all.
-                            let consumed = route_paste_to_overlay(
-                                &text,
-                                command_input, &mut command_buf, command_back,
-                                renaming, &mut rename_buf,
-                            );
+                            let consumed = if srv_customize_active {
+                                cmd_batch.extend(customize_paste_line(&text, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
+                                true
+                            } else {
+                                route_paste_to_overlay(
+                                    &text,
+                                    command_input, &mut command_buf, command_back,
+                                    renaming, &mut rename_buf,
+                                )
+                            };
                             if !consumed {
                                 let encoded = base64_encode(&text);
                                 cmd_batch.push(format!("send-paste {}\n", encoded));
@@ -9946,15 +9990,18 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         srv_customize_active = state.customize_active;
         srv_customize_selected = state.customize_selected;
         srv_customize_scroll = state.customize_scroll;
-        srv_customize_editing = state.customize_editing;
+        srv_customize_prompt = state.customize_prompt.as_deref().and_then(crate::types::CustomizePrompt::from_name);
+        if srv_customize_prompt.is_some() || !srv_customize_active {
+            customize_prompt_asked = None;
+        }
         srv_customize_cursor = state.customize_cursor;
         srv_customize_edit_buf = state.customize_edit_buf.unwrap_or_default();
         srv_customize_filter = state.customize_filter.unwrap_or_default();
         srv_customize_options = state.customize_options;
         // Drop any pending digit-jump buffer when the picker is closed,
-        // or while the user is mid-edit on an option (digits there are
-        // edits to the value, not jumps to a row).
-        if !srv_customize_active || srv_customize_editing {
+        // or while a prompt is open (digits there are its text, not jumps
+        // to a row).
+        if !srv_customize_active || srv_customize_prompt.is_some() {
             customize_num_buffer.clear();
         }
 
@@ -11471,10 +11518,18 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 f.render_widget(Clear, overlay);
                 let header_style = Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD);
                 let header = if srv_customize_filter.is_empty() {
-                    " Customize Mode  [q:exit  /:filter  digits+Enter:jump  Enter:edit  d:reset default] "
+                    " Customize Mode  [q:exit  Enter:edit  d:reset  /:search  f:filter  digits+Enter:jump] "
                 } else {
-                    " Customize Mode  [q:exit  /:clear filter  digits+Enter:jump  Enter:edit  d:reset] "
+                    " Customize Mode  [q:exit  Enter:edit  d:reset  /:search  c:clear filter  digits+Enter:jump] "
                 };
+                // The search and the filter are typed on the last line, as in
+                // tmux, and a value in its own row.
+                let bottom_label = match srv_customize_prompt {
+                    Some(crate::types::CustomizePrompt::Search) => Some("(search) "),
+                    Some(crate::types::CustomizePrompt::Filter) => Some("(filter) "),
+                    _ => None,
+                };
+                let editing_value = srv_customize_prompt == Some(crate::types::CustomizePrompt::Value);
                 if overlay.height > 0 {
                     let header_area = Rect { x: overlay.x, y: overlay.y, width: overlay.width, height: 1 };
                     let hdr = Paragraph::new(Line::from(Span::styled(
@@ -11506,8 +11561,13 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     ))), col_hdr_area);
                 }
                 let rows_start = list_start + 1;
-                let rows_height = overlay.y.saturating_add(overlay.height).saturating_sub(rows_start) as usize;
-                // Render visible option rows
+                let rows_height = (overlay.y.saturating_add(overlay.height).saturating_sub(rows_start) as usize)
+                    .saturating_sub(usize::from(bottom_label.is_some()));
+                // Render visible option rows. The server scrolls for a list of
+                // 20 rows, so on a lower screen the selected row can be below
+                // the last one.
+                let selected_at = srv_customize_options.iter().position(|o| o.i == srv_customize_selected).unwrap_or(0);
+                let srv_customize_scroll = crate::customize::scroll_to_show(srv_customize_scroll, selected_at, rows_height);
                 let visible_opts: Vec<&CustomizeOption> = srv_customize_options.iter()
                     .skip(srv_customize_scroll)
                     .take(rows_height)
@@ -11535,15 +11595,22 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     // mapping is visible.
                     let visible_pos = srv_customize_scroll + row_idx + 1;
                     let name_display = format!("{:>w$}. {}{}", visible_pos, scope_prefix, opt.n, w = num_width);
-                    let value_display = if is_selected && srv_customize_editing {
-                        let buf = &srv_customize_edit_buf;
-                        format!("{}|", buf)
+                    let mut line_text = format!(" {:<nw$} ", name_display, nw = name_w.saturating_sub(2));
+                    if is_selected && editing_value {
+                        let used = line_text.chars().count();
+                        let room = (overlay.width as usize).saturating_sub(used);
+                        let (shown, col) = crate::util::prompt_window(&srv_customize_edit_buf, srv_customize_cursor, room);
+                        line_text.push_str(shown);
+                        if room > 0 {
+                            let at = (overlay.x + (used + col) as u16, row_area.y);
+                            f.set_cursor_position(at);
+                            prompt_cursor_pos = Some(at);
+                        }
                     } else {
-                        opt.v.clone()
-                    };
-                    let line_text = format!(" {:<nw$} {}", name_display, value_display, nw = name_w.saturating_sub(2));
+                        line_text.push_str(&opt.v);
+                    }
                     let style = if is_selected {
-                        if srv_customize_editing {
+                        if editing_value {
                             Style::default().fg(Color::Black).bg(Color::Yellow)
                         } else {
                             Style::default().fg(Color::Black).bg(Color::White)
@@ -11554,6 +11621,20 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     f.render_widget(Paragraph::new(Line::from(Span::styled(
                         format!("{:<width$}", line_text, width = overlay.width as usize), style,
                     ))), row_area);
+                }
+                if let Some(label) = bottom_label.filter(|_| overlay.height >= 2) {
+                    let y = overlay.y + overlay.height - 1;
+                    let room = (overlay.width as usize).saturating_sub(label.len());
+                    let (shown, col) = crate::util::prompt_window(&srv_customize_edit_buf, srv_customize_cursor, room);
+                    f.render_widget(Paragraph::new(Line::from(Span::styled(
+                        format!("{:<width$}", format!("{}{}", label, shown), width = overlay.width as usize),
+                        Style::default().fg(Color::Black).bg(Color::Yellow),
+                    ))), Rect { x: overlay.x, y, width: overlay.width, height: 1 });
+                    if room > 0 {
+                        let at = (overlay.x + (label.len() + col) as u16, y);
+                        f.set_cursor_position(at);
+                        prompt_cursor_pos = Some(at);
+                    }
                 }
                 // Digit-jump buffer indicator at the bottom of the overlay.
                 if !customize_num_buffer.is_empty() && overlay.height >= 2 {
@@ -11766,6 +11847,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // same case: it lives in the server, so it reaches the client
                 // as the status message plus the offset of its cursor, and
                 // the draw above turned that into a position.
+                prompt_cursor_pos
+            } else if srv_customize_active {
+                // Only an open prompt has a cursor. The list is a mode over the
+                // pane, and the pane's own cursor is off under it, as under a
+                // chooser below.
                 prompt_cursor_pos
             } else if tree_chooser || session_chooser || buffer_chooser {
                 // A chooser is a mode over the pane, and tmux turns the
@@ -13072,6 +13158,66 @@ fn overlay_initial_name(port: u16, session_key: &str, fmt: &str, fallback: &str)
     .unwrap_or_else(|| fallback.to_string())
 }
 
+/// What a key does at a customize-mode prompt. The text is the server's, so
+/// each of these but `Nothing` is one line sent to it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CustomizeKey {
+    /// Enter: set the value, search, or filter.
+    Confirm,
+    /// Escape, C-[, C-c or C-g.
+    Cancel,
+    /// A character to insert.
+    Text(char),
+    /// An editing key, by the name `copy_mode::prompt_edit` knows it by.
+    Edit(String),
+    /// A key the prompt has no use for. It reaches neither the list nor a pane.
+    Nothing,
+}
+
+pub(crate) fn customize_prompt_key(code: KeyCode, mods: KeyModifiers) -> CustomizeKey {
+    match code {
+        KeyCode::Enter => return CustomizeKey::Confirm,
+        KeyCode::Esc => return CustomizeKey::Cancel,
+        KeyCode::Char(c)
+            if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) || is_altgr_char(c, mods) =>
+        {
+            return CustomizeKey::Text(c);
+        }
+        KeyCode::Char(c)
+            if mods.contains(KeyModifiers::CONTROL) && matches!(c.to_ascii_lowercase(), 'c' | 'g' | '[') =>
+        {
+            return CustomizeKey::Cancel;
+        }
+        _ => {}
+    }
+    // Shift changes no editing key. A key named by a sign (`C-;`) edits
+    // nothing, and would not stay one word of the line sent.
+    let name = crate::config::format_key_binding(&(code, mods & (KeyModifiers::CONTROL | KeyModifiers::ALT)));
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        CustomizeKey::Edit(name)
+    } else {
+        CustomizeKey::Nothing
+    }
+}
+
+/// The customize-mode prompt the next key is for: the one on the screen, or
+/// the one this client has just asked for and no frame shows yet. Without the
+/// second, the `d` of a value typed right after Enter would be the list's `d`.
+/// A prompt that never shows (there was no row to edit) stops counting.
+pub(crate) fn customize_prompt_now(
+    shown: Option<crate::types::CustomizePrompt>,
+    asked: Option<(crate::types::CustomizePrompt, Instant)>,
+) -> Option<crate::types::CustomizePrompt> {
+    shown.or_else(|| asked.filter(|(_, at)| at.elapsed() < Duration::from_millis(500)).map(|(prompt, _)| prompt))
+}
+
+/// The line that gives a paste to the open customize-mode prompt. With only
+/// the list open there is none, and the paste goes nowhere: a mode over a pane
+/// keeps it from the pane (tmux window_pane_paste).
+pub(crate) fn customize_paste_line(data: &str, prompt: Option<crate::types::CustomizePrompt>) -> Option<String> {
+    prompt.map(|_| format!("customize-edit-text {}\n", base64_encode(data)))
+}
+
 /// Route a clipboard paste into the active client-side text overlay
 /// (command prompt, rename prompt).
 /// Returns `true` when an overlay consumed the paste — callers must skip
@@ -13107,6 +13253,10 @@ mod test_zoom_bleed;
 #[cfg(test)]
 #[path = "../tests-rs/test_chooser_kill_confirm.rs"]
 mod test_chooser_kill_confirm;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_customize_prompt_keys.rs"]
+mod test_customize_prompt_keys;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue744_paste_overlay_routing.rs"]

@@ -276,36 +276,48 @@ Open with `Prefix + ?`. This overlay scrolls a rendered list, it has no selectio
 
 ### Customize Mode (customize-mode)
 
-An interactive options editor. Navigation keys apply while browsing; a separate set applies once you
-press `Enter` on an option and start editing its value.
+An interactive options editor. Navigation keys apply while browsing. `Enter` on an option opens its
+value in a prompt, and the search and the filter are prompts too.
 
 Browsing:
 
 | Key | Action |
 |-----|--------|
-| `Up` / `k` / `h` | Move selection up |
-| `Down` / `j` / `l` | Move selection down |
-| `PageUp` / `PageDown` | Move selection by 20 rows |
+| `Up` / `k` / `h` / `Ctrl+p` | Move selection up |
+| `Down` / `j` / `l` / `Ctrl+n` | Move selection down |
+| `PageUp` / `Ctrl+b`, `PageDown` / `Ctrl+f` | Move selection by 20 rows |
 | `g` / `Home` | Jump to the first option |
 | `G` / `End` | Jump to the last option |
 | `1`..`9`, `0` | Append digit to the jump buffer |
 | `Backspace` | Edit the jump buffer |
 | `Enter` | Edit the highlighted option, or jump to the jump buffer index if non-empty |
 | `d` | Reset the highlighted option to its built in default |
-| `/` | Clear the active option filter |
-| `Esc` / `q` | Close the editor |
+| `/` / `?` / `Ctrl+s` | Search: select the next option whose name holds the text |
+| `n` / `N` | Repeat the search forward / backward |
+| `f` | Filter: show only the options whose name holds the text |
+| `c` | Clear the filter |
+| `Esc` / `q` / `Ctrl+g` | Close the editor |
 
-Editing a value:
+In a prompt (the value, the search or the filter):
 
 | Key | Action |
 |-----|--------|
-| Any character | Insert at the cursor |
-| `Backspace` | Delete the character before the cursor |
-| `Enter` | Confirm the new value |
-| `Esc` | Cancel and keep the old value |
+| Any character, or a paste | Insert at the cursor (the first line of a paste) |
+| `Left` / `Ctrl+b`, `Right` / `Ctrl+f` | Move by a character |
+| `Alt+b` / `Ctrl+Left`, `Alt+f` / `Ctrl+Right` | Move by a word |
+| `Home` / `Ctrl+a`, `End` / `Ctrl+e` | Move to the start / the end |
+| `Backspace` / `Ctrl+h`, `Delete` / `Ctrl+d` | Delete the character before / at the cursor |
+| `Ctrl+w` | Cut the word before the cursor |
+| `Ctrl+k`, `Ctrl+u` | Delete to the end / everything |
+| `Ctrl+y` | Insert what `Ctrl+w` cut, or the first line of the top paste buffer |
+| `Ctrl+t` | Swap the two characters at the cursor |
+| `Enter` | Set the value, search, or filter |
+| `Esc` / `Ctrl+c` / `Ctrl+g` | Close the prompt and change nothing |
 
-Note on `/`: it only clears a filter that is already set. There is no way to type a new filter from
-inside the overlay, so `/` on an unfiltered list does nothing.
+With `status-keys vi`, `Esc` enters the command mode the command prompt has, and `q` there closes the
+prompt.
+
+A search in lower case ignores case, and wraps around at the end of the list. The filter ignores case.
 
 ### Menu Overlay (display-menu)
 
