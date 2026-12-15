@@ -255,10 +255,10 @@ foreach ($script:Mode in @('per-session', 'shared')) {
 
         Write-Host "`n[4] config file through source-file" -ForegroundColor Yellow
         $good = Join-Path $TempHome "good-$($script:Mode).conf"
-        Set-Content -Path $good -Value @(
+        Set-Content -Path $good -Value (@(
             "set-op -g @f1 conf", "set-window-o -g @f2 conf", "nextl -t base", "prevl -t base", "nextl -t base",
             "rename-w -t base confname", "if-s -F 1 'set -g @f3 conf'"
-        ) + @(if ($script:Mode -ne 'shared') { "showphist", "clearphist" })
+        ) + @(if ($script:Mode -ne 'shared') { "showphist", "clearphist" }))
         Invoke-P @('select-layout', '-t', 'base', 'even-horizontal') | Out-Null
         $l0 = P display -p -t base '#{window_layout}'
         $r = Invoke-P @('source-file', $good)
