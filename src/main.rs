@@ -9,6 +9,7 @@ mod cli;
 mod session;
 mod tree;
 mod choose_tree;
+mod customize;
 mod style;
 mod border_lines;
 mod copy_line_numbers;

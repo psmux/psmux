@@ -5179,16 +5179,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                 let _ = send_control_to_port(port, "customize-mode\n", &app.session_key);
             } else {
                 // In-process fallback: build option list directly
-                let options = crate::server::option_catalog::build_option_list(app);
-                app.mode = Mode::CustomizeMode {
-                    options,
-                    selected: 0,
-                    scroll_offset: 0,
-                    editing: false,
-                    edit_buffer: String::new(),
-                    edit_cursor: 0,
-                    filter: String::new(),
-                };
+                crate::customize::open(app);
             }
         }
         "run-shell" | "run" => {
