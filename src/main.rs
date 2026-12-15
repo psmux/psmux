@@ -116,8 +116,8 @@ use crate::client::run_remote;
 /// unbreak (#618).
 pub(crate) const SET_OPTION_CLI_FLAGS: &str = "aFgopqstuUw";
 
-/// Boolean flags the CLI accepts for show-options and friends. tmux 3.4 uses
-/// "AgHpqst:vw" (cmd-show-options.c); psmux has no -H (hooks-only listing).
+/// Boolean flags the CLI accepts for show-options and friends. tmux 3.8 uses
+/// "AgF:Hpqst:vw" (cmd-show-options.c); psmux has no -H (hooks-only listing).
 pub(crate) const SHOW_OPTIONS_CLI_FLAGS: &str = "Agpqsvw";
 use crate::ssh_input::{send_mouse_enable, InputSource};
 
@@ -5654,8 +5654,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
             | "show-option" | "show-window-option" => {
                 // Issue #553: reject flags psmux does not implement instead
                 // of silently accepting them (tmux: "unknown flag -Z", rc 1).
-                // Accepted: -A -g -q -s -v -w plus -t <target>. Option names
-                // (@x, status-style) never start with '-'.
+                // Accepted: -A -g -p -q -s -v -w plus -F <format> and
+                // -t <target>. Option names (@x, status-style) never start
+                // with '-'.
                 {
                     let mut j = 1;
                     while j < cmd_args.len() {
@@ -5666,7 +5667,13 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         if a == "--" { break; }
                         if a == "-t" { j += 2; continue; }
                         if a.starts_with('-') && a.len() > 1 {
-                            for ch in a[1..].chars() {
+                            for (at, ch) in a[1..].char_indices() {
+                                // The rest of the word is the format, or the
+                                // next word is.
+                                if ch == 'F' {
+                                    if at + 2 == a.len() { j += 1; }
+                                    break;
+                                }
                                 // 'p' = pane scope (#580), forwarded as-is.
                                 // 's' = server scope (#618); the server narrows
                                 // a bare listing to the server options.
@@ -5679,7 +5686,8 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         j += 1;
                     }
                 }
-                let cmd_str: String = cmd_args.iter().map(|s| s.as_str()).collect::<Vec<&str>>().join(" ");
+                // Quoted, so a format with spaces stays one argument.
+                let cmd_str = crate::util::quoted_wire_line(&cmd_args);
                 let resp = send_control_with_response(format!("{}\n", cmd_str))?;
                 // A refusal (e.g. show-options -p on a nonexistent pane, #580)
                 // must not masquerade as an option listing at exit 0 (#559

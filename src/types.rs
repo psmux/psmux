@@ -4744,6 +4744,8 @@ pub enum CtrlReq {
     /// The user option lines of a `show-options` listing, for one table, and
     /// whether `-v` asked for the values alone.
     UserOptionListing(mpsc::Sender<String>, crate::server::options::UserOptionTable, bool),
+    /// `show-options -F`: the finished lines, or `ERROR: ...`.
+    ShowOptionsFormat(Box<crate::server::show_format::ShowFormatRequest>, mpsc::Sender<String>),
     /// `show-options [-g] [-A] <session option>` (#803): the value of one
     /// table (the global one with `-g`, else the session's resolved value) and
     /// whether the session inherits it.
@@ -5863,6 +5865,7 @@ impl CtrlReq {
             | CtrlReq::ScopeSessionListing(..)
             | CtrlReq::ShowOptions(_)
             | CtrlReq::UserOptionListing(..)
+            | CtrlReq::ShowOptionsFormat(..)
             | CtrlReq::ShowWindowOptions(_)
             | CtrlReq::ListKeys(_)
             | CtrlReq::ListKeyNotes(..)

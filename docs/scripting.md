@@ -586,6 +586,33 @@ psmux display-message -p "#{@theme}"           # nord
 
 A few options also have underscore aliases: `mode_keys`, `history_limit`, `alternate_screen`.
 
+### Options one by one (`show-options -F`)
+
+`show-options -F <format>` and `show-window-options -F <format>` (tmux 3.8) print one line per
+option, or per element of an array option, and the format says what is on it:
+
+```powershell
+psmux show-options -g -F '#{option_name}=#{option_value}' status-left   # status-left=[#S]
+psmux show-options -g -F '#{?option_is_user,#{option_name},}'           # the @names, other lines empty
+```
+
+| Variable | Description |
+|----------|-------------|
+| `#{option_name}` | Name of the option, without an array key |
+| `#{option_value}` | Value as it is stored, with no quotes added. Empty for an array with no element |
+| `#{option_array_key}` | Array key, if the line is for an array element |
+| `#{option_has_array_key}` | `1` if there is an array key |
+| `#{option_has_value}` | `0` for an array with no element, otherwise `1` |
+| `#{option_is_array}` | `1` if the option is an array |
+| `#{option_is_hook}` | `1` if the option is a hook |
+| `#{option_is_parent}` | `1` if `-A` took the value from the parent table, where the plain output has a `*` |
+| `#{option_is_string}` | `1` if the option is a string, `0` for a number, flag, choice, key or colour |
+| `#{option_is_user}` | `1` for an `@name` option |
+| `#{option_value_only}` | `1` if `-v` was given. `-v` changes nothing else when there is a format |
+
+The other variables describe the `-t` target. `-F` does not change which options are printed: the
+table and the names are chosen as they are without it. Outside `show-options` the variables are empty.
+
 ### Accepted but not yet meaningful
 
 These names are accepted by the format engine and always expand, but the value is a placeholder
@@ -739,6 +766,7 @@ psmux switch-client -t other-session
 psmux source-file ~/.psmux.conf
 psmux show-options
 psmux show-option -g status-left           # tmux's singular spelling works too (#586)
+psmux show-options -g -F '#{option_name} = #{option_value}'   # your own line for each option
 psmux set-option -g status-left "[#S]"
 
 # Flags parse only before the option name (#583): a dash-leading VALUE is data

@@ -22,6 +22,8 @@ thread_local! {
     static NAMED_BUFFER_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
     // The command list-commands -F is expanding a row for: name, alias, usage.
     static COMMAND_LIST_OVERRIDE: RefCell<Option<(String, String, String)>> = const { RefCell::new(None) };
+    // The option show-options -F is expanding a line for.
+    static SHOWN_OPTION: RefCell<Option<ShownOption>> = const { RefCell::new(None) };
     static CLIENT_OVERRIDE: Cell<Option<u64>> = const { Cell::new(None) };
     // Set while expanding a format the way tmux's format_expand does (no
     // strftime pass). See `expand_format_untimed`.
@@ -220,6 +222,55 @@ pub fn set_named_buffer_override(name: Option<String>) {
 /// #{command_list_usage} while list-commands -F expands its rows.
 pub fn set_command_list_override(entry: Option<(String, String, String)>) {
     COMMAND_LIST_OVERRIDE.with(|c| *c.borrow_mut() = entry);
+}
+
+/// One line of `show-options -F`: what its `option_*` variables hold
+/// (cmd-show-options.c:229-254 at tag 3.8).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ShownOption {
+    pub name: String,
+    /// The array key of an element, or of a name typed with one.
+    pub key: Option<String>,
+    pub value: String,
+    pub values_only: bool,
+    pub inherited: bool,
+    pub is_array: bool,
+    pub is_string: bool,
+    pub is_hook: bool,
+    pub is_user: bool,
+    pub has_value: bool,
+}
+
+impl ShownOption {
+    fn variable(&self, name: &str) -> Option<String> {
+        let flag = |on: bool| if on { "1" } else { "0" }.to_string();
+        Some(match name {
+            "option_name" => self.name.clone(),
+            "option_value" => self.value.clone(),
+            "option_array_key" => self.key.clone().unwrap_or_default(),
+            "option_has_array_key" => flag(self.key.is_some()),
+            "option_value_only" => flag(self.values_only),
+            "option_is_parent" => flag(self.inherited),
+            "option_is_array" => flag(self.is_array),
+            "option_is_string" => flag(self.is_string),
+            "option_is_hook" => flag(self.is_hook),
+            "option_is_user" => flag(self.is_user),
+            "option_has_value" => flag(self.has_value),
+            _ => return None,
+        })
+    }
+}
+
+/// Run `f` with the `#{option_*}` variables describing `option`.
+pub fn with_shown_option<R>(option: ShownOption, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<ShownOption>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SHOWN_OPTION.set(self.0.take());
+        }
+    }
+    let _restore = Restore(SHOWN_OPTION.replace(Some(option)));
+    f()
 }
 
 // ─────────────────────────── public API ───────────────────────────
@@ -2513,6 +2564,13 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 "command_list_alias" => a.clone(),
                 _ => u.clone(),
             })).unwrap_or_default()
+        }
+
+        // ── show-options -F (cmd-show-options.c) ──
+        "option_name" | "option_value" | "option_array_key" | "option_has_array_key"
+        | "option_value_only" | "option_is_parent" | "option_is_array" | "option_is_string"
+        | "option_is_hook" | "option_is_user" | "option_has_value" => {
+            SHOWN_OPTION.with_borrow(|shown| shown.as_ref().and_then(|option| option.variable(var))).unwrap_or_default()
         }
 
         // ── Buffer ──

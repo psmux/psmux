@@ -111,9 +111,9 @@ This is the reference for the commands **psmux itself** accepts and the flags **
 | `show-environment` | `showenv` | `gsht:` | CLI, SRV, CFG, CTL |
 | `show-hooks` | *(none)* | `gpwt:` | CLI, SRV, CFG, CTL |
 | `show-messages` | `showmsgs` | none | CLI, SRV, CFG, CTL |
-| `show-options` | `show`, `show-option` | `Agpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
+| `show-options` | `show`, `show-option` | `AF:gpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
 | `show-prompt-history` | `showphist` | none | SRV |
-| `show-window-options` | `showw`, `show-window-option` | `Agpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
+| `show-window-options` | `showw`, `show-window-option` | `AF:gpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
 | `source-file` | `source` | `t:Fnqv` | CLI, SRV, CFG, CTL |
 | `split-window` | `splitw` | `hvdPZc:e:F:l:p:T:t:` | CLI, SRV, CFG, CTL |
 | `start-server` | `start`, `warmup` | none | CLI, SRV, CFG |
@@ -482,7 +482,7 @@ A psmux extension that creates a pane floating above the tiled layout.
 
 **show-options** (`show`, `show-option`) and **show-window-options** (`showw`, `show-window-option`)
 - Boolean: `-A` (include inherited), `-g` (global), `-s` (server scope), `-w` (window scope), `-p` (pane scope, #580), `-v` (value only), `-q` (quiet)
-- Value: `-t` (window selector)
+- Value: `-t` (window selector), `-F <format>` (tmux 3.8: the line printed for each option, see [Options one by one](scripting.md#options-one-by-one-show-options--f))
 - `-w` reads the target window's table with the global as its parent, so `show-options -w -v -t s:zero remain-on-exit` answers for **that** window (#648). psmux prints the resolved value where tmux prints a blank for a window option the window never set; that is what tmux's own `show -wA -v` prints, and libtmux and tmuxp probe window scope expecting an answer (#321). `-A` adds tmux's inheritance marker, so `show-options -w -A` appends `*` to the NAME of every option the window inherits and leaves a window-local one unmarked:
 
 ```text
@@ -495,7 +495,7 @@ psmux show-options -w -A -t s:one    # remain-on-exit* off
 - A named `@name` query answers for the table the flags pick: `-s` the server's, `-g` the global one, no flag the session's own. A name that table does not hold is `invalid option: @name` at exit 1; `-A` looks at the parent table too and marks the name with `*` (#1153).
 - Combined tokens are handled the same way as for `set-option`.
 - The singular aliases `show-option` and `show-window-option` are accepted on every layer (#586), so a `.tmux.conf` or plugin that uses tmux's singular spelling works unchanged.
-- Not accepted: `-H`. Since #553 flags outside `-A -g -p -q -s -v -w` (plus `-t <target>`) are rejected with `unknown flag -X` at exit 1.
+- Not accepted: `-H`. Since #553 flags outside `-A -g -p -q -s -v -w` (plus `-F <format>` and `-t <target>`) are rejected with `unknown flag -X` at exit 1.
 
 **set-hook** and **show-hooks**
 - Boolean: `-u` (unset, also as `-gu` or `-ug`), `-a` (append, also as `-ga` or `-ag`), `-g` (global, accepted and absorbed)

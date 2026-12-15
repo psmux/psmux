@@ -1,6 +1,7 @@
 pub(crate) mod helpers;
 pub(crate) mod options;
 pub(crate) mod option_catalog;
+pub(crate) mod show_format;
 pub(crate) mod connection;
 pub(crate) mod temp_target;
 pub(crate) mod source_job;
@@ -1398,6 +1399,9 @@ fn drain_plugin_req(
         }
         CtrlReq::UserOptionListing(resp, table, values_only) => {
             let _ = resp.send(crate::server::options::render_user_option_listing(app, table, values_only));
+        }
+        CtrlReq::ShowOptionsFormat(request, resp) => {
+            let _ = resp.send(crate::server::show_format::render(app, &request));
         }
         CtrlReq::SessionOptionQuery(resp, name, global) => {
             let _ = resp.send(crate::server::options::session_option_query(app, &name, global));
@@ -8814,6 +8818,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 CtrlReq::UserOptionListing(resp, table, values_only) => {
                     let _ = resp.send(crate::server::options::render_user_option_listing(&app, table, values_only));
+                }
+                CtrlReq::ShowOptionsFormat(request, resp) => {
+                    let _ = resp.send(crate::server::show_format::render(&app, &request));
                 }
                 CtrlReq::SessionOptionQuery(resp, name, global) => {
                     let _ = resp.send(crate::server::options::session_option_query(&app, &name, global));

@@ -982,7 +982,7 @@ pub(crate) fn target_can_fail(cmd: &str) -> bool {
 /// Options libtmux and tmuxp read with `show -wv` although the window never
 /// holds them (#321): they keep answering with the inherited value without
 /// `-A`, a deliberate difference from tmux.
-const WINDOW_QUERY_GLOBAL_FALLBACK: &[&str] = &["pane-base-index", "base-index", "mouse"];
+pub(crate) const WINDOW_QUERY_GLOBAL_FALLBACK: &[&str] = &["pane-base-index", "base-index", "mouse"];
 
 /// tmux's named `show-options -w [-A] -t <window> <name>` for a table option
 /// (cmd-show-options.c:192-207): the window's own value, else nothing; with
@@ -2562,6 +2562,24 @@ fn user_option_listing(
     let (reply_sender, reply_receiver) = mpsc::channel::<String>();
     let _ = tx.send(CtrlReq::UserOptionListing(reply_sender, table, values_only));
     reply_receiver.recv_timeout(Duration::from_millis(2000)).unwrap_or_default()
+}
+
+/// The reply to a `show-options` with `-F`, `None` without it: the lines the
+/// format makes, or `ERROR: ...`. Every route answers it here.
+fn show_options_format(cmd: &str, args: &[&str], tx: &TargetedSender<'_>) -> Option<String> {
+    const TIMED_OUT: &str = "ERROR: no response from server (timed out)\n";
+    let mut request = crate::server::show_format::ShowFormatRequest::parse(cmd, args)?;
+    if request.lists_session() {
+        let (reply_sender, reply_receiver) = mpsc::channel::<String>();
+        let _ = tx.send(CtrlReq::ShowOptions(reply_sender));
+        let Ok(listing) = reply_receiver.recv_timeout(Duration::from_secs(5)) else {
+            return Some(TIMED_OUT.to_string());
+        };
+        request.listed = crate::server::show_format::listed_names(&listing);
+    }
+    let (reply_sender, reply_receiver) = mpsc::channel::<String>();
+    let _ = tx.send(CtrlReq::ShowOptionsFormat(Box::new(request), reply_sender));
+    Some(reply_receiver.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| TIMED_OUT.to_string()))
 }
 
 /// The table whose user options a session listing prints: the global one
@@ -6197,8 +6215,9 @@ match cmd {
             ));
             out
         };
+        // `-F` makes the whole line, so it is answered before the rest.
         // pane-colours has a window, a pane and the global table (#980).
-        if let Some(output) = pane_colours_show(&args, tx) {
+        if let Some(output) = show_options_format(cmd, &args, tx).or_else(|| pane_colours_show(&args, tx)) {
             if is_error_reply(&output) {
                 let _ = write!(write_stream, "{}", output);
                 let _ = write_stream.flush();
@@ -8715,6 +8734,14 @@ fn dispatch_control_command(
         }
         "show-options" | "show" | "show-window-options" | "showw"
         | "show-option" | "show-window-option" => {
+            // `-F` makes the whole line, so it is answered before the rest.
+            if let Some(output) = show_options_format(cmd, args, tx) {
+                let _ = resp_tx.send(match output.strip_prefix("ERROR: ") {
+                    Some(error) => format!("\u{0001}ERR\u{0001}{}", error.trim_end_matches('\n')),
+                    None => output.strip_suffix('\n').unwrap_or(&output).to_string(),
+                });
+                return true;
+            }
             let (rtx, rrx) = mpsc::channel::<String>();
             let combined_has2 = |ch: char| -> bool {
                 args.iter().any(|a| {
