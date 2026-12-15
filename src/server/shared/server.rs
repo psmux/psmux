@@ -1595,6 +1595,10 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
     if lp.last_reap.elapsed() >= Duration::from_millis(100) {
         lp.last_reap = Instant::now();
         crate::server::helpers::drain_osc52(app);
+        // #450 `@heal-crashed-panes`, before the reap prunes the pane.
+        if heal_crashed_panes(app, pty_system) {
+            lp.state_dirty = true;
+        }
         let (all_empty, any_pruned, any_newly_dead) = tree::reap_children(app)?;
         if any_pruned {
             resize_all_panes(app);
@@ -1618,6 +1622,45 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         super::frame::push(app, lp)?;
     }
     Ok(Flow::Continue)
+}
+
+/// copied from run_server (server/mod.rs, the #450 block before its reap):
+/// with the opt in `@heal-crashed-panes`, a pane whose shell exited within
+/// 4 s of its spawn is respawned in place, once per pane, instead of being
+/// pruned. True when a pane was respawned.
+fn heal_crashed_panes(app: &mut AppState, pty_system: &dyn portable_pty::PtySystem) -> bool {
+    if !app.heal_crashed_panes() {
+        return false;
+    }
+    let grace = Duration::from_millis(4000);
+    let mut to_heal: Vec<(usize, Vec<usize>, usize)> = Vec::new();
+    for wi in 0..app.windows.len() {
+        for id in tree::collect_pane_ids(&app.windows[wi].root) {
+            if app.healed_pane_ids.contains(&id) { continue; }
+            let Some(path) = tree::find_path_by_id(&app.windows[wi].root, id) else { continue; };
+            if let Some(pane) = tree::active_pane_mut(&mut app.windows[wi].root, &path) {
+                let young = pane.spawned_at.map(|t| t.elapsed() < grace).unwrap_or(false);
+                if !young { continue; }
+                if matches!(pane.child.try_wait(), Ok(Some(_))) {
+                    to_heal.push((wi, path, id));
+                }
+            }
+        }
+    }
+    let mut healed = false;
+    for (wi, path, id) in to_heal {
+        match crate::window_ops::heal_respawn_pane(app, pty_system, wi, &path) {
+            Ok(()) => {
+                app.healed_pane_ids.insert(id);
+                healed = true;
+                crate::debug_log::server_log("heal", &format!(
+                    "respawned crashed pane {} in window {} (@heal-crashed-panes)", id, wi));
+            }
+            Err(e) => crate::debug_log::server_log("heal", &format!(
+                "heal respawn failed for pane {}: {}", id, e)),
+        }
+    }
+    healed
 }
 
 /// The timed parts of run_server's loop that no request drives.
