@@ -138,7 +138,8 @@ if ($a -eq $REAL) { Write-Pass "server default-shell unchanged after Claude quer
 & $PSMUX -L $NS new-window -t $S -n after
 Start-Sleep -Milliseconds 2500
 $cmd = (P display-message -p -t "${S}:after" '#{pane_current_command}').Trim()
-$realStem = [IO.Path]::GetFileNameWithoutExtension(($REAL -split '\s+')[0].Trim('"'))
+# The default value is a bare path that may hold spaces (C:\Program Files\...).
+$realStem = [IO.Path]::GetFileNameWithoutExtension($REAL.Trim('"'))
 if ($cmd -and $cmd -ine 'sh' -and $cmd -match [regex]::Escape($realStem)) { Write-Pass "new window runs the real shell ($cmd)" } else { Write-Fail "new window runs '$cmd', want $realStem" }
 $cmdExe = "$env:SystemRoot\System32\cmd.exe"
 & $PSMUX -L $NS set -g default-shell $cmdExe
