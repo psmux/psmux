@@ -188,7 +188,9 @@ $ErrRe = 'unknown command|ambiguous command'
 # word that resolves to one of these is refused under its FULL name, which
 # still shows the lookup worked; that is reported, not counted.
 $SharedGaps = @('link-window', 'unlink-window', 'new-pane', 'show-prompt-history', 'clear-prompt-history', 'server-access')
-function Is-SharedGap($name, $out) { $script:Mode -eq 'shared' -and $SharedGaps -contains $name -and $out -match "unknown command: $([regex]::Escape($name))`$" }
+# The refusal names the full name, or the word as typed when a CLI arm took
+# the tmux alias itself (`linkw`).
+function Is-SharedGap($name, $out, $word) { $script:Mode -eq 'shared' -and $SharedGaps -contains $name -and $out -match "unknown command: ($([regex]::Escape($name))|$([regex]::Escape($word)))`$" }
 
 Write-Host "`n=== command name lookup parity with tmux ===" -ForegroundColor Cyan
 Write-Host "  Binary: $PSMUX"
@@ -222,7 +224,7 @@ foreach ($script:Mode in @('per-session', 'shared')) {
                 if ($NoDispatch -contains $want.Name) { continue }
                 Ensure-Base
                 $r = Invoke-P (@($w) + $SafeArgs[$want.Name])
-                if (Is-SharedGap $want.Name $r.Out.Trim()) { Write-Host "  [INFO] CLI $w resolved to $($want.Name), a shared mode gap" -ForegroundColor DarkGray }
+                if (Is-SharedGap $want.Name $r.Out.Trim() $w) { Write-Host "  [INFO] CLI $w resolved to $($want.Name), a shared mode gap" -ForegroundColor DarkGray }
                 elseif ($r.Out -match $ErrRe) { Write-Fail "CLI $w ($($want.Name)) refused: ($($r.Code)) $($r.Out -replace "`n", ' | ')" }
                 else { Write-Pass "CLI $w accepted as $($want.Name) (rc $($r.Code))" }
             } else {
