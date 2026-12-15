@@ -78,7 +78,10 @@ pub(crate) fn dispatch(
             state_dirty = true;
             continue;
         }
-        let mutates_state = !matches!(&req,
+        // #232 follow up, as run_server: a query (list-sessions, show-options,
+        // display-message -p, ...) changes nothing a client shows, so it owes
+        // no frame; a rebuilt one re-expanded the status clock and went out.
+        let mutates_state = !req.is_read_only_query() && !matches!(&req,
             CtrlReq::DumpState(..)
             | CtrlReq::SendText(_)
             | CtrlReq::SendKey(_)

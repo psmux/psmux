@@ -998,10 +998,11 @@ fn run(ns: Option<String>) -> ! {
                     };
                     // What a grouped member's request changes, the other
                     // members show too; a frame pull or a wake changes nothing.
-                    let propagate = !matches!(
-                        req,
-                        CtrlReq::DumpState(..) | CtrlReq::PtyWake | CtrlReq::ClientActivity(_)
-                    );
+                    let propagate = !req.is_read_only_query()
+                        && !matches!(
+                            req,
+                            CtrlReq::DumpState(..) | CtrlReq::PtyWake | CtrlReq::ClientActivity(_)
+                        );
                     let Some(flow) = run_in(&mut sessions, &groups, sid, &mut ids, &mut bufs, &ns, propagate, |app, lp| {
                         super::dispatch::dispatch(app, lp, req, &*pty_system)
                     }) else { continue };
