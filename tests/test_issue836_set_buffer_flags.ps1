@@ -101,40 +101,76 @@ try {
     Expect "-t nosuchclient TDATA" (PX set-buffer -t nosuchclient TDATA) 0 '' 'buffer0=TDATA'
     Fresh
     Expect "-t nosuchclient -b tb TB" (PX set-buffer -t nosuchclient -b tb TB) 0 '' 'tb=TB'
-    # psmux keeps buffers per session (one server each), so a -t that names a
-    # session still picks that session's buffers, as before. tmux has one
-    # buffer store, so there is no tmux value to compare with here.
-    Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
-    $r = PX set-buffer -t s2 S2DATA
-    Start-Sleep -Milliseconds 300
-    $s2 = (@(P list-buffers -t s2 -F '#{buffer_name}=#{buffer_sample}' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) -join ' '
-    $s1 = (@(P list-buffers -t s -F '#{buffer_name}=#{buffer_sample}' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) -join ' '
-    if ($r.rc -eq 0 -and $s2 -ceq 'buffer0=S2DATA' -and -not $s1) { Write-Pass "-t s2 (a session) -> s2 has [$s2], s has none" }
-    else { Write-Fail "-t s2 (a session) -> rc=$($r.rc) out=[$($r.out)] s2 [$s2] s [$s1]" }
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        # Shared server mode (#798): s and s2 are one server with one buffer
+        # store, as in tmux (paste.c). -t names a client (CANFAIL), so a
+        # session name is just a client that is not there: the data goes to
+        # the one store, from the CLI, if-shell or a hook alike, and both
+        # sessions list the same buffers. These are the tmux 3.7c results.
+        function ListOf($t) { (@(P list-buffers -t $t -F '#{buffer_name}=#{buffer_sample}' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) -join ' ' }
+        Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
+        $r = PX set-buffer -t s2 S2DATA
+        Start-Sleep -Milliseconds 300
+        $s2 = ListOf s2; $s1 = ListOf s
+        if ($r.rc -eq 0 -and $s2 -ceq 'buffer0=S2DATA' -and $s1 -ceq $s2) { Write-Pass "shared: -t s2 (a session) -> the one store, s2 [$s2] s [$s1]" }
+        else { Write-Fail "shared: -t s2 (a session) -> rc=$($r.rc) out=[$($r.out)] s2 [$s2] s [$s1]" }
 
-    Write-Head "4b. inside a server, -t naming another session is refused"
-    # A server cannot reach another session's buffers, so a command run
-    # inside one (the command prompt, a key binding, if-shell, a hook) is
-    # refused like the cross-session window commands, never written to this
-    # session's buffers. if-shell and a hook stand in for the prompt here.
-    function Both { $a = (@(P list-buffers -t s -F '#{buffer_name}=#{buffer_sample}') | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' '; $b = (@(P list-buffers -t s2 -F '#{buffer_name}=#{buffer_sample}') | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' '; "s [$a] s2 [$b]" }
-    Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
-    $r = PX if-shell -t s true 'set-buffer -t s2 IFX'
-    Start-Sleep -Milliseconds 300
-    $both = Both
-    if ($r.out -match 'set-buffer: s2 is another session' -and $both -eq 's [] s2 []') { Write-Pass "if-shell in s: set-buffer -t s2 -> refused, $both" }
-    else { Write-Fail "if-shell in s: set-buffer -t s2 -> rc=$($r.rc) out=[$($r.out)] $both" }
-    P set-hook -t s -g after-rename-window 'set-buffer -t s2 HKX' | Out-Null
-    $r = PX rename-window -t s: rn
-    Start-Sleep -Milliseconds 500
-    $both = Both
-    if ($both -eq 's [] s2 []') { Write-Pass "hook in s: set-buffer -t s2 -> nothing written, $both" }
-    else { Write-Fail "hook in s: set-buffer -t s2 -> $both" }
-    $r = PX if-shell -t s true 'set-buffer -t s IFOWN'
-    Start-Sleep -Milliseconds 300
-    $both = Both
-    if ($both -eq 's [buffer0=IFOWN] s2 []') { Write-Pass "if-shell in s: set-buffer -t s (its own session) -> $both" }
-    else { Write-Fail "if-shell in s: set-buffer -t s (its own session) -> rc=$($r.rc) out=[$($r.out)] $both" }
+        Write-Head "4b. shared server: -t naming a session inside the server writes the one store"
+        Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
+        $r = PX if-shell -t s true 'set-buffer -t s2 IFX'
+        Start-Sleep -Milliseconds 300
+        $s1 = ListOf s; $s2 = ListOf s2
+        if ($r.rc -eq 0 -and -not $r.out -and $s1 -ceq 'buffer0=IFX' -and $s2 -ceq $s1) { Write-Pass "shared: if-shell in s: set-buffer -t s2 -> s [$s1] s2 [$s2]" }
+        else { Write-Fail "shared: if-shell in s: set-buffer -t s2 -> rc=$($r.rc) out=[$($r.out)] s [$s1] s2 [$s2]" }
+        Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
+        P set-hook -t s -g after-rename-window 'set-buffer -t s2 HKX' | Out-Null
+        $r = PX rename-window -t s: rn
+        Start-Sleep -Milliseconds 500
+        $s1 = ListOf s; $s2 = ListOf s2
+        if ($s1 -ceq 'buffer0=HKX' -and $s2 -ceq $s1) { Write-Pass "shared: hook in s: set-buffer -t s2 -> s [$s1] s2 [$s2]" }
+        else { Write-Fail "shared: hook in s: set-buffer -t s2 -> s [$s1] s2 [$s2]" }
+        Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
+        $r = PX if-shell -t s true 'set-buffer -t s IFOWN'
+        Start-Sleep -Milliseconds 300
+        $s1 = ListOf s; $s2 = ListOf s2
+        if ($s1 -ceq 'buffer0=IFOWN' -and $s2 -ceq $s1) { Write-Pass "shared: if-shell in s: set-buffer -t s (its own session) -> s [$s1] s2 [$s2]" }
+        else { Write-Fail "shared: if-shell in s: set-buffer -t s (its own session) -> rc=$($r.rc) out=[$($r.out)] s [$s1] s2 [$s2]" }
+    } else {
+        # psmux keeps buffers per session (one server each), so a -t that names a
+        # session still picks that session's buffers, as before. tmux has one
+        # buffer store, so there is no tmux value to compare with here.
+        Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
+        $r = PX set-buffer -t s2 S2DATA
+        Start-Sleep -Milliseconds 300
+        $s2 = (@(P list-buffers -t s2 -F '#{buffer_name}=#{buffer_sample}' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) -join ' '
+        $s1 = (@(P list-buffers -t s -F '#{buffer_name}=#{buffer_sample}' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) -join ' '
+        if ($r.rc -eq 0 -and $s2 -ceq 'buffer0=S2DATA' -and -not $s1) { Write-Pass "-t s2 (a session) -> s2 has [$s2], s has none" }
+        else { Write-Fail "-t s2 (a session) -> rc=$($r.rc) out=[$($r.out)] s2 [$s2] s [$s1]" }
+
+        Write-Head "4b. inside a server, -t naming another session is refused"
+        # A server cannot reach another session's buffers, so a command run
+        # inside one (the command prompt, a key binding, if-shell, a hook) is
+        # refused like the cross-session window commands, never written to this
+        # session's buffers. if-shell and a hook stand in for the prompt here.
+        function Both { $a = (@(P list-buffers -t s -F '#{buffer_name}=#{buffer_sample}') | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' '; $b = (@(P list-buffers -t s2 -F '#{buffer_name}=#{buffer_sample}') | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' '; "s [$a] s2 [$b]" }
+        Fresh; P new-session -d -s s2 -x 80 -y 20 | Out-Null; Start-Sleep -Milliseconds 1500
+        $r = PX if-shell -t s true 'set-buffer -t s2 IFX'
+        Start-Sleep -Milliseconds 300
+        $both = Both
+        if ($r.out -match 'set-buffer: s2 is another session' -and $both -eq 's [] s2 []') { Write-Pass "if-shell in s: set-buffer -t s2 -> refused, $both" }
+        else { Write-Fail "if-shell in s: set-buffer -t s2 -> rc=$($r.rc) out=[$($r.out)] $both" }
+        P set-hook -t s -g after-rename-window 'set-buffer -t s2 HKX' | Out-Null
+        $r = PX rename-window -t s: rn
+        Start-Sleep -Milliseconds 500
+        $both = Both
+        if ($both -eq 's [] s2 []') { Write-Pass "hook in s: set-buffer -t s2 -> nothing written, $both" }
+        else { Write-Fail "hook in s: set-buffer -t s2 -> $both" }
+        $r = PX if-shell -t s true 'set-buffer -t s IFOWN'
+        Start-Sleep -Milliseconds 300
+        $both = Both
+        if ($both -eq 's [buffer0=IFOWN] s2 []') { Write-Pass "if-shell in s: set-buffer -t s (its own session) -> $both" }
+        else { Write-Fail "if-shell in s: set-buffer -t s (its own session) -> rc=$($r.rc) out=[$($r.out)] $both" }
+    }
 
     Write-Head "5. data (CLI)"
     Fresh
