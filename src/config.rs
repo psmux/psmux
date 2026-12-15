@@ -1549,6 +1549,27 @@ pub fn parse_config_line(app: &mut AppState, line: &str) {
         l
     };
 
+    // A unique prefix of a tmux name is that command (tmux's cmd_find):
+    // `set-op -g ...` is `set-option -g ...`, so the directive arms below,
+    // which match the full name and the alias, take it. An ambiguous prefix
+    // is tmux's error and the line does not run. A command-alias of the user's
+    // is looked up first, as tmux expands aliases before cmd_find.
+    let resolved: String;
+    let l = match l.split_whitespace().next() {
+        Some(word) if !is_known_command(app, word) => {
+            if let Some(full) = crate::cli::canonical_command_word(word) {
+                resolved = format!("{}{}", full, &l[word.len()..]);
+                resolved.as_str()
+            } else if let Some(error) = crate::cli::ambiguous_command_error(word) {
+                warn_config(app, error);
+                return;
+            } else {
+                l
+            }
+        }
+        _ => l,
+    };
+
     // Issue #635: tmux fails the whole config LINE when a value-taking flag
     // has no value ("-t expects an argument" from arguments.c) and never runs
     // the command. Report it the way every other config diagnostic is
@@ -3084,6 +3105,17 @@ pub fn parse_bind_key(app: &mut AppState, line: &str) {
     // The command list: `a \; b`, `'a; b'` and tmux's block form `{ a; b }`,
     // aliases expanded.
     let sub_commands: Vec<String> = bind_commands(&app.command_aliases, &command);
+
+    // tmux finds each command when it binds (cmd_find), so an ambiguous
+    // prefix refuses the binding with tmux's error. The command is kept as
+    // written: a tmux alias or prefix resolves when the key runs it.
+    for sub in &sub_commands {
+        let word = sub.split_whitespace().next().unwrap_or("");
+        if let Some(error) = crate::cli::ambiguous_command_error(word) {
+            warn_config(app, error);
+            return;
+        }
+    }
 
     // Issue #635: tmux parses the bound command list at BIND time
     // (cmd-bind-key.c -> cmd_parse_from_arguments), so a dangling
