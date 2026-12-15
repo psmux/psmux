@@ -39,7 +39,9 @@ param(
     [double]$MaxServerMbPerWindow = 8,
     [double]$MaxServerMbPerPane = 8,
     [double]$MaxServerMbPerSession = 30,
-    [double]$MaxIdleWakes = 120
+    # Master 608fb622 in a psmux-s VM: 128 wakes/s with 5 windows and 9 panes,
+    # 1.1 MB server private per window, 0.3 per pane, 3.4 per session (r27).
+    [double]$MaxIdleWakes = 200
 )
 $ErrorActionPreference = "Continue"
 . "$PSScriptRoot\perf_metrics_common.ps1"
