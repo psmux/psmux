@@ -122,6 +122,7 @@ pub(crate) fn dispatch(
                     // ends this session, never the process.
                     lp.dump_state_seen_full.remove(&cid);
                     lp.clients.remove(&cid);
+                    lp.viewers.remove(&cid);
                     if app.reap_client(cid) {
                         if crate::resize_window::refresh_dynamic_window_sizes(app) {
                             resize_all_panes(app);
@@ -4456,6 +4457,7 @@ fn detach_these(app: &mut AppState, lp: &mut SessionLoop, targets: &[u64], direc
             app.attached_clients = app.attached_clients.saturating_sub(1);
         }
         lp.clients.remove(cid);
+        lp.viewers.remove(cid);
         lp.dump_state_seen_full.remove(cid);
         if !control::detach_control_client(app, *cid) {
             if told.contains(cid) {

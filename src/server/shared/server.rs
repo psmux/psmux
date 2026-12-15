@@ -432,6 +432,11 @@ pub(crate) struct SessionLoop {
     /// Attached (persistent) clients of this session: the only receivers of
     /// its pushed frames.
     pub clients: HashSet<u64>,
+    /// PERSISTENT connections of this session that asked for a frame
+    /// (`dump-state`) without attaching: run_server pushes to every frame
+    /// receiver of its process, so they are pushed this session's frames
+    /// too. Left when the connection closes (its ClientDetach).
+    pub viewers: HashSet<u64>,
     pub last_push: Instant,
     /// The session's command aliases: the same table as `app.command_aliases`,
     /// which its connection threads read (run_server's `shared_aliases`).
@@ -459,6 +464,7 @@ impl SessionLoop {
             dump_state_seen_full: HashSet::new(),
             frame: super::frame::FrameCache::new(),
             clients: HashSet::new(),
+            viewers: HashSet::new(),
             last_push: now,
             renamed: false,
             last_alert_check: now,
@@ -1407,6 +1413,26 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         }
     }
     crate::popup::settle_popup_waiters(app);
+    // copied from run_server (server/mod.rs, the status-interval timer after
+    // the push): the status-interval hooks, and a frame with the status
+    // formats expanded again, so a strftime clock keeps ticking.
+    if app.should_run_status_interval_timer()
+        && app.last_status_interval_fire.elapsed().as_secs() >= app.status_interval
+    {
+        app.last_status_interval_fire = Instant::now();
+        let cmds: Vec<String> = app.hooks.get("status-interval").cloned().unwrap_or_default();
+        let cmds: Vec<String> = cmds.iter().map(|c| crate::commands::ensure_background(c)).collect();
+        crate::commands::run_hook_commands(app, &cmds);
+        lp.state_dirty = true;
+    }
+    // copied from run_server (the PaneChooser timeout): display-panes closes
+    // after display-panes-time.
+    if let Mode::PaneChooser { opened_at } = &app.mode {
+        if opened_at.elapsed() > Duration::from_millis(app.display_panes_time_ms) {
+            app.mode = Mode::Passthrough;
+            lp.state_dirty = true;
+        }
+    }
     // Reap exited floating panes (copied).
     for win in app.windows.iter_mut() {
         if win.floating.is_empty() { continue; }
@@ -1436,7 +1462,7 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         }
     }
     // The push (copied, sent to this session's clients only).
-    if !lp.clients.is_empty()
+    if (!lp.clients.is_empty() || !lp.viewers.is_empty())
         && (lp.state_dirty || lp.meta_dirty)
         && lp.last_push.elapsed() >= Duration::from_millis(4)
     {

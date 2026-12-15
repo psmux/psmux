@@ -175,7 +175,7 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
 
 /// Send a frame to this session's attached clients other than `except`.
 pub(crate) fn push_to_session_clients(lp: &SessionLoop, frame: &str, except: Option<u64>) {
-    for cid in lp.clients.iter() {
+    for cid in lp.clients.iter().chain(lp.viewers.iter().filter(|v| !lp.clients.contains(v))) {
         if Some(*cid) == except {
             continue;
         }
@@ -232,6 +232,11 @@ pub(crate) fn dump_state(
     }) {
         let _ = resp.send("NC".to_string());
         return Ok(());
+    }
+    // A PERSISTENT reader is pushed this session's frames from now on, as
+    // run_server pushes to every frame receiver of its process.
+    if allow_nc {
+        lp.viewers.insert(dump_client_id);
     }
     build_frame(app, &mut lp.frame, &mut lp.meta_dirty)?;
     lp.state_dirty = false;
