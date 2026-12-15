@@ -71,6 +71,39 @@ Claude Code's standalone binary (the Bun SFE `claude.exe`) has two issues on Win
 
 2. **`teammateMode` default**: Early standalone binaries ignored `teammateMode: "tmux"` from `~/.claude/settings.json`, so psmux injects `--teammate-mode tmux` via a PowerShell wrapper function that's loaded in every pane. The injection only happens when you have NOT configured `teammateMode` yourself: if the key is present in your user settings (`~/.claude/settings.json` or `$env:CLAUDE_CONFIG_DIR\settings.json`), your project's `.claude/settings.json` / `.claude/settings.local.json` (searched upward from the current directory), managed settings, or an explicit `--teammate-mode` argument, psmux leaves the invocation untouched and your configuration wins.
 
+### The default-shell check (Claude Code 2.1.346 and later)
+
+From 2.1.346 Claude Code asks `tmux show-options -gv default-shell` before it splits a teammate pane,
+and when the answer does not look like a POSIX shell it runs every teammate in process instead,
+showing for a few seconds above its prompt:
+
+```
+Teammates are running in this session, not in panes. Panes need a tmux that reports a POSIX shell, so they aren't supported here, as under psmux.
+```
+
+Claude Code then launches each teammate with `respawn-pane -k -t %N -- /bin/sh -c "cd ... && exec env ... claude.exe ..."`
+whatever default-shell says, and psmux runs that `/bin/sh -c` line natively
+([#1077](https://github.com/psmux/psmux/issues/1077)). So psmux answers that one query with `/bin/sh` when, and only when:
+
+- the query is `show-options` with `-v` naming `default-shell` alone (the exact shape Claude Code sends),
+- the `tmux`/`psmux` process was started directly by `claude.exe` and carries one of the variables Claude Code puts
+  in its children (`AI_AGENT=claude-code...`, `CLAUDECODE=1`, `CLAUDE_CODE_ENTRYPOINT`),
+- the real default-shell is not already a POSIX path.
+
+Everything else sees the real value: you, your scripts and plugins, `display-message '#{default-shell}'`, a full
+`show-options -g` listing, and even a script that Claude Code's own shell tool runs (its parent is a shell, not
+`claude.exe`), so `$(tmux show -gv default-shell)` stays spawnable. The server's default-shell does not change and
+new windows still start your real shell.
+
+To turn it off, set `PSMUX_CLAUDE_COMPAT=0` in the environment Claude Code starts from, or for every pane:
+
+```tmux
+set-environment -g PSMUX_CLAUDE_COMPAT 0
+```
+
+Do not set `default-shell` to `/bin/sh` yourself as a workaround: psmux would then try to start `/bin/sh` for every new
+window and fail.
+
 ## Configuration Options
 
 These options can be set in `~/.psmux.conf` or at runtime:
