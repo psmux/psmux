@@ -910,6 +910,12 @@ fn run(ns: Option<String>) -> ! {
     // Session groups (`new-session -t`): which sessions share windows.
     let mut groups = Groups::new();
     let mut had_session = false;
+    // r27 (#370): when a new-session failed while the server held no
+    // session. tmux's server, started by that new-session, then has no
+    // session and exits, so the next client starts a fresh one with its own
+    // config; this server waited 30 s and served the next new-session with
+    // the failed start's config.
+    let mut failed_start_at: Option<Instant> = None;
     // The windows the -CC clients last heard of, for %unlinked-window-*.
     let mut seen_windows: Option<WindowSeen> = None;
     let started = Instant::now();
@@ -1094,7 +1100,12 @@ fn run(ns: Option<String>) -> ! {
                                     had_session = true;
                                     Outcome::Done(text)
                                 }
-                                Err(msg) => Outcome::Failed(msg),
+                                Err(msg) => {
+                                    if sessions.is_empty() {
+                                        failed_start_at = Some(Instant::now());
+                                    }
+                                    Outcome::Failed(msg)
+                                }
                             }
                         }
                         ControlCmd::NewGroupedSession(args, target) => {
@@ -1173,7 +1184,10 @@ fn run(ns: Option<String>) -> ! {
         if sessions.is_empty() {
             // tmux exit-empty: the last session ended. A server nobody gave
             // a session to (start-server) waits a little for one.
-            if had_session || started.elapsed() > Duration::from_secs(30) {
+            // A failed start exits once its reply had a moment to be
+            // written (the connection thread writes it).
+            let failed_start = failed_start_at.map_or(false, |t| t.elapsed() >= Duration::from_millis(150));
+            if had_session || failed_start || started.elapsed() > Duration::from_secs(30) {
                 shutdown(&mut sessions, &marker_path, pid, &ns, None);
             }
         }
