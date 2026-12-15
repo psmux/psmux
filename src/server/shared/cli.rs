@@ -240,6 +240,27 @@ fn session_exists(ns: Option<&str>, name: &str) -> bool {
     .is_ok()
 }
 
+/// Ignore Ctrl+C and Ctrl+Break console signals in this process (a close,
+/// logoff or shutdown still ends it).
+#[cfg(windows)]
+fn ignore_console_interrupts() {
+    type HandlerRoutine = unsafe extern "system" fn(u32) -> i32;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<HandlerRoutine>, add: i32) -> i32;
+    }
+    unsafe extern "system" fn handler(ctrl_type: u32) -> i32 {
+        // CTRL_C_EVENT 0, CTRL_BREAK_EVENT 1
+        (ctrl_type <= 1) as i32
+    }
+    unsafe {
+        SetConsoleCtrlHandler(Some(handler), 1);
+    }
+}
+
+#[cfg(not(windows))]
+fn ignore_console_interrupts() {}
+
 /// Attach to a session the ordinary way and leave with the client's code.
 /// `control` is `-C` or `-CC` for a control mode client (#798 stage 3).
 fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
@@ -257,6 +278,12 @@ fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
         cmd.arg("-T").arg(features.to_string());
     }
     cmd.arg("attach-session").arg("-t").arg(name);
+    // This process only waits for the client, on the same console. A Ctrl+C
+    // or Ctrl+Break signal reaches both: the client traps it and passes it to
+    // the pane (#454), and this one, with no handler, was ended by it, so the
+    // shell that started `psmux new-session` came back while the client still
+    // drew on its console. The client decides; this one ignores them.
+    ignore_console_interrupts();
     match cmd.status() {
         Ok(st) => std::process::exit(st.code().unwrap_or(1)),
         Err(e) => fail(&format!("psmux: {e}")),

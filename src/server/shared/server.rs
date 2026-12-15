@@ -439,6 +439,10 @@ pub(crate) struct SessionLoop {
     /// Set by the rename-session arm (#798 round 22): `run_request` moves
     /// the session's name guard and peer entry onto its new name.
     pub renamed: bool,
+    /// Requests that arrived while a paste waited for a busy clipboard
+    /// (copied from run_server's `held_behind_paste`, #428): they run in
+    /// order once the paste is done, so typed keys never overtake it.
+    held_behind_paste: Vec<CtrlReq>,
     last_alert_check: Instant,
     last_reap: Instant,
     last_registry_check: Instant,
@@ -461,6 +465,7 @@ impl SessionLoop {
             clients: HashSet::new(),
             last_push: now,
             renamed: false,
+            held_behind_paste: Vec::new(),
             last_alert_check: now,
             last_reap: now,
             last_registry_check: now,
@@ -758,6 +763,18 @@ fn run(ns: Option<String>) -> ! {
     let _ = crate::format::JOB_CONTEXT.set(capture_job_context);
     #[cfg(windows)]
     crate::platform::mouse_inject::SERVER_PROCESS.store(true, Ordering::Relaxed);
+    // copied from server/mod.rs run_server (4681f566): every pane parser of
+    // this server reads a C0 control the inbox conhost sends as the one
+    // column cell it is (#972), and on Windows 10 a C1 control too and its
+    // CSI 25 l / h cursor writes. Unset, a shared server's panes ran SI as a
+    // control and a repaint landed a column short.
+    #[cfg(windows)]
+    vt100::set_conhost_c0_cells_default(!crate::input::pane_host_is_supplied());
+    #[cfg(windows)]
+    vt100::set_conhost_win10_default(
+        !crate::input::pane_host_is_supplied()
+            && crate::ssh_input::windows_build_number().is_some_and(|b| b < 22000),
+    );
     let label = namespace_label(&ns);
     {
         // Log only: a caught panic ends one session (see `run_request`), and
@@ -929,8 +946,18 @@ fn run(ns: Option<String>) -> ! {
         } else {
             50
         };
-        let mut pending: Vec<Msg> = Vec::new();
-        if let Ok(m) = msg_rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+        // copied from run_server (4681f566, #428): a paste waiting for a
+        // busy clipboard is finished once the read is done or overdue, and
+        // what was held behind it is released, ahead of anything new.
+        let (paste_waiting, mut pending) =
+            release_held_behind_paste(&mut sessions, &groups, &mut ids, &mut bufs, &ns, &mut ended);
+        let timeout_ms = if paste_waiting { timeout_ms.min(5) } else { timeout_ms };
+        let first = if pending.is_empty() {
+            msg_rx.recv_timeout(Duration::from_millis(timeout_ms)).ok()
+        } else {
+            msg_rx.try_recv().ok()
+        };
+        if let Some(m) = first {
             pending.push(m);
             while let Ok(m) = msg_rx.try_recv() {
                 pending.push(m);
@@ -948,6 +975,15 @@ fn run(ns: Option<String>) -> ! {
                 Msg::Req(sid, req) => {
                     if ended.iter().any(|(e, _)| *e == sid) {
                         continue;
+                    }
+                    // Behind a paste still waiting for the clipboard, input
+                    // and commands queue up in order; frames are still served
+                    // (run_server, #428).
+                    if let Some(s) = sessions.get_mut(&sid) {
+                        if s.app.clipboard_paste_pending.is_some() && crate::server::holds_behind_paste(&req) {
+                            s.lp.held_behind_paste.push(req);
+                            continue;
+                        }
                     }
                     if !matches!(req, CtrlReq::PtyWake | CtrlReq::DumpState(..)) {
                         last_client_activity = Instant::now();
@@ -1088,6 +1124,48 @@ fn run(ns: Option<String>) -> ! {
             }
         }
     }
+}
+
+/// Poll every session's paste that waits for a busy clipboard (run_server's
+/// loop, #428): one whose read is done or overdue is delivered, and the
+/// requests held behind it come back, in order, to run before anything new.
+/// Returns whether a paste is still waiting, and the released requests.
+fn release_held_behind_paste(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    ended: &mut Vec<(usize, &'static str)>,
+) -> (bool, Vec<Msg>) {
+    let mut waiting = false;
+    let mut released = Vec::new();
+    let sids: Vec<usize> = sessions
+        .iter()
+        .filter(|(_, s)| s.app.clipboard_paste_pending.is_some() || !s.lp.held_behind_paste.is_empty())
+        .map(|(k, _)| *k)
+        .collect();
+    for sid in sids {
+        if sessions.get(&sid).is_some_and(|s| s.app.clipboard_paste_pending.is_some()) {
+            let flow = run_in(sessions, groups, sid, ids, bufs, ns, true, |app, lp| {
+                if crate::commands::poll_pending_clipboard_paste(app) {
+                    lp.state_dirty = true;
+                }
+                Ok(Flow::Continue)
+            });
+            if flow == Some(Flow::EndSession) {
+                ended.push((sid, "panic"));
+                continue;
+            }
+        }
+        let Some(s) = sessions.get_mut(&sid) else { continue };
+        if s.app.clipboard_paste_pending.is_some() {
+            waiting = true;
+        } else {
+            released.extend(std::mem::take(&mut s.lp.held_behind_paste).into_iter().map(|r| Msg::Req(sid, r)));
+        }
+    }
+    (waiting, released)
 }
 
 /// Run `f` for one session with the session entered (see the module comment),
@@ -1356,6 +1434,16 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         lp.meta_dirty = true;
         lp.state_dirty = true;
     }
+    // copied from run_server (4681f566): tmux's click timer (DoubleClick1Pane
+    // after the double click window) and the built-in multi click finish.
+    // Without it a double or triple click selected but never copied, and a
+    // DoubleClick1Pane binding never ran.
+    if (app.click_state.is_some() || app.click_finish_at.is_some())
+        && crate::window_ops::click_timer_tick(app)
+    {
+        lp.state_dirty = true;
+        lp.meta_dirty = true;
+    }
     if lp.last_alert_check.elapsed() >= Duration::from_secs(1) {
         lp.last_alert_check = Instant::now();
         let alerts = helpers::check_window_activity(app);
@@ -1374,6 +1462,38 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
     if lp.last_registry_check.elapsed() >= Duration::from_secs(5) {
         lp.last_registry_check = Instant::now();
         ensure_session_registry_files(app);
+    }
+    // copied from run_server (4681f566): the results of an in process
+    // run-shell (a hook's, a key binding's), which nothing drained here, so a
+    // `-b` job's failure never reached the status line and a foreground
+    // job's output never opened its popup.
+    if let Some(rx) = app.run_shell_rx.as_ref() {
+        let mut results = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            results.push(item);
+        }
+        for (title, text) in results {
+            if title == crate::run_shell::STATUS_TITLE {
+                app.status_message = Some((text, Instant::now(), None));
+                lp.state_dirty = true;
+            } else if !text.is_empty() {
+                let lines: Vec<&str> = text.lines().collect();
+                let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
+                let height = (lines.len() as u16 + 2).max(5);
+                app.mode = Mode::PopupMode {
+                    look: crate::popup::PopupLook::titled(&title),
+                    command: title,
+                    output: text,
+                    process: None,
+                    width: width.min(120),
+                    height,
+                    close: Default::default(),
+                    popup_pane: None,
+                    scroll_offset: 0,
+                };
+                lp.state_dirty = true;
+            }
+        }
     }
     if let Some(rx) = app.format_job_rx.as_ref() {
         let mut fresh = Vec::new();
@@ -2080,6 +2200,12 @@ fn serve_session_connection(
                 if router::opening_complete(&buf[..n]) || n == buf.len() {
                     break;
                 }
+                // A CLI run-shell waits for the handler's acknowledgement of
+                // its capability before it sends a line: decide now. The
+                // gated arm below serves it, every command line checked.
+                if router::opening_negotiates_run_shell(&buf[..n], key) {
+                    break;
+                }
             }
             Err(_) => break,
         }
@@ -2272,6 +2398,12 @@ fn serve_gated(
         refuse(outer, &Outcome::Failed("server error".to_string()), checked);
         return;
     };
+    // A clone is a new, inheritable socket handle (as connection.rs notes at
+    // its clone sites): a job the handler starts (run-shell) inherited the
+    // client's socket and held the connection open past a kill-server, so
+    // the CLI waited for that job instead of seeing its reply lost.
+    clear_inherit_socket(&to_client);
+    clear_inherit_socket(&from_handler);
     {
         let key = key.to_string();
         let aliases = aliases.clone();
@@ -2320,9 +2452,14 @@ fn serve_gated(
         };
         if !pending.is_empty() {
             let text = String::from_utf8_lossy(&pending).trim().to_string();
+            // The header lines of a CLI run-shell (session.rs
+            // send_run_shell_with_response): an optional TARGET, then
+            // CLIENT_CWD, which the handler reads only after a negotiated
+            // AUTH and which is not a command.
             let pass = index < checked
                 || text.is_empty()
-                || (index == 1 && text.starts_with("TARGET "));
+                || (index == 1 && text.starts_with("TARGET "))
+                || ((index == 1 || index == 2) && text.starts_with("CLIENT_CWD "));
             if !pass {
                 if let Some(name) = refused_line(globals, sid, &text, &aliases) {
                     if let Ok(mut slot) = refusal.lock() {
@@ -2380,6 +2517,7 @@ fn refuse(stream: std::net::TcpStream, outcome: &Outcome, opening_lines: usize) 
         Ok(s) => s,
         Err(_) => return,
     };
+    clear_inherit_socket(&w);
     let mut r = io::BufReader::new(stream);
     let mut line = String::new();
     for _ in 0..opening_lines {
@@ -2598,6 +2736,7 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
         Ok(s) => s,
         Err(_) => return,
     };
+    clear_inherit_socket(&w);
     let mut r = io::BufReader::new(stream);
     let mut line = String::new();
     if r.read_line(&mut line).is_err() {

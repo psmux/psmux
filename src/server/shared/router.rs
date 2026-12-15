@@ -127,6 +127,18 @@ pub const SUPPORTED: &[&str] = &[
     "client-environ", "client-last-session", "host-colors",
     "prefix-begin", "prefix-end",
     "focus-window", "focus-pane",
+    // round 27: the attached client's mouse lines (client.rs), whose dispatch
+    // arms were copied in step 2. On the client's PERSISTENT connection they
+    // were never gated, but the same line on a one shot connection (a
+    // script, a test driving the client's path) answered unknown command, so
+    // a wheel notch, a drag or a click did nothing there.
+    "mouse-down", "mouse-down-right", "mouse-down-middle",
+    "mouse-drag", "mouse-move",
+    "mouse-up", "mouse-up-right", "mouse-up-middle",
+    "scroll-up", "scroll-down",
+    "pane-mouse", "pane-scroll", "pane-hwheel",
+    "copy-drag-begin", "mouse-key", "status-mouse", "mouse-forward",
+    "split-sizes", "split-resize-done",
 ];
 
 /// True when `name` is a command the step 2 shared server runs.
@@ -377,10 +389,10 @@ pub fn parse_opening(peeked: &[u8]) -> Opening {
     let mut lines: Vec<&str> = text.split('\n').collect();
     lines.pop();
     let Some(first) = lines.first() else { return Opening::Undecided };
-    let Some(key) = first.trim_end_matches('\r').strip_prefix("AUTH ") else {
+    let Some(key) = auth_key(first) else {
         return Opening::Undecided;
     };
-    let key = key.trim().to_string();
+    let key = key.to_string();
     // A source job's connection (source_job.rs) opens with `SOURCE-JOB` and
     // an optional `CURRENT-FILE <path>` before the usual optional TARGET line,
     // in the order the protocol handler reads them (connection.rs).
@@ -414,7 +426,35 @@ pub fn parse_opening(peeked: &[u8]) -> Opening {
 pub fn opening_authenticates(peeked: &[u8], key: &str) -> bool {
     let Some(end) = peeked.iter().position(|b| *b == b'\n') else { return false };
     let first = String::from_utf8_lossy(&peeked[..end]);
-    first.trim_end_matches('\r').strip_prefix("AUTH ").map(str::trim) == Some(key)
+    auth_key(&first) == Some(key)
+}
+
+/// The key of an `AUTH <key>` line, without the native run-shell capability
+/// a CLI run-shell appends (`AUTH <key> PSMUX_RUN_SHELL_NATIVE_V1`), which the
+/// protocol handler strips the same way (connection.rs). Unstripped, the
+/// key never matched: the peek waited out its whole 2 s deadline for a
+/// command line the CLI sends only after the handler's acknowledgement, so
+/// every `run-shell` from the CLI took 2 s on a shared server.
+fn auth_key(first: &str) -> Option<&str> {
+    let key = first.trim_end_matches('\r').strip_prefix("AUTH ")?.trim();
+    Some(
+        key.strip_suffix(crate::run_shell::AUTH_CAPABILITY)
+            .and_then(|k| k.strip_suffix(' '))
+            .unwrap_or(key),
+    )
+}
+
+/// True when the peeked bytes are exactly one whole `AUTH <key> <capability>`
+/// line of a CLI run-shell (`run_shell::negotiate`): that client sends nothing
+/// more until the handler acknowledges the capability.
+pub fn opening_negotiates_run_shell(peeked: &[u8], key: &str) -> bool {
+    let Some(end) = peeked.iter().position(|b| *b == b'\n') else { return false };
+    if end + 1 != peeked.len() {
+        return false;
+    }
+    let first = String::from_utf8_lossy(&peeked[..end]);
+    let first = first.trim_end_matches('\r').trim_end();
+    first.ends_with(&format!(" {}", crate::run_shell::AUTH_CAPABILITY)) && auth_key(first) == Some(key)
 }
 
 /// True when enough bytes were peeked to decide.

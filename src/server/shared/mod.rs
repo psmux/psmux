@@ -624,3 +624,7 @@ mod tests_issue798_server_mode_switch;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_shared_server.rs"]
 mod tests_issue798_shared_server;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_shared_input_paths.rs"]
+mod tests_shared_input_paths;
