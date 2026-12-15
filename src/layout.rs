@@ -663,22 +663,36 @@ fn sync_copy_freeze(app: &mut AppState, in_copy_mode: bool) {
 /// `#{?pane_active,...}`, any pane variable, and `#[...]` styles; the client
 /// only parses the styles. Empty when `pane-border-status` hides the label row.
 fn border_labels(app: &AppState, win_idx: usize) -> Vec<(usize, String)> {
-    let status = app.builtin_text_options.get("pane-border-status").map(String::as_str).unwrap_or("off");
+    // The window's own status and format, else the global ones (#1175).
+    let window = app.windows.get(win_idx);
+    let status = crate::pane_style::window_value(app, window, "pane-border-status").unwrap_or("off");
     if status == "off" {
         return Vec::new();
     }
     let fmt = app.builtin_text_options.get("pane-border-format").map(String::as_str)
         .unwrap_or(crate::client::DEFAULT_PANE_BORDER_FORMAT);
-    if fmt.is_empty() {
+    // A pane's own pane-border-format, or its window's, wins (#1175).
+    if fmt.is_empty() && !app.pane_style_local {
         return Vec::new();
     }
     let Some(win) = app.windows.get(win_idx) else { return Vec::new() };
     // Every frame expands these, so a `#()` job runs in the background and
     // the label shows its last output, as the status line does (#272).
     let _async_fmt = crate::format::AsyncFormatGuard::new();
-    crate::tree::collect_pane_ids(&win.root)
+    let mut formats: Vec<(usize, &str)> = Vec::new();
+    crate::pane_style::each_pane(&win.root, &mut |pane| {
+        let fmt = if app.pane_style_local {
+            crate::pane_style::border_format(win, pane, fmt)
+        } else {
+            fmt
+        };
+        if !fmt.is_empty() {
+            formats.push((pane.id, fmt));
+        }
+    });
+    formats
         .into_iter()
-        .map(|id| (id, crate::format::expand_format_for_pane_by_id(fmt, app, id)))
+        .map(|(id, fmt)| (id, crate::format::expand_format_for_pane_by_id(fmt, app, id)))
         .collect()
 }
 

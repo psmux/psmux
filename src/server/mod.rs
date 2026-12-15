@@ -4811,32 +4811,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         }
                         // clock-mode-style, the active window's or the global one.
                         crate::clock_style::append_frame_json(&app, &mut combined_buf);
-                        // Inject pane-border-status and pane-border-format
-                        if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
-                            if combined_buf.ends_with('}') {
-                                combined_buf.pop();
-                                combined_buf.push_str(",\"pane_border_status\":\"");
-                                combined_buf.push_str(&json_escape_string(pbs));
-                                combined_buf.push('"');
-                                if let Some(pbf) = app.builtin_text_options.get("pane-border-format") {
-                                    combined_buf.push_str(",\"pane_border_format\":\"");
-                                    combined_buf.push_str(&json_escape_string(pbf));
-                                    combined_buf.push('"');
-                                }
-                                combined_buf.push('}');
-                            }
-                        }
-                        // Inject pane-border-lines independently — it may be set
-                        // without pane-border-status.
-                        if let Some(pbl) = app.builtin_text_options.get("pane-border-lines") {
-                            if combined_buf.ends_with('}') {
-                                combined_buf.pop();
-                                combined_buf.push_str(",\"pane_border_lines\":\"");
-                                combined_buf.push_str(&json_escape_string(pbl));
-                                combined_buf.push('"');
-                                combined_buf.push('}');
-                            }
-                        }
+                        crate::pane_style::append_frame_json(&app, &mut combined_buf);
+                        // pane-border-status, -format and -lines: the shown window's (#1175).
+                        crate::pane_style::append_border_frame_json(&app, &mut combined_buf);
                         helpers::append_copy_ln_json(&app, &mut combined_buf);
                         helpers::append_floats_json(&app, &mut combined_buf);
                         // set-titles: when on, ship the expanded set-titles-string
@@ -5212,7 +5189,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         crate::layout::dump_window_layout(&mut app, wid)
                             .and_then(|layout| {
                                 let border_lines =
-                                    options::get_option_value(&app, "pane-border-lines");
+                                    crate::pane_style::window_value(
+                                        &app,
+                                        app.windows.iter().find(|w| w.id == wid),
+                                        "pane-border-lines",
+                                    )
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| options::get_option_value(&app, "pane-border-lines"));
                                 let border_indicators =
                                     crate::pane_border::PaneBorderIndicators::parse(
                                         &options::get_option_value(
@@ -5271,20 +5254,21 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     meta_dirty = true;
                 }
                 CtrlReq::SetPaneStyle(style) => {
-                    // Per-pane styling (e.g. "bg=default,fg=blue") matching
-                    // tmux's `-P` flag which sets window-style + window-active-style.
-                    // Store on the pane for API compatibility; ConPTY rendering
-                    // doesn't support per-pane fg/bg tinting yet.
+                    // tmux's `-P` sets the pane's window-style and
+                    // window-active-style, which the pane is drawn with (#1175).
+                    app.pane_style_local = true;
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
-                        p.pane_style = Some(style);
+                        crate::pane_style::select_pane_style(p, &style);
                     }
+                    meta_dirty = true;
                 }
                 CtrlReq::SetPaneAttrs { title, style } => {
                     // select-pane -T/-P (#592): runs under a temporary -t
                     // focus, so "active pane" here is the target. Both
                     // attributes apply in this single request; the temp
                     // focus restores right after it.
+                    app.pane_style_local |= style.is_some();
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
                         if let Some(t) = title {
@@ -5292,7 +5276,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             p.title = t;
                         }
                         if let Some(s) = style {
-                            p.pane_style = Some(s);
+                            crate::pane_style::select_pane_style(p, &s);
                         }
                     }
                     meta_dirty = true;
@@ -7415,6 +7399,30 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     state_dirty = true;
                     meta_dirty = true;
                     let _ = resp.send(result);
+                }
+                CtrlReq::SourceReplayRun(items, resp) => {
+                    // A run of kept config lines with no command between
+                    // them, each handled as the SourceReplay arm handles one,
+                    // all in this one turn of the loop so no frame shows the
+                    // state halfway through the run (#1164).
+                    let mut done = crate::types::SourceReplayRunResult::default();
+                    let mut items = std::collections::VecDeque::from(items);
+                    while let Some(item) = items.pop_front() {
+                        let spawn_inputs = pool_spawn_inputs(&app);
+                        let result = crate::config::replay_deferred_line(&mut app, &item);
+                        reconcile_pool_after_source(&mut app, &*pty_system, &spawn_inputs);
+                        drop(spawn_plugin_scripts(&mut app));
+                        let nested = !result.deferred.is_empty();
+                        done.results.push(result);
+                        if nested {
+                            break;
+                        }
+                    }
+                    done.rest = items.into();
+                    resize_all_panes(&mut app);
+                    state_dirty = true;
+                    meta_dirty = true;
+                    let _ = resp.send(done);
                 }
                 CtrlReq::SourceJobDone { warnings, new_from, outcome, waiter } => {
                     // The source's warnings, the parse's and the commands',
@@ -9748,32 +9756,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 // clock-mode-style, the active window's or the global one.
                 crate::clock_style::append_frame_json(&app, &mut combined_buf);
-                // Inject pane-border-status and pane-border-format
-                if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
-                    if combined_buf.ends_with('}') {
-                        combined_buf.pop();
-                        combined_buf.push_str(",\"pane_border_status\":\"");
-                        combined_buf.push_str(&json_escape_string(pbs));
-                        combined_buf.push('"');
-                        if let Some(pbf) = app.builtin_text_options.get("pane-border-format") {
-                            combined_buf.push_str(",\"pane_border_format\":\"");
-                            combined_buf.push_str(&json_escape_string(pbf));
-                            combined_buf.push('"');
-                        }
-                        combined_buf.push('}');
-                    }
-                }
-                // Inject pane-border-lines independently — it may be set
-                // without pane-border-status.
-                if let Some(pbl) = app.builtin_text_options.get("pane-border-lines") {
-                    if combined_buf.ends_with('}') {
-                        combined_buf.pop();
-                        combined_buf.push_str(",\"pane_border_lines\":\"");
-                        combined_buf.push_str(&json_escape_string(pbl));
-                        combined_buf.push('"');
-                        combined_buf.push('}');
-                    }
-                }
+                crate::pane_style::append_frame_json(&app, &mut combined_buf);
+                // pane-border-status, -format and -lines: the shown window's (#1175).
+                crate::pane_style::append_border_frame_json(&app, &mut combined_buf);
                 helpers::append_copy_ln_json(&app, &mut combined_buf);
                 helpers::append_floats_json(&app, &mut combined_buf);
                 // set-titles: when on, ship the expanded set-titles-string so the

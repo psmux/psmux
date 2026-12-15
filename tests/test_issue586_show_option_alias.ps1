@@ -47,7 +47,8 @@ else { Write-Fail "singular=[$sing] plural=[$plur]" }
 
 # --- Arm 3: show-window-option carries window scope ---
 Write-Host "[Arm 3] show-window-option is window scoped" -ForegroundColor Yellow
-$o = (& $PSMUX show-window-option -qv -t $SESSION automatic-rename 2>&1 | Out-String).Trim()
+# -A: a named window query prints the inherited value only with -A (tmux parity, #1175).
+$o = (& $PSMUX show-window-option -qvA -t $SESSION automatic-rename 2>&1 | Out-String).Trim()
 if ($LASTEXITCODE -eq 0 -and $o -match '^(on|off)$') { Write-Pass "show-window-option -qv automatic-rename -> rc 0, value [$o]" }
 else { Write-Fail "show-window-option: rc=$LASTEXITCODE out=[$o]" }
 

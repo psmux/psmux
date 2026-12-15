@@ -131,29 +131,9 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     }
     // clock-mode-style, the active window's or the global one.
     crate::clock_style::append_frame_json(app, buf);
-    if let Some(pbs) = app.builtin_text_options.get("pane-border-status") {
-        if buf.ends_with('}') {
-            buf.pop();
-            buf.push_str(",\"pane_border_status\":\"");
-            buf.push_str(&json_escape_string(pbs));
-            buf.push('"');
-            if let Some(pbf) = app.builtin_text_options.get("pane-border-format") {
-                buf.push_str(",\"pane_border_format\":\"");
-                buf.push_str(&json_escape_string(pbf));
-                buf.push('"');
-            }
-            buf.push('}');
-        }
-    }
-    if let Some(pbl) = app.builtin_text_options.get("pane-border-lines") {
-        if buf.ends_with('}') {
-            buf.pop();
-            buf.push_str(",\"pane_border_lines\":\"");
-            buf.push_str(&json_escape_string(pbl));
-            buf.push('"');
-            buf.push('}');
-        }
-    }
+    crate::pane_style::append_frame_json(app, buf);
+    // pane-border-status, -format and -lines: the shown window's (#1175).
+    crate::pane_style::append_border_frame_json(app, buf);
     helpers::append_copy_ln_json(app, buf);
     helpers::append_floats_json(app, buf);
     if let Some(title) = sf.host_title.as_deref() {

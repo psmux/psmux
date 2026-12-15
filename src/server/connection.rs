@@ -979,6 +979,53 @@ pub(crate) fn target_can_fail(cmd: &str) -> bool {
     matches!(cmd, "run-shell" | "run" | "if-shell" | "if" | "source-file" | "source")
 }
 
+/// Options libtmux and tmuxp read with `show -wv` although the window never
+/// holds them (#321): they keep answering with the inherited value without
+/// `-A`, a deliberate difference from tmux.
+const WINDOW_QUERY_GLOBAL_FALLBACK: &[&str] = &["pane-base-index", "base-index", "mouse"];
+
+/// tmux's named `show-options -w [-A] -t <window> <name>` for a table option
+/// (cmd-show-options.c:192-207): the window's own value, else nothing; with
+/// `-A` the value it inherits, flagged so the caller prints `name* value`.
+/// Verified on tmux 3.4: `show -wv -t s:0 automatic-rename` prints nothing on
+/// a window that does not set it, `show -wA` prints `automatic-rename* on`.
+///
+/// Returns (value, inherited), or None when tmux prints nothing.
+fn window_named_option(
+    tx: &TargetedSender<'_>,
+    name: &str,
+    target: &str,
+    include_inherited: bool,
+) -> Option<(String, bool)> {
+    let (rtx, rrx) = mpsc::channel::<String>();
+    let _ = tx.send(CtrlReq::ShowWindowOptionsFor(
+        rtx,
+        target.to_string(),
+        crate::server::options::WindowListing::Local,
+    ));
+    let own = rrx.recv_timeout(Duration::from_millis(2000)).unwrap_or_default();
+    for line in own.lines() {
+        if line == name {
+            return Some((String::new(), false));
+        }
+        if let Some(value) = line.strip_prefix(name).and_then(|rest| rest.strip_prefix(' ')) {
+            return Some((value.to_string(), false));
+        }
+    }
+    let fallback = WINDOW_QUERY_GLOBAL_FALLBACK.contains(&name);
+    if !include_inherited && !fallback {
+        return None;
+    }
+    let (vtx, vrx) = mpsc::channel::<String>();
+    if crate::server::options::is_window_option(name) {
+        let _ = tx.send(CtrlReq::ShowWindowOptionValue(vtx, name.to_string(), target.to_string()));
+    } else {
+        let _ = tx.send(CtrlReq::ShowOptionValue(vtx, name.to_string()));
+    }
+    let value = vrx.recv_timeout(Duration::from_millis(2000)).unwrap_or_default();
+    Some((value, include_inherited))
+}
+
 /// SetPaneOption/ShowPaneOptions resolve only "" (the active pane) and bare
 /// "%N"/"N" pane ids. set-option keeps its -t in the argument list for the
 /// shared parser (unlike every other command, whose -t without_outer_target
@@ -6215,7 +6262,12 @@ match cmd {
                 // the one `@name` store (#728).
                 let inherited = |n: &str| -> Option<String> {
                     let (frtx, frrx) = mpsc::channel::<String>();
-                    if n.starts_with('@') {
+                    // A pane drawing option psmux keeps global only (#1175)
+                    // inherits the global value.
+                    if n.starts_with('@')
+                        || (crate::pane_style::is_name(n)
+                            && !crate::server::options::is_window_option(n))
+                    {
                         let _ = tx.send(CtrlReq::ShowOptionValue(frtx, n.to_string()));
                     } else {
                         let _ = tx.send(CtrlReq::ShowWindowOptionValue(
@@ -6361,6 +6413,26 @@ match cmd {
                 }
             };
             if let Some(output) = reply {
+                if persistent {
+                    let _ = tx.send(CtrlReq::ShowTextPopup("show-options".to_string(), output));
+                } else {
+                    let _ = write_stream.write_all(output.as_bytes());
+                    let _ = write_stream.flush();
+                }
+            }
+        } else if let Some(name) = opt_name.filter(|n| {
+            window_scope && !has_g && !n.starts_with('@')
+                && crate::server::option_catalog::is_valid_option_name(n)
+                && show_array_text(n, has_v, &aliases, tx).is_none()
+        }) {
+            // A table option at window scope: the window's own value, or
+            // nothing, or with -A the inherited one marked `*` (tmux parity).
+            if let Some((value, inherited)) = window_named_option(tx, name, &target_window, has_a) {
+                let output = if has_v {
+                    format!("{}\n", value)
+                } else {
+                    format!("{}{} {}\n", name, if inherited { "*" } else { "" }, value)
+                };
                 if persistent {
                     let _ = tx.send(CtrlReq::ShowTextPopup("show-options".to_string(), output));
                 } else {
@@ -8702,7 +8774,12 @@ fn dispatch_control_command(
                 // user option store (#728).
                 let inherited = |n: &str| -> Option<String> {
                     let (frtx, frrx) = mpsc::channel::<String>();
-                    if n.starts_with('@') {
+                    // A pane drawing option psmux keeps global only (#1175)
+                    // inherits the global value.
+                    if n.starts_with('@')
+                        || (crate::pane_style::is_name(n)
+                            && !crate::server::options::is_window_option(n))
+                    {
                         let _ = tx.send(CtrlReq::ShowOptionValue(frtx, n.to_string()));
                     } else {
                         let _ = tx.send(CtrlReq::ShowWindowOptionValue(
@@ -8845,6 +8922,20 @@ fn dispatch_control_command(
             // (cmd-show-options.c cmd_show_options_print). This arm used to
             // send the bare value either way.
             let named_query = opt_name.clone();
+            // A table option at window scope, as the one-shot route.
+            if let Some(name) = opt_name.as_deref().filter(|n| {
+                window_scope2 && !has_g2 && !n.starts_with('@')
+            }) {
+                let reply = match window_named_option(tx, name, &target_window2, has_a2) {
+                    Some((value, _)) if value_only => value,
+                    Some((value, inherited)) => {
+                        format!("{}{} {}", name, if inherited { "*" } else { "" }, value)
+                    }
+                    None => String::new(),
+                };
+                let _ = resp_tx.send(reply);
+                return true;
+            }
             if let Some(name) = opt_name {
                 // #648: `-wv <name>` used to fall into the plain
                 // ShowOptionValue arm because `value_only` was tested first,

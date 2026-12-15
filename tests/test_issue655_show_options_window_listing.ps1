@@ -274,7 +274,8 @@ if ($gv -eq 'off') { Write-Pass "show -wg -v remain-on-exit = off (the global ta
 else { Write-Fail "BUG #655: show -wg -v remain-on-exit = [$gv], expected off" }
 
 # ---------------------------------------------------------------------------
-# Arm 5: `-v <name>` keeps resolving through the parent (#321 must not regress).
+# Arm 5: `-v <name>`: the window's own value; -A resolves through the parent;
+# the #321 libtmux probe (pane-base-index) still resolves without -A.
 # ---------------------------------------------------------------------------
 Write-Host "`n[Arm 5] the -v query still resolves" -ForegroundColor Yellow
 
@@ -282,14 +283,20 @@ $vz = (Invoke-Psmux @('show-options', '-w', '-v', 'remain-on-exit', '-t', "${SES
 $vo = (Invoke-Psmux @('show-options', '-w', '-v', 'remain-on-exit', '-t', "${SESSION}:one")).out
 if ($vz -eq 'on') { Write-Pass "show -w -v remain-on-exit -t zero = on" }
 else { Write-Fail "show -w -v -t zero = [$vz]" }
-if ($vo -eq 'off') { Write-Pass "show -w -v remain-on-exit -t one = off (resolved, #321)" }
-else { Write-Fail "show -w -v -t one = [$vo]" }
+# tmux 3.4 prints a named query from the window's own table only; the
+# inherited value needs -A (cmd-show-options.c:192-207, #1175 follow up).
+# Only the libtmux/tmuxp probes of #321 keep resolving without -A.
+if ($vo -eq '') { Write-Pass "show -w -v remain-on-exit -t one prints nothing on a window that does not set it (tmux)" }
+else { Write-Fail "show -w -v -t one = [$vo] (want empty)" }
+$voa = (Invoke-Psmux @('show-options', '-w', '-v', '-A', 'remain-on-exit', '-t', "${SESSION}:one")).out
+if ($voa -eq 'off') { Write-Pass "show -w -v -A remain-on-exit -t one = off (inherited)" }
+else { Write-Fail "show -w -v -A -t one = [$voa]" }
 $vpbi = (Invoke-Psmux @('show-options', '-w', '-v', 'pane-base-index', '-t', $SESSION)).out
 if ($vpbi -ne '') { Write-Pass "libtmux probe show -w -v pane-base-index still answers: $vpbi" }
 else { Write-Fail "#321 REGRESSED: show -w -v pane-base-index is empty" }
-$vfmt = (Invoke-Psmux @('show-options', '-w', '-v', 'window-status-format', '-t', "${SESSION}:one")).out
-if ($vfmt -ne '') { Write-Pass "show -w -v window-status-format still answers on an unset window" }
-else { Write-Fail "#321 REGRESSED: show -w -v window-status-format is empty" }
+$vfmt = (Invoke-Psmux @('show-options', '-w', '-v', '-A', 'window-status-format', '-t', "${SESSION}:one")).out
+if ($vfmt -ne '') { Write-Pass "show -w -v -A window-status-format answers on an unset window" }
+else { Write-Fail "show -w -v -A window-status-format is empty" }
 
 # ---------------------------------------------------------------------------
 # Arm 6: an untargeted `-w` from a bare CLI is the session's current window.
