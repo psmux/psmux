@@ -737,3 +737,7 @@ pub(super) fn start_grouped_on_connection(words: &[String]) -> Option<Result<(St
     let detached = start.detached;
     Some(make_grouped(start).map(|name| (name, detached)))
 }
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_r27_shared_new_session_cli.rs"]
+mod tests_r27_shared_new_session_cli;
