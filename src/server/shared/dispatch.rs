@@ -1745,6 +1745,22 @@ pub(crate) fn dispatch(
                         info.readonly = readonly;
                     }
                 }
+                // copied from server/mod.rs run_server (line 8017 at
+                // 4681f566), r27: refresh-client -f ignore-size (#825) used
+                // to be dropped here, so the client still sized the window
+                // and #{client_flags} never showed it.
+                CtrlReq::SetClientIgnoreSize(cid, ignore) => {
+                    let changed = if ignore {
+                        app.client_registry.contains_key(&cid) && app.ignore_size_clients.insert(cid)
+                    } else {
+                        app.ignore_size_clients.remove(&cid)
+                    };
+                    if changed && crate::resize_window::refresh_dynamic_window_sizes(&mut app) {
+                        resize_all_panes(&mut app);
+                        state_dirty = true;
+                        meta_dirty = true;
+                    }
+                }
                 // copied from server/mod.rs run_server (line 7373 at 86a78100)
                 CtrlReq::SetClientLastSession(cid, prev) => {
                     if let Some(info) = app.client_registry.get_mut(&cid) {
@@ -4435,6 +4451,54 @@ pub(crate) fn dispatch(
             let active_win = &app.windows[app.active_idx.min(app.windows.len() - 1)];
             let (window_id, name) = (active_win.id, active_win.name.clone());
             control::emit_notification(&app, crate::types::ControlNotification::WindowRenamed { window_id, name });
+        }
+        // copied from run_server (server/mod.rs at 4681f566, "Emit control
+        // mode notifications for hook events"), r27: a -CC client hears
+        // %layout-change after a zoom, a move-pane, a split and the other
+        // layout commands, %window-pane-changed after select-pane, and the
+        // attach / detach lines, as in the default mode. The two rename arms
+        // are the copies above.
+        if let Some(event) = hook_event {
+            if !app.control_clients.is_empty() && !app.windows.is_empty() {
+                let active_win = &app.windows[app.active_idx.min(app.windows.len() - 1)];
+                let win_id = active_win.id;
+                let active_pane_id = get_active_pane_id(&active_win.root, &active_win.active_path).unwrap_or(0);
+                match event {
+                    "after-select-pane" => {
+                        control::emit_notification(&app, crate::types::ControlNotification::WindowPaneChanged {
+                            window_id: win_id, pane_id: active_pane_id,
+                        });
+                    }
+                    "client-attached" => {
+                        let name = app.session_name.clone();
+                        control::emit_notification(&app, crate::types::ControlNotification::SessionChanged {
+                            session_id: app.session_id, name,
+                        });
+                    }
+                    "client-detached" => {
+                        control::emit_notification(&app, crate::types::ControlNotification::ClientDetached {
+                            client: "client".to_string(),
+                        });
+                    }
+                    "after-split-window" | "after-resize-pane" | "after-break-pane"
+                    | "after-join-pane" | "after-rotate-window" | "after-swap-pane" => {
+                        let n = app.windows.iter().position(|w| w.id == win_id)
+                            .and_then(|idx| control::layout_change(&app, idx, app.windows[idx].area))
+                            .unwrap_or_else(|| {
+                                let area = app.last_window_area;
+                                let layout = format!("0000,{}x{},0,0", area.width, area.height);
+                                crate::types::ControlNotification::LayoutChange {
+                                    window_id: win_id,
+                                    visible_layout: layout.clone(),
+                                    layout,
+                                    flags: String::new(),
+                                }
+                            });
+                        control::emit_notification(&app, n);
+                    }
+                    _ => {}
+                }
+            }
         }
         temp_target::restore_temp_focus(&mut app, &mut temp_focus_restore);
         control::sync_window_changes(&mut app);
