@@ -910,6 +910,12 @@ fn run(ns: Option<String>) -> ! {
     // Session groups (`new-session -t`): which sessions share windows.
     let mut groups = Groups::new();
     let mut had_session = false;
+    // r27 (#370): when a new-session failed while the server held no
+    // session. tmux's server, started by that new-session, then has no
+    // session and exits, so the next client starts a fresh one with its own
+    // config; this server waited 30 s and served the next new-session with
+    // the failed start's config.
+    let mut failed_start_at: Option<Instant> = None;
     // The windows the -CC clients last heard of, for %unlinked-window-*.
     let mut seen_windows: Option<WindowSeen> = None;
     let started = Instant::now();
@@ -1094,7 +1100,12 @@ fn run(ns: Option<String>) -> ! {
                                     had_session = true;
                                     Outcome::Done(text)
                                 }
-                                Err(msg) => Outcome::Failed(msg),
+                                Err(msg) => {
+                                    if sessions.is_empty() {
+                                        failed_start_at = Some(Instant::now());
+                                    }
+                                    Outcome::Failed(msg)
+                                }
                             }
                         }
                         ControlCmd::NewGroupedSession(args, target) => {
@@ -1173,7 +1184,10 @@ fn run(ns: Option<String>) -> ! {
         if sessions.is_empty() {
             // tmux exit-empty: the last session ended. A server nobody gave
             // a session to (start-server) waits a little for one.
-            if had_session || started.elapsed() > Duration::from_secs(30) {
+            // A failed start exits once its reply had a moment to be
+            // written (the connection thread writes it).
+            let failed_start = failed_start_at.map_or(false, |t| t.elapsed() >= Duration::from_millis(150));
+            if had_session || failed_start || started.elapsed() > Duration::from_secs(30) {
                 shutdown(&mut sessions, &marker_path, pid, &ns, None);
             }
         }
@@ -1447,6 +1461,33 @@ fn current_identity(globals: &Globals, sid: usize, fallback: &Arc<Vec<(String, S
 /// Why a command line arriving for session `sid` is not run, if it is not:
 /// a command the shared server does not run (`router`). A move naming another
 /// session of the server is served since round 23 (`across`).
+/// The default mode's refusal (connection.rs new-session arm,
+/// `reserved_session_name_error`) of the first `new-session -s NAME` in
+/// `line` whose name this server's namespace cannot keep (discussion #844).
+fn reserved_new_session_name(line: &str) -> Option<String> {
+    let ns = crate::server::server_namespace();
+    for part in crate::config::split_chained_commands_pub(line.trim()) {
+        let words = crate::commands::parse_command_line(&part);
+        if !matches!(words.first().map(String::as_str), Some("new-session" | "new")) {
+            continue;
+        }
+        let mut i = 1;
+        while i < words.len() {
+            let name = if words[i] == "-s" {
+                i += 1;
+                words.get(i).cloned()
+            } else {
+                words[i].strip_prefix("-s").filter(|v| !v.is_empty()).map(str::to_string)
+            };
+            if let Some(msg) = name.and_then(|n| crate::session::reserved_session_name_error(ns.as_deref(), &n)) {
+                return Some(msg);
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 fn refused_line(_globals: &Globals, _sid: usize, line: &str, aliases: &Aliases) -> Option<String> {
     router::first_unsupported_aliased(line, |name| alias_of(aliases, name))
 }
@@ -1612,6 +1653,45 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         control::sync_window_changes(app);
         if app.exit_empty && all_empty {
             return Ok(Flow::EndSession);
+        }
+    }
+    // copied from run_server (server/mod.rs at 4681f566, "Subscription
+    // check"), r27: a -CC client's refresh-client -B subscriptions are
+    // expanded at most once a second each and %subscription-changed sent
+    // when a value changed, as in the default mode.
+    if !app.control_clients.is_empty() {
+        let now_sub = Instant::now();
+        let mut to_check: Vec<(u64, String, String, String)> = Vec::new();
+        for client in app.control_clients.values_mut() {
+            if client.subscriptions.is_empty() {
+                continue;
+            }
+            let sub_names: Vec<String> = client.subscriptions.keys().cloned().collect();
+            for name in sub_names {
+                if let Some(last) = client.subscription_last_check.get(&name) {
+                    if now_sub.duration_since(*last).as_secs() < 1 {
+                        continue;
+                    }
+                }
+                client.subscription_last_check.insert(name.clone(), now_sub);
+                let (target, format) = client.subscriptions[&name].clone();
+                to_check.push((client.client_id, name, target, format));
+            }
+        }
+        let mut sub_notifs: Vec<(u64, crate::types::ControlNotification)> = Vec::new();
+        for (cid, name, target, format) in &to_check {
+            let Some(mut last) = app.control_clients.get_mut(cid)
+                .map(|cc| std::mem::take(&mut cc.subscription_values)) else { continue };
+            let notifs = check_subscription(app, &mut last, name, target, format);
+            if let Some(cc) = app.control_clients.get_mut(cid) {
+                cc.subscription_values = last;
+            }
+            sub_notifs.extend(notifs.into_iter().map(|n| (*cid, n)));
+        }
+        for (cid, notif) in sub_notifs {
+            if let Some(cc) = app.control_clients.get(&cid) {
+                let _ = cc.notification_tx.send(notif);
+            }
         }
     }
     // The push (copied, sent to this session's clients only).
@@ -1875,6 +1955,12 @@ fn create_session_opts(
         .and_then(crate::util::session_start_dir);
 
     let mut app = AppState::new(name.clone());
+    // r27 (#608): the session's `priority` is the class the server runs at,
+    // as run_server sets it before its config (server/mod.rs "Claim a
+    // scheduling class"): PSMUX_PRIORITY in the server's environment, else
+    // the default. The config below may set it again. It used to stay at the
+    // default whatever the environment chose, so show-options misreported it.
+    app.priority = crate::platform::resolve_priority(None, false);
     if app.host_colors.is_none() {
         if let Ok(spec) = std::fs::read_to_string(crate::paths::host_colors_file()) {
             let hc = crate::types::HostColors::from_spec(spec.trim());
@@ -2056,6 +2142,17 @@ fn set_up_session(
         app.default_size = value;
     }
     crate::resize_window::size_new_session(app, args.width, args.height);
+    // r27: `conpty-host` (crate::conpty_host), a server option read at
+    // server start: run_server applies it once its config ran, before the
+    // first window. The shared server never did, so `auto` and a directory
+    // were ignored and #{conpty_host_reason} said "conpty-host is inbox".
+    // Here the first session's config decides it, once per server.
+    {
+        static CONPTY_HOST_APPLIED: std::sync::Once = std::sync::Once::new();
+        CONPTY_HOST_APPLIED.call_once(|| {
+            let _ = crate::conpty_host::apply(&crate::conpty_host::setting_of(app));
+        });
+    }
     // No spare panes in step 2 (the refill channel is never set).
     app.warm_pane.target = 0;
     resize_all_panes(app);
@@ -2242,12 +2339,19 @@ where
 /// panicked half way through a change, so its own panic must not take the
 /// loop, and the other sessions, with it.
 fn end_session_guarded(s: Session, last: bool, pid: u32) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || end_session(s, last, pid)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || end_session(s, last, pid, None)));
+}
+
+/// `end_session_guarded` for the server's own end (kill-server): a control
+/// client hears `%exit server exited`, as run_server's shutdown says it
+/// (server/mod.rs, #825), not the bare `%exit` of a session that ended.
+fn end_session_server_exit_guarded(s: Session, pid: u32) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || end_session(s, false, pid, Some("server exited"))));
 }
 
 /// End one session: its registry files first (so nothing new reaches it),
 /// its clients detached, its panes killed, its listener closed.
-fn end_session(mut s: Session, last: bool, pid: u32) {
+fn end_session(mut s: Session, last: bool, pid: u32, exit_reason: Option<&str>) {
     if last {
         // The orphan reaper must never see this process claimed by the data
         // dir with no `.port` naming it (run_server's shutdown order, #686).
@@ -2261,7 +2365,7 @@ fn end_session(mut s: Session, last: bool, pid: u32) {
     // Control clients of the session: `%exit`, as run_server's exit-empty
     // and kill-server paths send it, then a moment for the writers to flush.
     if !s.app.control_clients.is_empty() {
-        control::emit_notification(&s.app, crate::types::ControlNotification::Exit { reason: None });
+        control::emit_notification(&s.app, crate::types::ControlNotification::Exit { reason: exit_reason.map(str::to_string) });
         std::thread::sleep(Duration::from_millis(80));
         s.app.control_clients.clear();
     }
@@ -2292,7 +2396,7 @@ fn shutdown(
     let all: Vec<usize> = sessions.keys().copied().collect();
     for sid in all {
         if let Some(s) = sessions.remove(&sid) {
-            end_session_guarded(s, false, pid);
+            end_session_server_exit_guarded(s, pid);
         }
     }
     if let Some(all) = scoped_all {
@@ -2398,7 +2502,13 @@ fn serve_session_connection(
                 None => (tx, aliases, sid, identity.clone()),
             };
             match refused_line(globals, sid, &line, &aliases) {
-                Some(name) => refuse(stream, &Outcome::Unsupported(name), lines),
+                // r27 (discussion #844): a new-session this listener does not
+                // serve still refuses a name the namespace's registry cannot
+                // keep with the default mode's message, not as unknown.
+                Some(name) => match reserved_new_session_name(&line) {
+                    Some(msg) => refuse(stream, &Outcome::Failed(msg), lines),
+                    None => refuse(stream, &Outcome::Unsupported(name), lines),
+                },
                 None => {
                     note_group_kill_line(globals, sid, &line);
                     apply_global_writes(&line, sid, globals);

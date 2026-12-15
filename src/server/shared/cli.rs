@@ -89,13 +89,10 @@ fn parse_new_session(words: &[String]) -> Result<NewSessionCli, String> {
                 };
                 match f {
                     'c' => out.args.start_dir = Some(value),
-                    'e' => {
-                        let (k, v) = value
-                            .split_once('=')
-                            .map(|(k, v)| (k.to_string(), v.to_string()))
-                            .unwrap_or((value.clone(), String::new()));
-                        out.args.env.push((k, v));
-                    }
+                    // r27: validated as the default mode's parser does
+                    // (main.rs new-session arm): a name that is not a
+                    // variable or a value without `=` is refused (#205).
+                    'e' => out.args.env.push(crate::util::parse_new_session_e_value_token(Some(value.as_str()))?),
                     'F' => out.args.format = Some(value),
                     'n' => out.args.window_name = Some(value),
                     's' => out.args.name = Some(value),
@@ -111,7 +108,10 @@ fn parse_new_session(words: &[String]) -> Result<NewSessionCli, String> {
                 'A' => out.attach_if_exists = true,
                 'P' => out.args.print = true,
                 'D' | 'E' | 'X' => {}
-                other => return Err(format!("new-session: unknown option -- {}", other)),
+                // r27: an unknown flag is skipped, as the default mode's
+                // parser skips it (main.rs new-session arm), so `new-session
+                // -d -L ns -s x` behaves the same in both modes (#33).
+                _ => {}
             }
             j += 1;
         }
@@ -382,11 +382,33 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
         Ok(p) => p,
         Err(e) => fail(&format!("psmux: {e}")),
     };
+    // r27: the default mode's nesting guard (main.rs new-session arm, #55,
+    // #424): only an attaching new-session from inside a pane is refused, and
+    // before anything is made. It used to make the session and then let the
+    // attach refuse, leaving it behind.
+    if !parsed.detached
+        && std::env::var("PSMUX_ALLOW_NESTING").ok().as_deref() != Some("1")
+        && crate::util::inside_psmux_pane()
+    {
+        eprintln!("psmux: sessions should be nested with care, unset PSMUX_SESSION to force");
+        std::process::exit(0);
+    }
     // Refused before the shared server is started for it; the server checks
     // again for a new-session that reaches it another way.
     if let Some(name) = parsed.args.name.as_deref().filter(|n| !n.is_empty()) {
         if let Some(msg) = crate::session::reserved_session_name_error(ns, name) {
             fail(&msg);
+        }
+        // r27: as the default mode (main.rs, issue #774): a live session
+        // whose name differs only in case is in the way, with or without -A.
+        if session_exists(ns, name) {
+            if let Some(stored) = crate::session::registry_case_variant(&session_base(ns, name)) {
+                crate::command_line_error_exit(control_code(control), "", &format!(
+                    "duplicate session: {} (differs only in case from session {}, which psmux cannot keep apart on Windows)",
+                    name,
+                    crate::session::display_session_name(ns, &stored)
+                ));
+            }
         }
     }
     if parsed.attach_if_exists {
@@ -419,6 +441,10 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
     lines.push("end".to_string());
     let reply = match control_request(&marker, &lines) {
         Ok(r) => r,
+        // r27: a -C/-CC client gets the refusal as the default mode prints
+        // it (command_line_error_exit, #857): the flag 0 %error block and
+        // %exit on stdout, nothing on stderr. Without -C it is unchanged.
+        Err(e) if control.is_some() => crate::command_line_error_exit(control_code(control), "", &e),
         Err(e) => fail_new_session(ns, requested.as_deref(), &e, attempt_start_epoch),
     };
     let mut name = String::new();
@@ -582,6 +608,16 @@ pub(super) fn run(ns: Option<&str>) -> ! {
     }
 }
 
+/// The default mode's `control_mode` number for a control flag: 0 without
+/// one, 1 for `-C`, 2 for `-CC` (main.rs).
+fn control_code(control: Option<&str>) -> u8 {
+    match control {
+        Some("-CC") => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
 /// `-CC` when the global flags have it, else `-C` (the last one wins).
 fn control_flag(args: &[String]) -> &'static str {
     match args.iter().rev().find(|a| *a == "-C" || *a == "-CC").map(String::as_str) {
@@ -701,3 +737,7 @@ pub(super) fn start_grouped_on_connection(words: &[String]) -> Option<Result<(St
     let detached = start.detached;
     Some(make_grouped(start).map(|name| (name, detached)))
 }
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_r27_shared_new_session_cli.rs"]
+mod tests_r27_shared_new_session_cli;
