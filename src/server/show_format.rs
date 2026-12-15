@@ -184,7 +184,7 @@ fn listing(app: &AppState, request: &ShowFormatRequest) -> Result<Vec<ShownOptio
     }
     if request.window {
         let window = target_window(app, request)?;
-        for name in option_catalog::WINDOW_OPTION_NAMES {
+        for name in options::listed_window_options(app, window, request.global) {
             if request.global || request.inherited || !options::window_option_is_inherited(app, window, name) {
                 entries.extend(table_option(app, request, name, None)?);
             }
