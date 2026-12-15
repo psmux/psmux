@@ -3384,6 +3384,13 @@ fn unescape_key_backslashes(name: &str) -> String {
 /// takes an argv as it is and reads no escapes in it.
 pub fn parse_config_key_name(name: &str) -> Option<(KeyCode, KeyModifiers)> {
     let name = name.trim();
+    // tmux's lexer removes quotes anywhere in a word, not only around it, so
+    // `M-'!'` and `M-"="` name M-! and M-= (issue #1179). A token whose
+    // quotes do not balance is not a quoted word: a bare `"` or `'`, or
+    // `M-'`, has always named that key, so it keeps the path below.
+    if let Some(word) = lex_config_key_word(name) {
+        return parse_key_name_unquoted(&word);
+    }
     let single_quoted = name.len() >= 2 && name.starts_with('\'') && name.ends_with('\'');
     if single_quoted || !name.contains('\\') {
         return parse_key_name(name);
@@ -3391,6 +3398,47 @@ pub fn parse_config_key_name(name: &str) -> Option<(KeyCode, KeyModifiers)> {
     let double_quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
     let inner = if double_quoted { &name[1..name.len() - 1] } else { name };
     parse_key_name(&unescape_key_backslashes(inner))
+}
+
+/// One config word the way tmux's lexer reads it (cmd-parse.y
+/// yylex_token): a quote opens and closes a quoted run anywhere in the word
+/// and is removed, single quotes keep everything literal, and outside them a
+/// backslash before punctuation stands for that character
+/// ([`unescape_key_backslashes`]: a lone `\` is still the key itself).
+/// `None` when a quote is left open, so the caller can take the token as
+/// written.
+fn lex_config_key_word(token: &str) -> Option<String> {
+    #[derive(PartialEq)]
+    enum Q { None, Single, Double }
+    let mut q = Q::None;
+    let mut out = String::with_capacity(token.len());
+    let mut chars = token.chars().peekable();
+    while let Some(c) = chars.next() {
+        match q {
+            Q::Single => {
+                if c == '\'' { q = Q::None; } else { out.push(c); }
+            }
+            _ => {
+                if c == '\\' {
+                    if let Some(&n) = chars.peek() {
+                        if n.is_ascii_punctuation() {
+                            out.push(n);
+                            chars.next();
+                            continue;
+                        }
+                    }
+                    out.push(c);
+                } else if c == '"' {
+                    q = if q == Q::Double { Q::None } else { Q::Double };
+                } else if c == '\'' && q == Q::None {
+                    q = Q::Single;
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    (q == Q::None).then_some(out)
 }
 
 pub fn parse_key_name(name: &str) -> Option<(KeyCode, KeyModifiers)> {
@@ -3403,6 +3451,11 @@ pub fn parse_key_name(name: &str) -> Option<(KeyCode, KeyModifiers)> {
     } else {
         name
     };
+    parse_key_name_unquoted(name)
+}
+
+/// [`parse_key_name`] on a name whose quoting is already removed.
+fn parse_key_name_unquoted(name: &str) -> Option<(KeyCode, KeyModifiers)> {
 
     // tmux mouse keys (WheelUpPane, C-MouseDown1Status, ...): see mouse_keys.
     if let Some(key) = crate::mouse_keys::parse(name) {
@@ -3444,7 +3497,17 @@ pub fn parse_key_name(name: &str) -> Option<(KeyCode, KeyModifiers)> {
                 if mods.contains(KeyModifiers::SHIFT) {
                     return Some((KeyCode::Char(map_key_case(c, true)), mods.difference(KeyModifiers::SHIFT)));
                 }
-                return Some((KeyCode::Char(map_key_case(c, false)), mods));
+                // Only Ctrl folds the case: a terminal sends the same control
+                // character for Ctrl+a and Ctrl+Shift+a, so C-A has always
+                // meant C-a here. Alt has no such fold. tmux keeps the case of
+                // the key after the modifiers (key_string_lookup_string), and
+                // Alt+Shift+C arrives as ESC C, so M-C and M-c are two keys
+                // (issue #1178). Lowercasing M-C bound it to Alt+c and let a
+                // later M-c replace it.
+                if mods.contains(KeyModifiers::CONTROL) {
+                    return Some((KeyCode::Char(map_key_case(c, false)), mods));
+                }
+                return Some((KeyCode::Char(c), mods));
             }
         }
         // Unrecognized key after modifiers — fall through
@@ -5218,6 +5281,14 @@ mod test_issue823_quote_escapes;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1014_user_keys_lines.rs"]
 mod test_issue1014_user_keys_lines;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1178_alt_key_case.rs"]
+mod tests_issue1178_alt_key_case;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1179_key_word_quotes.rs"]
+mod tests_issue1179_key_word_quotes;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1118_key_name_backslash.rs"]
