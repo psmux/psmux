@@ -147,7 +147,13 @@ Check "p2 session prefix" (S p2 prefix) "C-q"
 Check "pr prefix unaffected by p2" (S pr prefix) "C-a"
 P set -g -t pr status-right PRGLOBAL | Out-Null
 $p2r = G p2 status-right
-if ($p2r -cne "PRGLOBAL") { Write-Pass "set -g on pr stays in pr's server (p2 global status-right '$p2r')" } else { Write-Fail "set -g on pr reached p2" }
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    # Shared server mode (#798): pr and p2 are one server, whose one global
+    # table every session inherits from, as in tmux (options.c), so a -g write
+    # through pr is p2's global too. The session scope checks above still
+    # prove the per session tables stay apart.
+    if ($p2r -ceq "PRGLOBAL") { Write-Pass "shared server: set -g on pr is the one global table p2 reads too ('$p2r')" } else { Write-Fail "shared server: set -g on pr did not reach p2's global (p2 global status-right '$p2r')" }
+} elseif ($p2r -cne "PRGLOBAL") { Write-Pass "set -g on pr stays in pr's server (p2 global status-right '$p2r')" } else { Write-Fail "set -g on pr reached p2" }
 P set -u -t pr status-left | Out-Null
 P kill-server | Out-Null
 Start-Sleep -Milliseconds 800
