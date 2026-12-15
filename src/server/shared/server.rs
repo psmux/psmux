@@ -758,6 +758,18 @@ fn run(ns: Option<String>) -> ! {
     let _ = crate::format::JOB_CONTEXT.set(capture_job_context);
     #[cfg(windows)]
     crate::platform::mouse_inject::SERVER_PROCESS.store(true, Ordering::Relaxed);
+    // copied from server/mod.rs run_server (4681f566): every pane parser of
+    // this server reads a C0 control the inbox conhost sends as the one
+    // column cell it is (#972), and on Windows 10 a C1 control too and its
+    // CSI 25 l / h cursor writes. Unset, a shared server's panes ran SI as a
+    // control and a repaint landed a column short.
+    #[cfg(windows)]
+    vt100::set_conhost_c0_cells_default(!crate::input::pane_host_is_supplied());
+    #[cfg(windows)]
+    vt100::set_conhost_win10_default(
+        !crate::input::pane_host_is_supplied()
+            && crate::ssh_input::windows_build_number().is_some_and(|b| b < 22000),
+    );
     let label = namespace_label(&ns);
     {
         // Log only: a caught panic ends one session (see `run_request`), and
@@ -2080,6 +2092,12 @@ fn serve_session_connection(
                 if router::opening_complete(&buf[..n]) || n == buf.len() {
                     break;
                 }
+                // A CLI run-shell waits for the handler's acknowledgement of
+                // its capability before it sends a line: decide now. The
+                // gated arm below serves it, every command line checked.
+                if router::opening_negotiates_run_shell(&buf[..n], key) {
+                    break;
+                }
             }
             Err(_) => break,
         }
@@ -2320,9 +2338,14 @@ fn serve_gated(
         };
         if !pending.is_empty() {
             let text = String::from_utf8_lossy(&pending).trim().to_string();
+            // The header lines of a CLI run-shell (session.rs
+            // send_run_shell_with_response): an optional TARGET, then
+            // CLIENT_CWD, which the handler reads only after a negotiated
+            // AUTH and which is not a command.
             let pass = index < checked
                 || text.is_empty()
-                || (index == 1 && text.starts_with("TARGET "));
+                || (index == 1 && text.starts_with("TARGET "))
+                || ((index == 1 || index == 2) && text.starts_with("CLIENT_CWD "));
             if !pass {
                 if let Some(name) = refused_line(globals, sid, &text, &aliases) {
                     if let Ok(mut slot) = refusal.lock() {
