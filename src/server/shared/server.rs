@@ -2398,6 +2398,12 @@ fn serve_gated(
         refuse(outer, &Outcome::Failed("server error".to_string()), checked);
         return;
     };
+    // A clone is a new, inheritable socket handle (as connection.rs notes at
+    // its clone sites): a job the handler starts (run-shell) inherited the
+    // client's socket and held the connection open past a kill-server, so
+    // the CLI waited for that job instead of seeing its reply lost.
+    clear_inherit_socket(&to_client);
+    clear_inherit_socket(&from_handler);
     {
         let key = key.to_string();
         let aliases = aliases.clone();
@@ -2511,6 +2517,7 @@ fn refuse(stream: std::net::TcpStream, outcome: &Outcome, opening_lines: usize) 
         Ok(s) => s,
         Err(_) => return,
     };
+    clear_inherit_socket(&w);
     let mut r = io::BufReader::new(stream);
     let mut line = String::new();
     for _ in 0..opening_lines {
@@ -2729,6 +2736,7 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
         Ok(s) => s,
         Err(_) => return,
     };
+    clear_inherit_socket(&w);
     let mut r = io::BufReader::new(stream);
     let mut line = String::new();
     if r.read_line(&mut line).is_err() {
