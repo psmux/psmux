@@ -1405,6 +1405,33 @@ fn current_identity(globals: &Globals, sid: usize, fallback: &Arc<Vec<(String, S
 /// Why a command line arriving for session `sid` is not run, if it is not:
 /// a command the shared server does not run (`router`). A move naming another
 /// session of the server is served since round 23 (`across`).
+/// The default mode's refusal (connection.rs new-session arm,
+/// `reserved_session_name_error`) of the first `new-session -s NAME` in
+/// `line` whose name this server's namespace cannot keep (discussion #844).
+fn reserved_new_session_name(line: &str) -> Option<String> {
+    let ns = crate::server::server_namespace();
+    for part in crate::config::split_chained_commands_pub(line.trim()) {
+        let words = crate::commands::parse_command_line(&part);
+        if !matches!(words.first().map(String::as_str), Some("new-session" | "new")) {
+            continue;
+        }
+        let mut i = 1;
+        while i < words.len() {
+            let name = if words[i] == "-s" {
+                i += 1;
+                words.get(i).cloned()
+            } else {
+                words[i].strip_prefix("-s").filter(|v| !v.is_empty()).map(str::to_string)
+            };
+            if let Some(msg) = name.and_then(|n| crate::session::reserved_session_name_error(ns.as_deref(), &n)) {
+                return Some(msg);
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 fn refused_line(_globals: &Globals, _sid: usize, line: &str, aliases: &Aliases) -> Option<String> {
     router::first_unsupported_aliased(line, |name| alias_of(aliases, name))
 }
@@ -2357,7 +2384,13 @@ fn serve_session_connection(
                 None => (tx, aliases, sid, identity.clone()),
             };
             match refused_line(globals, sid, &line, &aliases) {
-                Some(name) => refuse(stream, &Outcome::Unsupported(name), lines),
+                // r27 (discussion #844): a new-session this listener does not
+                // serve still refuses a name the namespace's registry cannot
+                // keep with the default mode's message, not as unknown.
+                Some(name) => match reserved_new_session_name(&line) {
+                    Some(msg) => refuse(stream, &Outcome::Failed(msg), lines),
+                    None => refuse(stream, &Outcome::Unsupported(name), lines),
+                },
                 None => {
                     note_group_kill_line(globals, sid, &line);
                     apply_global_writes(&line, sid, globals);
