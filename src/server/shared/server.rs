@@ -1614,6 +1614,45 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
             return Ok(Flow::EndSession);
         }
     }
+    // copied from run_server (server/mod.rs at 4681f566, "Subscription
+    // check"), r27: a -CC client's refresh-client -B subscriptions are
+    // expanded at most once a second each and %subscription-changed sent
+    // when a value changed, as in the default mode.
+    if !app.control_clients.is_empty() {
+        let now_sub = Instant::now();
+        let mut to_check: Vec<(u64, String, String, String)> = Vec::new();
+        for client in app.control_clients.values_mut() {
+            if client.subscriptions.is_empty() {
+                continue;
+            }
+            let sub_names: Vec<String> = client.subscriptions.keys().cloned().collect();
+            for name in sub_names {
+                if let Some(last) = client.subscription_last_check.get(&name) {
+                    if now_sub.duration_since(*last).as_secs() < 1 {
+                        continue;
+                    }
+                }
+                client.subscription_last_check.insert(name.clone(), now_sub);
+                let (target, format) = client.subscriptions[&name].clone();
+                to_check.push((client.client_id, name, target, format));
+            }
+        }
+        let mut sub_notifs: Vec<(u64, crate::types::ControlNotification)> = Vec::new();
+        for (cid, name, target, format) in &to_check {
+            let Some(mut last) = app.control_clients.get_mut(cid)
+                .map(|cc| std::mem::take(&mut cc.subscription_values)) else { continue };
+            let notifs = check_subscription(app, &mut last, name, target, format);
+            if let Some(cc) = app.control_clients.get_mut(cid) {
+                cc.subscription_values = last;
+            }
+            sub_notifs.extend(notifs.into_iter().map(|n| (*cid, n)));
+        }
+        for (cid, notif) in sub_notifs {
+            if let Some(cc) = app.control_clients.get(&cid) {
+                let _ = cc.notification_tx.send(notif);
+            }
+        }
+    }
     // The push (copied, sent to this session's clients only).
     if (!lp.clients.is_empty() || !lp.viewers.is_empty())
         && (lp.state_dirty || lp.meta_dirty)
@@ -2242,12 +2281,19 @@ where
 /// panicked half way through a change, so its own panic must not take the
 /// loop, and the other sessions, with it.
 fn end_session_guarded(s: Session, last: bool, pid: u32) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || end_session(s, last, pid)));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || end_session(s, last, pid, None)));
+}
+
+/// `end_session_guarded` for the server's own end (kill-server): a control
+/// client hears `%exit server exited`, as run_server's shutdown says it
+/// (server/mod.rs, #825), not the bare `%exit` of a session that ended.
+fn end_session_server_exit_guarded(s: Session, pid: u32) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || end_session(s, false, pid, Some("server exited"))));
 }
 
 /// End one session: its registry files first (so nothing new reaches it),
 /// its clients detached, its panes killed, its listener closed.
-fn end_session(mut s: Session, last: bool, pid: u32) {
+fn end_session(mut s: Session, last: bool, pid: u32, exit_reason: Option<&str>) {
     if last {
         // The orphan reaper must never see this process claimed by the data
         // dir with no `.port` naming it (run_server's shutdown order, #686).
@@ -2261,7 +2307,7 @@ fn end_session(mut s: Session, last: bool, pid: u32) {
     // Control clients of the session: `%exit`, as run_server's exit-empty
     // and kill-server paths send it, then a moment for the writers to flush.
     if !s.app.control_clients.is_empty() {
-        control::emit_notification(&s.app, crate::types::ControlNotification::Exit { reason: None });
+        control::emit_notification(&s.app, crate::types::ControlNotification::Exit { reason: exit_reason.map(str::to_string) });
         std::thread::sleep(Duration::from_millis(80));
         s.app.control_clients.clear();
     }
@@ -2292,7 +2338,7 @@ fn shutdown(
     let all: Vec<usize> = sessions.keys().copied().collect();
     for sid in all {
         if let Some(s) = sessions.remove(&sid) {
-            end_session_guarded(s, false, pid);
+            end_session_server_exit_guarded(s, pid);
         }
     }
     if let Some(all) = scoped_all {
