@@ -48,6 +48,44 @@ pub(crate) fn in_shared_server() -> bool {
     IN_SHARED_SERVER.load(Ordering::Relaxed)
 }
 
+/// Set once a session of this server has run the startup config's commands
+/// (`start_startup_config_job`). tmux runs the config once, when the server
+/// starts, so only the first session made keeps and runs them.
+static STARTUP_CONFIG_RAN: AtomicBool = AtomicBool::new(false);
+
+/// True inside the shared server until a session has run the startup
+/// config's commands (see `shared::startup_config_keeps_commands`).
+pub(crate) fn startup_config_pending() -> bool {
+    in_shared_server() && !STARTUP_CONFIG_RAN.load(Ordering::Acquire)
+}
+
+/// Start the source job for the commands the startup config kept, as the per
+/// session server does once its first window exists (`server::mod`
+/// `start_startup_config_job`, issue #842): each command goes to this
+/// session's listener, each config line back to the loop, its warnings join
+/// `config_warnings` when it ends. Only the server's first session gets here.
+fn start_startup_config_job(app: &mut AppState) {
+    STARTUP_CONFIG_RAN.store(true, Ordering::Release);
+    let lines = std::mem::take(&mut app.startup_source_lines);
+    if lines.is_empty() {
+        return;
+    }
+    if let (Some(port), Some(tx)) = (app.control_port, app.control_tx.clone()) {
+        if crate::server::source_job::spawn_source_job(
+            port,
+            app.session_key.clone(),
+            tx,
+            lines,
+            Vec::new(),
+            Vec::new(),
+            None,
+            crate::server::source_job::SourceJobKind::Startup,
+        ) {
+            app.source_jobs_running += 1;
+        }
+    }
+}
+
 thread_local! {
     static ON_LOOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1939,6 +1977,9 @@ fn set_up_session(
 
     crate::util::merge_session_env_into_app(app, &args.env);
     crate::config::populate_default_bindings(app);
+    // The first session of the server keeps the config's commands for a
+    // source job (tmux runs the config once, at server start).
+    let runs_startup_config = startup_config_pending();
     load_config(app);
     // The server wide writes made so far (set -g, setenv -g, set-hook -g,
     // bind): tmux keeps them once per server, so a new session has them
@@ -1970,11 +2011,20 @@ fn set_up_session(
     } else {
         create_window(pty_system, app, args.command.as_deref(), args.start_dir.as_deref(), false)
     };
-    created.map_err(|e| format!("create window failed: {e}"))?;
+    if let Err(e) = created {
+        // As the per session server does when its first window fails (#370):
+        // the report the CLI points the user at, under this session's base.
+        #[cfg(windows)]
+        crate::server::write_startup_error_log(&e, base);
+        return Err(format!("create window failed: {e}"));
+    }
     resize_all_panes(app);
     apply_initial_window_name(app, args.window_name.as_deref());
     crate::commands::fire_hooks(app, "client-attached");
     crate::commands::fire_hooks(app, "session-created");
+    if runs_startup_config {
+        start_startup_config_job(app);
+    }
     Ok(mark)
 }
 

@@ -26,7 +26,6 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::SuspendClient => "suspend-client",
         CtrlReq::RefreshClient => "refresh-client",
         CtrlReq::SetClientIgnoreSize(..) => "refresh-client -f",
-        CtrlReq::ConfigWarnings(..) => "show-messages",
         CtrlReq::ShowWindowOptions(..) => "show-window-options",
         CtrlReq::ShowPromptHistory(..) => "show-prompt-history",
         CtrlReq::ClearPromptHistory => "clear-prompt-history",

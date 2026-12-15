@@ -431,13 +431,18 @@ pub fn load_config(app: &mut AppState) {
 
 /// Parse the startup config's text (load_config): from its first command on,
 /// its lines are kept in `app.startup_source_lines` for the source job,
-/// except on a warm standby, which keeps nothing, and in the shared server
-/// (#798), which runs no source job yet: there the config is read as before,
-/// its options applied and its run-shell started in place. The shared server
-/// is the process started with SHARED_SERVER_ARG, as its own gate tells it.
+/// except on a warm standby, which keeps nothing. The shared server (#798)
+/// keeps them for its first session only, which runs them in a source job as
+/// a per session server does; for every later session the config is read as
+/// before, its options applied and its run-shell started in place. The shared
+/// server is the process started with SHARED_SERVER_ARG, as its own gate
+/// tells it.
 fn parse_startup_config(app: &mut AppState, content: &str) {
     let shared_server = std::env::args().any(|a| a == crate::server::shared::SHARED_SERVER_ARG);
-    if app.is_warm_server() || shared_server {
+    // The shared server's first session keeps the commands like a per session
+    // server, as tmux runs the config once when the server starts (#798).
+    let shared_in_place = shared_server && !crate::server::shared::startup_config_keeps_commands();
+    if app.is_warm_server() || shared_in_place {
         parse_config_content(app, content);
     } else {
         app.startup_source_lines = parse_keeping_commands(app, |app| parse_config_content(app, content));

@@ -3655,6 +3655,12 @@ pub(crate) fn dispatch(
                         meta_dirty = true;
                     }
                 }
+                // copied from run_server (the ConfigWarnings arm): the shared
+                // CLI asks the session it made for the warnings of the config
+                // load, as the per session client does (#370, #706).
+                CtrlReq::ConfigWarnings(resp) => {
+                    let _ = resp.send(crate::server::config_warnings_reply(&app.config_warnings));
+                }
                 // copied from run_server (server/mod.rs at 2014b9e8).
                 CtrlReq::ListCommands(args, resp) => {
                     // An unknown or ambiguous command is the command's error.

@@ -182,9 +182,15 @@ fn stdio_not_inheritable() {}
 
 /// The namespace's live shared server, started if there is none.
 fn ensure_server(ns: Option<&str>) -> Result<Marker, String> {
+    ensure_server_started(ns).map(|(m, _)| m)
+}
+
+/// `ensure_server`, and whether this call started the server (it read the
+/// startup config then, so its warnings are this client's to print).
+fn ensure_server_started(ns: Option<&str>) -> Result<(Marker, bool), String> {
     if let Some(m) = registry::live_marker(ns) {
         if ping(&m) {
-            return Ok(m);
+            return Ok((m, false));
         }
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
@@ -214,7 +220,7 @@ fn ensure_server(ns: Option<&str>) -> Result<Marker, String> {
     while Instant::now() < deadline {
         if let Some(m) = registry::live_marker(ns) {
             if ping(&m) {
-                return Ok(m);
+                return Ok((m, true));
             }
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -395,7 +401,12 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
     }
     let mut args = parsed.args;
     args.cwd = std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned());
-    let marker = match ensure_server(ns) {
+    let attempt_start_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let requested = args.name.clone().filter(|n| !n.is_empty());
+    let (marker, started) = match ensure_server_started(ns) {
         Ok(m) => m,
         Err(e) => fail(&format!("psmux: {e}")),
     };
@@ -408,7 +419,7 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
     lines.push("end".to_string());
     let reply = match control_request(&marker, &lines) {
         Ok(r) => r,
-        Err(e) => fail(&e),
+        Err(e) => fail_new_session(ns, requested.as_deref(), &e, attempt_start_epoch),
     };
     let mut name = String::new();
     let mut printed = String::new();
@@ -422,6 +433,12 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
         printed.push_str(l);
         printed.push('\n');
     }
+    // The client that started the server prints its config warnings, as the
+    // per session client does for the server it starts (#370): tmux reads
+    // the config when the server starts, so a later session has none new.
+    if started && !name.is_empty() {
+        print_config_warnings(&session_base(ns, &name));
+    }
     if !printed.is_empty() {
         print!("{}", printed);
         let _ = io::stdout().flush();
@@ -430,6 +447,49 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
         std::process::exit(0);
     }
     attach(ns, &name, control);
+}
+
+/// A failed `new-session`. A first window that could not start wrote its
+/// reason to `server-startup.log` under the session's base, as the per
+/// session server does, and then the message has the per session client's
+/// shape (#370): the session, the reason, and where the full report is.
+/// Anything else is the server's message as it was.
+fn fail_new_session(ns: Option<&str>, name: Option<&str>, err: &str, since_epoch: u64) -> ! {
+    if let Some(name) = name {
+        if let Some((reason, log_path)) = crate::server::read_fresh_startup_error(since_epoch, &session_base(ns, name)) {
+            let _ = io::stdout().flush();
+            eprintln!("psmux: failed to create session '{}'", name);
+            eprintln!("psmux: {}", reason);
+            eprintln!("psmux: full startup diagnostics in {}", log_path);
+            std::process::exit(1);
+        }
+    }
+    fail(err)
+}
+
+/// Ask the session at `base` for the warnings of its config load and print
+/// them the way the per session client does (main.rs
+/// `surface_config_warnings`).
+fn print_config_warnings(base: &str) {
+    let Some(port) = std::fs::read_to_string(crate::paths::port_file(base))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+    else {
+        return;
+    };
+    let Ok(key) = crate::session::read_session_key(base) else { return };
+    let Ok(reply) = crate::session::exchange_on_port(port, &key, None, "__config-warnings\n", Some(Duration::from_secs(5))) else {
+        return;
+    };
+    let Some(warnings) = crate::server::parse_config_warnings_reply(&reply) else { return };
+    if warnings.is_empty() {
+        return;
+    }
+    let _ = io::stdout().flush();
+    eprintln!("psmux: {} config warning(s):", warnings.len());
+    for w in &warnings {
+        eprintln!("psmux:   {}", w);
+    }
 }
 
 /// A `psmux server -s NAME ...` process started while the switch says shared

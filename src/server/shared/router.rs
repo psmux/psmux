@@ -149,11 +149,18 @@ pub const SUPPORTED: &[&str] = &[
     "customize-navigate", "customize-edit", "customize-edit-update",
     "customize-edit-confirm", "customize-edit-cancel",
     "customize-reset-default", "customize-filter",
+    // the client that made a session asks it for its config warnings (#370)
+    "__config-warnings",
 ];
 
-/// True when `name` is a command the step 2 shared server runs.
+/// True when `name` is a command the step 2 shared server runs: listed, or
+/// another name of a listed command. The per session CLI and handler take
+/// every spelling `cli::full_command_name` resolves (tmux's aliases and the
+/// psmux ones, `show-option` for `show-options`, #586), so the shared server
+/// takes them too instead of refusing a spelling the list does not repeat.
 pub fn is_supported(name: &str) -> bool {
     SUPPORTED.contains(&name)
+        || crate::cli::full_command_name(name).is_some_and(|full| SUPPORTED.contains(&full))
 }
 
 /// The first command of a command line (or of a `;` list) the shared server
