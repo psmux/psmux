@@ -175,7 +175,7 @@ try {
     P new-session -d -s $S | Out-Null
     $null = Ask "${S}:0"
     $standby = @()
-    for ($i = 0; $i -lt 120 -and $standby.Count -eq 0; $i++) {
+    for ($i = 0; $i -lt 120 -and $standby.Count -eq 0 -and $env:PSMUX_SERVER_MODE -ne 'shared'; $i++) {
         $standby = @(Get-CimInstance Win32_Process -Filter "Name = 'psmux.exe'" -EA SilentlyContinue |
             Where-Object { $_.CommandLine -and $_.CommandLine.Contains($NS) -and $_.CommandLine.Contains('__warm__') } |
             ForEach-Object ProcessId)
@@ -193,7 +193,14 @@ try {
     # A claim leaves no server of the new name: the standby became it.
     $own = @(Get-CimInstance Win32_Process -Filter "Name = 'psmux.exe'" -EA SilentlyContinue |
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($NS) -and $_.CommandLine -match " -s ${S}2( |$)" })
+    # Shared server mode (#798) has no __warm__ standby: the session joins the
+    # namespace's one server, so only the claim check is skipped there; the
+    # checks on the new session's windows and directory run in both modes.
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        Write-Host "  [SKIP] new-session claimed the standby server: shared server mode has no __warm__ standby (one server per namespace, #798)" -ForegroundColor DarkYellow
+    } else {
     Check ($standby.Count -gt 0 -and $own.Count -eq 0) "new-session claimed the standby server" "no claim (standby: $($standby.Count), servers of its own: $($own.Count))"
+    }
     $got = Ask "${S}2:0"
     Check ($got -eq 'none') "the claimed session's first window has no env function" "the claimed session's first window: $got"
     # A file only that directory holds: a short (8.3) and a long spelling of
