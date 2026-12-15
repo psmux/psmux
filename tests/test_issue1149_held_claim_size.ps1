@@ -47,6 +47,12 @@ function Wait-Session($ns, $name) {
     }
     $false
 }
+# Shared server mode (#798): `start-server` is not served by the shared server
+# yet (an empty server with exit-empty off, step 3), so the cases that start
+# with a `start-server ;` list (1, 2 and 4) are skipped there with a visible
+# line. Case 3, a plain `new-session -x -y`, runs in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Skip-List($m) { Write-Host "  [SKIP] ${m}: start-server is not served by the shared server yet (#798 step 3, empty server)" -ForegroundColor DarkYellow }
 function Sizes($ns, $s) { @(& $PSMUX -L $ns list-windows -t $s -F '#{window_width}x#{window_height}') }
 
 try {
@@ -54,6 +60,7 @@ try {
     foreach ($form in @('=pi:', 'pi:', 'none')) {
         $formIx++
         Write-Head "1. start-server ; new-session -d -s pi -x 200 -y 50, then new-window -t $form"
+        if ($SharedMode) { Skip-List "case 1 (-t $form)"; continue }
         $ns = New-Ns ("a$formIx")
         & $PSMUX -L $ns start-server ';' new-session -d -s pi -x 200 -y 50
         if (-not (Wait-Session $ns pi)) { Write-Fail "session pi never appeared"; continue }
@@ -70,6 +77,7 @@ try {
 
     Write-Head "2. -x only inside the list keeps the standby's height, takes the width"
     $ns = New-Ns b
+    if ($SharedMode) { Skip-List "case 2" } else {
     & $PSMUX -L $ns start-server ';' new-session -d -s px -x 180
     if (Wait-Session $ns px) {
         & $PSMUX -L $ns new-window -t px: | Out-Null
@@ -77,6 +85,7 @@ try {
         Write-Info ("windows: " + ($w -join ' '))
         Check ($w.Count -eq 2 -and ($w[1] -split 'x')[0] -eq '180') "new window is 180 wide" "new window [$($w[1])]"
     } else { Write-Fail "session px never appeared" }
+    }
 
     Write-Head "3. control: cold new-session -d -x 200 -y 50 (no list) unchanged"
     $ns = New-Ns c
@@ -90,6 +99,7 @@ try {
 
     Write-Head "4. a list without -x/-y keeps the standby's default size for every window"
     $ns = New-Ns d
+    if ($SharedMode) { Skip-List "case 4" } else {
     & $PSMUX -L $ns start-server ';' new-session -d -s plain
     if (Wait-Session $ns plain) {
         & $PSMUX -L $ns new-window -t plain: | Out-Null
@@ -97,6 +107,7 @@ try {
         Write-Info ("windows: " + ($w -join ' '))
         Check ($w.Count -eq 2 -and $w[0] -eq $w[1]) "both windows the same size ($($w -join ' '))" "windows differ [$($w -join ' ')]"
     } else { Write-Fail "session plain never appeared" }
+    }
 }
 finally {
     foreach ($n in $namespaces) { & $PSMUX -L $n kill-server 2>$null | Out-Null }

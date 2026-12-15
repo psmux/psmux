@@ -12,6 +12,10 @@ $SESSION = "test_issue245"
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $script:TestsPassed = 0
 $script:TestsFailed = 0
+# Shared server mode (#798): one server per namespace reads its config only
+# when it starts, as tmux does (server-client.c:2918), and globals are one per
+# server. A case that needs its own config file gets its own -L namespace.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
 
 function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }
@@ -115,16 +119,18 @@ else { Write-Fail "Expected 'on' after set -u, got '$v'" }
 # === TEST 7: Config file directive ===
 Write-Host "`n[Test 7] mouse-selection from psmux.conf" -ForegroundColor Yellow
 $conf = "$env:TEMP\psmux_test_245.conf"
+# Shared mode: a namespace of its own, so this config starts its own server.
+$cfgL = if ($script:SharedMode) { @('-L', "i245cfg$PID") } else { @() }
 "set -g mouse-selection off`n" | Set-Content -Path $conf -Encoding UTF8
-& $PSMUX kill-session -t "issue245_cfg" 2>&1 | Out-Null
+& $PSMUX @cfgL kill-session -t "issue245_cfg" 2>&1 | Out-Null
 Remove-Item "$psmuxDir\issue245_cfg.*" -Force -EA SilentlyContinue
 $env:PSMUX_CONFIG_FILE = $conf
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s","issue245_cfg","-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($cfgL) + @("new-session","-s","issue245_cfg","-d")) -WindowStyle Hidden
 Start-Sleep -Seconds 3
 $env:PSMUX_CONFIG_FILE = $null
-& $PSMUX has-session -t "issue245_cfg" 2>$null
+& $PSMUX @cfgL has-session -t "issue245_cfg" 2>$null
 if ($LASTEXITCODE -eq 0) {
-    $v = (& $PSMUX show-options -g -v "mouse-selection" -t "issue245_cfg" 2>&1 | Out-String).Trim()
+    $v = (& $PSMUX @cfgL show-options -g -v "mouse-selection" -t "issue245_cfg" 2>&1 | Out-String).Trim()
     if ($v -eq "off") { Write-Pass "Config 'set -g mouse-selection off' applied at startup" }
     else { Write-Fail "Expected 'off' from config, got '$v'" }
 } else {
@@ -133,13 +139,14 @@ if ($LASTEXITCODE -eq 0) {
 
 # Test source-file reload
 "set -g mouse-selection on`n" | Set-Content -Path $conf -Encoding UTF8
-& $PSMUX source-file -t "issue245_cfg" $conf 2>&1 | Out-Null
+& $PSMUX @cfgL source-file -t "issue245_cfg" $conf 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
-$v = (& $PSMUX show-options -g -v "mouse-selection" -t "issue245_cfg" 2>&1 | Out-String).Trim()
+$v = (& $PSMUX @cfgL show-options -g -v "mouse-selection" -t "issue245_cfg" 2>&1 | Out-String).Trim()
 if ($v -eq "on") { Write-Pass "source-file reloads mouse-selection value" }
 else { Write-Fail "After source-file reload expected 'on', got '$v'" }
 
-& $PSMUX kill-session -t "issue245_cfg" 2>&1 | Out-Null
+& $PSMUX @cfgL kill-session -t "issue245_cfg" 2>&1 | Out-Null
+if ($script:SharedMode) { & $PSMUX @cfgL kill-server 2>&1 | Out-Null }
 Remove-Item $conf -Force -EA SilentlyContinue
 
 # === TEST 8: Edge case - bad value treated as off ---

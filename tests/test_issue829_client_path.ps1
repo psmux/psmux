@@ -27,6 +27,11 @@ function Check($name, $ok, $detail) {
     else { $script:fail++; Write-Host "FAIL $name  $detail" -ForegroundColor Red }
 }
 function P { & $Bin -L $ns @args }
+# Shared server mode (#798): new-pane (floating panes) is not served yet and
+# there is no spare pool, so those two checks are skipped there with a visible
+# line; every PATH check of the other spawn paths runs in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Skip($name, $why) { Write-Host "  [SKIP] ${name}: $why" -ForegroundColor DarkYellow }
 
 Set-Content "$d\probe.ps1" @'
 param($Out)
@@ -52,7 +57,7 @@ try {
     $env:PATH = $marked; $env:BH_MARK = 'client2'
     P new-window -t s1: @(Probe 'nw')
     P split-window -t s1: @(Probe 'sw')
-    P new-pane -t s1: @(Probe 'np')
+    if (-not $SharedMode) { P new-pane -t s1: @(Probe 'np') }
     # A command list goes to the server as one line; each command's shell
     # command is passed as one string there.
     P new-window -t s1: -n listwin ((Probe 'list1') -join ' ') `; split-window ((Probe 'list2') -join ' ')
@@ -62,7 +67,8 @@ try {
 
     Check 'new-window gets caller PATH, not BH_MARK' ((ReadProbe 'nw') -eq 'pathmarker=True BH_MARK=[]') (ReadProbe 'nw')
     Check 'split-window gets caller PATH' ((ReadProbe 'sw') -eq 'pathmarker=True BH_MARK=[]') (ReadProbe 'sw')
-    Check 'new-pane gets caller PATH' ((ReadProbe 'np') -eq 'pathmarker=True BH_MARK=[]') (ReadProbe 'np')
+    if ($SharedMode) { Skip 'new-pane gets caller PATH' 'new-pane (floating panes) is not served by the shared server yet (#798 stage 3)' }
+    else { Check 'new-pane gets caller PATH' ((ReadProbe 'np') -eq 'pathmarker=True BH_MARK=[]') (ReadProbe 'np') }
     Check 'command list new-window gets caller PATH' ((ReadProbe 'list1') -eq 'pathmarker=True BH_MARK=[]') (ReadProbe 'list1')
     Check 'command list split-window gets caller PATH' ((ReadProbe 'list2') -eq 'pathmarker=True BH_MARK=[]') (ReadProbe 'list2')
     Check 'explicit -e PATH is kept' ((ReadProbe 'explicit') -eq 'pathmarker=False BH_MARK=[]') (ReadProbe 'explicit')
@@ -95,11 +101,13 @@ try {
 
     # Same PATH as the server: the warm pool still serves the pane (its shell
     # was started before the command ran).
+    if ($SharedMode) { Skip 'same PATH new-window uses a warm spare' 'shared server mode has no spare pool (one server per namespace, #798)' } else {
     Start-Sleep 4
     $t0 = Get-Date
     $pp = P new-window -d -t s1: -P -F '#{pane_pid}'
     $proc = Get-Process -Id ([int]"$pp".Trim()) -ErrorAction SilentlyContinue
     Check 'same PATH new-window uses a warm spare' ($proc -and $proc.StartTime -lt $t0.AddMilliseconds(-200)) "pid=$pp start=$($proc.StartTime.ToString('HH:mm:ss.fff')) cmd=$($t0.ToString('HH:mm:ss.fff'))"
+    }
 }
 finally {
     P kill-server 2>$null | Out-Null

@@ -185,7 +185,16 @@ try {
     & $psmux -L $namespace set-option -gt $targetSession pane-border-indicators arrows 2>&1 | Out-Null
     $sourceValue = (& $psmux -L $namespace show-options -t $session -g -v pane-border-indicators).Trim()
     $targetValue = (& $psmux -L $namespace show-options -t $targetSession -g -v pane-border-indicators).Trim()
-    if ($sourceValue -ne "colour" -or $targetValue -ne "arrows") {
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        # Shared server mode (#798): both sessions live in one server, and -g
+        # names the server's one global table whatever -t says, as in tmux
+        # (options.c:1046), so the source session sees the value too. Reset it
+        # so the rejection checks below start from the default again.
+        if ($sourceValue -ne "arrows" -or $targetValue -ne "arrows") {
+            throw "Shared server: set -gt did not reach the one global table (source='$sourceValue', target='$targetValue')"
+        }
+        & $psmux -L $namespace set-option -gu pane-border-indicators 2>&1 | Out-Null
+    } elseif ($sourceValue -ne "colour" -or $targetValue -ne "arrows") {
         throw "Combined target routed incorrectly (source='$sourceValue', target='$targetValue')"
     }
 

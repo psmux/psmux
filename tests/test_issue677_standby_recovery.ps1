@@ -69,6 +69,15 @@ Write-Host "`n=== Issue #677: standby recovery ===" -ForegroundColor Cyan
 Write-Info "binary: $PSMUX"
 Write-Info "namespace: $Ns  data root: $DataDir"
 
+# Shared server mode (#798): one server per namespace and no __warm__ standby,
+# so there is no standby to recover and no standby spawn lock. Every case here
+# is about that standby; the suite is skipped there with a visible line.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Host "  [SKIP] standby recovery and spawn lock (Tests 1 to 3): shared server mode has no __warm__ standby (one server per namespace, #798)" -ForegroundColor Yellow
+    Remove-Item $DataDir -Recurse -Force -EA SilentlyContinue
+    exit 0
+}
+
 # ---------------------------------------------------------------- Test 1
 # A standby that dies must come back while a server is up, with no help.
 Write-Host "`n[Test 1] a standby that dies comes back on its own" -ForegroundColor Yellow

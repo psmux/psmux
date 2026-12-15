@@ -117,6 +117,10 @@ foreach ($mc in $modeCases) {
         $want = switch ($fmt) { 'L' { $keyTable[$k][1] } 'X' { Hex "$E[27;3;$cp~" } 'U' { Hex "$E[$cp;3u" } }
         if ($parts[$i + 1] -eq $want) { Write-Pass "send-keys $($mc.n) $k -> [$want]" } else { Write-Fail "send-keys $($mc.n) $k got [$($parts[$i + 1])] want [$want]" }
     }
+    # Shared server mode (#798): one server per namespace reads only the first
+    # -f, as tmux reads its config at server start (server-client.c:2918), and
+    # extended-keys is a global option, so each mode case needs a fresh server.
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') { Kill-Ns }
 }
 Kill-Ns
 

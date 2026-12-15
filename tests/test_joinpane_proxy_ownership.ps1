@@ -37,6 +37,11 @@ function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $scri
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Fail++ }
 function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkGray }
 function Check($cond, $m) { if ($cond) { Write-Pass $m } else { Write-Fail $m } }
+# Shared mode (#798): every session of the namespace lives in one server, so
+# a joined pane simply moves inside it (tmux cmd-join-pane.c) and there is no
+# per session hosting process to end or to kill.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Write-SharedSkip($m) { Write-Host "  [SKIP] ${m}: no per session hosting process (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow }
 
 foreach ($v in 'PSMUX_SESSION_NAME','PSMUX_SESSION','PSMUX_PANE','PSMUX_TARGET_SESSION','TMUX','TMUX_PANE') { Remove-Item "Env:\$v" -EA SilentlyContinue }
 $savedDataDir = $env:PSMUX_DATA_DIR
@@ -106,7 +111,8 @@ try {
     # T drops the pane: the shell and the host process must end.
     P kill-pane -t T1:0.1 | Out-Null
     Check (Wait-Until { -not (Alive $shell) } 5000) "1.12 kill-pane in T ends the moved shell"
-    Check (Wait-Until { -not (Alive $srcPid) } 5000) "1.13 the hosting process exits once its last hosted pane is gone"
+    if ($script:SharedMode) { Write-SharedSkip "1.13 the hosting process exits once its last hosted pane is gone" }
+    else { Check (Wait-Until { -not (Alive $srcPid) } 5000) "1.13 the hosting process exits once its last hosted pane is gone" }
     P kill-session -t T1 | Out-Null
 
     # ── Case 2: kill-session on a source that still has windows ─────────────
@@ -134,12 +140,15 @@ try {
     Check (Wait-Until { -not (Alive $shell) } 5000) "2.7 the moved shell exits on 'exit'"
     Check (Wait-Until { ((P list-panes -t T2:0 -F '#{pane_pid}') -notcontains "$shell") } 5000) "2.8 T2 removes the exited pane (remain-on-exit off)"
     Check (Wait-Until { ((P show-options -gv -t T2 '@jp_exited') -join '') -eq 'yes' } 4000) "2.9 pane-exited fired in T2"
-    Check (Wait-Until { -not (Alive $srcPid) } 5000) "2.10 the hosting process exits after its hosted pane exited"
+    if ($script:SharedMode) { Write-SharedSkip "2.10 the hosting process exits after its hosted pane exited" }
+    else { Check (Wait-Until { -not (Alive $srcPid) } 5000) "2.10 the hosting process exits after its hosted pane exited" }
     P kill-session -t T2 | Out-Null
 
     # ── Case 3: the hosting process dies under the pane ─────────────────────
     Write-Host "`n[3] the host process ends: the target sees a dead pane" -ForegroundColor Cyan
-    foreach ($roe in 'on', 'off') {
+    # Ending the source server here would end the whole shared namespace.
+    if ($script:SharedMode) { Write-SharedSkip "3 killing the source session's server under a joined pane" }
+    foreach ($roe in $(if ($script:SharedMode) { @() } else { @('on', 'off') })) {
         $s = "S3$roe"; $t = "T3$roe"
         New-Pwsh $s; New-Pwsh $t
         P new-window -d -t $s | Out-Null

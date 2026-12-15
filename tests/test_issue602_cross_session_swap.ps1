@@ -45,10 +45,37 @@ Start-Sleep -Seconds 1
 $a0 = Wins xa; $b0 = Wins xb
 Write-Info "xa=[$a0] xb=[$b0]"
 
-foreach ($argv in @(
+# Shared mode (#798): both sessions live in one server, so a cross session
+# swap-window is served and really exchanges the two windows, as tmux does
+# (cmd-swap-window.c:66-77). Pin that instead of the per session refusal.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function WinName($T) { ((P display-message -p -t $T '#{window_name}') | Out-String).Trim() }
+if ($script:SharedMode) {
+    Write-Host "  [SKIP] cross session swap-window refusal: one server can swap the windows (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    foreach ($argv in @(
+            @('swap-window', '-s', 'xa:0', '-t', 'xb:0'),
+            @('swap-window', '-s', 'xa:1', '-t', 'xb:1'),
+            @('swap-window', '-s', 'xb:0', '-t', 'xa:1'))) {
+        $src = $argv[2]; $dst = $argv[4]
+        $ns0 = WinName $src; $nd0 = WinName $dst
+        $r = Run $argv
+        $ns1 = WinName $src; $nd1 = WinName $dst
+        Write-Info "$($argv -join ' '): rc=$($r.rc) out='$($r.out)' $src $ns0 -> $ns1, $dst $nd0 -> $nd1"
+        if ($r.rc -eq 0 -and $ns1 -eq $nd0 -and $nd1 -eq $ns0 -and $ns0 -ne $nd0) { Write-Pass "$($argv -join ' ') swapped the two windows (tmux parity)" }
+        else { Write-Fail "$($argv -join ' '): rc=$($r.rc) out='$($r.out)' $src $ns0 -> $ns1, $dst $nd0 -> $nd1" }
+    }
+    $n0 = WinName 'xb:0'; $n1 = WinName 'xb:1'
+    $r = Run @('swap-window', '-s', 'xb:0', '-t', 'xb:1')
+    if ($r.rc -eq 0 -and (WinName 'xb:0') -eq $n1 -and (WinName 'xb:1') -eq $n0) { Write-Pass "same session swap-window still works [$(Wins xb)]" }
+    else { Write-Fail "same session swap-window: rc=$($r.rc) out='$($r.out)' xb=[$(Wins xb)]" }
+    $r = Run @('swap-window', '-t', 'xb:0')
+    if ($r.rc -eq 0) { Write-Pass "swap-window -t xb:0 (own session) still exits 0" }
+    else { Write-Fail "swap-window -t xb:0 (own session): rc=$($r.rc) out='$($r.out)'" }
+}
+foreach ($argv in $(if ($script:SharedMode) { @() } else { @(
         @('swap-window', '-s', 'xa:0', '-t', 'xb:0'),
         @('swap-window', '-s', 'xa:1', '-t', 'xb:1'),
-        @('swap-window', '-s', 'xb:0', '-t', 'xa:1'))) {
+        @('swap-window', '-s', 'xb:0', '-t', 'xa:1')) })) {
     $r = Run $argv
     Write-Info "$($argv -join ' '): rc=$($r.rc) out='$($r.out)'"
     if ($r.rc -ne 0 -and $r.out -match 'cross-session swap-window is not supported') {
@@ -61,6 +88,7 @@ foreach ($argv in @(
 }
 
 # Control: the same command inside one session still swaps (unchanged by this fix).
+if (-not $script:SharedMode) {
 $r = Run @('swap-window', '-s', 'xb:0', '-t', 'xb:1')
 $w = Wins xb
 if ($r.rc -eq 0 -and $w -eq '0:four 1:three') { Write-Pass "same session swap-window still works [$w]" }
@@ -69,6 +97,7 @@ else { Write-Fail "same session swap-window: rc=$($r.rc) out='$($r.out)' xb=[$w]
 $r = Run @('swap-window', '-t', 'xb:0')
 if ($r.rc -eq 0) { Write-Pass "swap-window -t xb:0 (own session) still exits 0" }
 else { Write-Fail "swap-window -t xb:0 (own session): rc=$($r.rc) out='$($r.out)'" }
+}
 
 P kill-server | Out-Null
 Write-Host "`nPassed: $script:Pass  Failed: $script:Fail" -ForegroundColor Cyan

@@ -81,6 +81,20 @@ function Invoke-PrefixC {
 
 Write-Host "`n=== Issue #450 Tests ===" -ForegroundColor Cyan
 
+# Shared server mode (#798) has no spare pool, so there is no spare to kill:
+# Tests 1 to 5 are skipped there with a visible line, and prefix+c is checked
+# once to still deliver a working shell before the TUI checks of Test 6.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+if ($SharedMode) {
+    Write-Host "  [SKIP] Tests 1 to 5 (live, killed and self healed spares): shared server mode has no spare pool (one server per namespace, #798)" -ForegroundColor Yellow
+    Write-Host "`n[Shared] prefix+c delivers a working shell" -ForegroundColor Yellow
+    $r = Invoke-PrefixC
+    if ($r.Created -and $r.Prompt -and $r.Alive -and -not $r.Crash) { Write-Pass "prefix+c opened a healthy window (pane $($r.PanePid))" }
+    else { Write-Fail "prefix+c: created=$($r.Created) prompt=$($r.Prompt) alive=$($r.Alive) crash=$($r.Crash)" }
+    & $PSMUX kill-window -t "${SESSION}:$($r.Win)" 2>&1 | Out-Null
+    Start-Sleep -Seconds 2
+} else {
+
 # --- Test 1: healthy warm fast path preserved (live spare is transplanted) ---
 Write-Host "`n[Test 1] live spare is still transplanted (warm fast path)" -ForegroundColor Yellow
 $spares = Get-Spares
@@ -168,6 +182,8 @@ if ($spares.Count -ge 1) {
     & $PSMUX kill-pane -t $SESSION 2>&1 | Out-Null
     Start-Sleep -Seconds 2
 } else { Write-Fail "no spare to kill" }
+
+}
 
 # --- Test 6: Win32 TUI visual verification (session still fully functional) ---
 Write-Host "`n[Test 6] TUI verification after all the churn" -ForegroundColor Yellow

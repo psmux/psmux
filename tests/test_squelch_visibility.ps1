@@ -60,6 +60,15 @@ $ORIGINAL_CWD = (Get-Location).Path
 
 $PASS = 0; $FAIL = 0; $SKIP = 0; $TOTAL = 0
 
+# Shared server mode (#798): squelch hides the cd + cls that a warm CLAIM
+# injects into the standby's shell. The shared server has no __warm__ standby,
+# so no session is ever claimed and nothing is injected: every case here is a
+# claim, and the suite has nothing to measure in that mode.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Host "  [SKIP] squelch visibility: shared server mode has no __warm__ standby to claim, so no cd/cls is injected (one server per namespace, #798)" -ForegroundColor DarkYellow
+    exit 0
+}
+
 function Write-Pass { param([string]$msg) $script:PASS++; $script:TOTAL++; Write-Host "  [PASS] $msg" -ForegroundColor Green }
 function Write-Fail { param([string]$msg) $script:FAIL++; $script:TOTAL++; Write-Host "  [FAIL] $msg" -ForegroundColor Red }
 function Write-Skip { param([string]$msg) $script:SKIP++; Write-Host "  [SKIP] $msg" -ForegroundColor DarkYellow }

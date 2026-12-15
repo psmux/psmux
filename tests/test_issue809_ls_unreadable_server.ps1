@@ -84,6 +84,11 @@ try {
     }
 
     # A) stalled server: suspend beta's server (a PID this script started)
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        # One server hosts alpha and beta, so suspending "beta's server"
+        # stalls alpha too; a lone unreadable session server cannot exist.
+        Write-Host "  [SKIP] A) one stalled session server beside a live one: alpha and beta share one process (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    } else {
     $h = [T809.P]::OpenProcess(0x0800, $false, $pidBeta)
     if ($h -eq [IntPtr]::Zero) { throw "OpenProcess($pidBeta) failed" }
     if ([T809.P]::NtSuspendProcess($h) -ne 0) { throw "NtSuspendProcess failed" }
@@ -101,6 +106,7 @@ try {
     CheckAll 'stalled'
     [void][T809.P]::NtResumeProcess($h); $suspended = $false
     Start-Sleep -Milliseconds 300
+    }
 
     $r = Probe @('list-sessions', '-F', '#{session_name}'); Show 'resumed -F' $r
     if ($r.rc -eq 0 -and ($r.rows -join ',') -eq 'alpha,beta') { Pass "resumed: both rows again at rc 0" } else { Fail "resumed: not restored" }

@@ -50,6 +50,14 @@ function Result($name, [bool]$ok, $detail="") {
 # A plain (`pwsh -NoProfile`) prompt is `PS X:\...>` — that marks "prompt ready".
 # NoProfile keeps loads fast and load-stable so the warm-vs-cold gap is reliable.
 $PromptPat = "PS [A-Z]:\\"
+# Shared server mode (#798) has no spare pool, so `-c` always cold spawns and
+# the "is warm" timing checks are skipped there with a visible line; the
+# directory checks run in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function WarmResult($name, [bool]$ok, $detail="") {
+    if ($SharedMode) { Write-Host "  [SKIP] ${name}: shared server mode has no spare pool to reuse (one server per namespace, #798)" -ForegroundColor DarkYellow; return }
+    Result $name $ok $detail
+}
 function Wait-Prompt([int]$TimeoutMs) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
@@ -87,7 +95,7 @@ try {
     $cap = (& $Psmux -L $NS capture-pane -t probe -p 2>&1) -join "`n"
     $dirOk = $cap -match [regex]::Escape($TargetDir)
     Write-Host "    new-window -c: prompt in $($rc.Ms) ms, prompt-at-target=$dirOk" -ForegroundColor DarkGray
-    Result "new-window -c is warm (reused warm pane, <${warmThresh}ms)" ($rc.Found -and $rc.Ms -lt $warmThresh) "took $($rc.Ms)ms (cold?)"
+    WarmResult "new-window -c is warm (reused warm pane, <${warmThresh}ms)" ($rc.Found -and $rc.Ms -lt $warmThresh) "took $($rc.Ms)ms (cold?)"
     Result "new-window -c re-homed to target dir (prompt at $TargetDir)" $dirOk "prompt not at target"
 
     Start-Sleep -Milliseconds $WarmLoadMs   # let the replenished warm pane load
@@ -99,7 +107,7 @@ try {
     $scap = (& $Psmux -L $NS capture-pane -t probe -p 2>&1) -join "`n"
     $sdirOk = $scap -match [regex]::Escape($TargetDir)
     Write-Host "    split-window -c: prompt in $($rs.Ms) ms, prompt-at-target=$sdirOk" -ForegroundColor DarkGray
-    Result "split-window -c is warm (reused warm pane, <${warmThresh}ms)" ($rs.Found -and $rs.Ms -lt $warmThresh) "took $($rs.Ms)ms (cold?)"
+    WarmResult "split-window -c is warm (reused warm pane, <${warmThresh}ms)" ($rs.Found -and $rs.Ms -lt $warmThresh) "took $($rs.Ms)ms (cold?)"
     Result "split-window -c re-homed to target dir (prompt at $TargetDir)" $sdirOk "prompt not at target"
 }
 finally {

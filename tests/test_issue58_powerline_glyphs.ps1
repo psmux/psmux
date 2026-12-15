@@ -171,7 +171,7 @@ Write-Host "`n[Test 1] set-option -g status-left round-trip via dump-state (TCP 
 & $PSMUX set-option -t $SESSION -g status-left $statusStr 2>&1 | Out-Null
 Start-Sleep -Milliseconds 400
 
-$dumpJson = Send-Tcp -Session $SESSION -Command "dump-state"
+$dumpJson = Send-Tcp -Session $SESSION -Cmd "dump-state"
 if ($null -eq $dumpJson) {
     Write-Fail "dump-state TCP call returned null"
 } else {
@@ -255,7 +255,7 @@ $tenGlyphs = $glyph.ToString() * 10
 & $PSMUX set-option -t $SESSION -g status-left-length 10 2>&1 | Out-Null
 Start-Sleep -Milliseconds 400
 
-$dumpW = Send-Tcp -Session $SESSION -Command "dump-state"
+$dumpW = Send-Tcp -Session $SESSION -Cmd "dump-state"
 if ($null -ne $dumpW -and $dumpW -match '"status_left"\s*:\s*"((?:[^"\\]|\\.)*)"') {
     $storedW = [System.Text.RegularExpressions.Regex]::Unescape($matches[1])
     $count = ($storedW.ToCharArray() | Where-Object { $_ -eq $glyph }).Count

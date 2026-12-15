@@ -28,6 +28,32 @@ $pass = 0; $fail = 0
 function Result($n,$ok,$m){ if($ok){$script:pass++;Write-Host "  PASS  $n" -ForegroundColor Green}else{$script:fail++;Write-Host "  FAIL  $n ($m)" -ForegroundColor Red} }
 
 $spawned = @()
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    # Shared mode (#798): sessions are not servers; `server -s <name>` is the
+    # per session server entry and is not how a shared namespace starts. The
+    # guarantee that matters is the same: two racing creators of one name
+    # leave exactly one session of that name, like tmux's duplicate session
+    # refusal (cmd-new-session.c "duplicate session").
+    Write-Host "  [SKIP] raw 'server -s' duplicate mutex: one server per namespace, not per session (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    $ns = "dupg" + (Get-Random -Maximum 999999)
+    try {
+        $p1 = Start-Process -FilePath $PSMUX -ArgumentList '-L',$ns,'new-session','-d','-s',$name -WindowStyle Hidden -PassThru
+        $p2 = Start-Process -FilePath $PSMUX -ArgumentList '-L',$ns,'new-session','-d','-s',$name -WindowStyle Hidden -PassThru
+        $p1.WaitForExit(15000) | Out-Null; $p2.WaitForExit(15000) | Out-Null
+        Start-Sleep -Seconds 1
+        $codes = @($p1.ExitCode, $p2.ExitCode)
+        Result "exactly one racing new-session succeeds" (@($codes | Where-Object { $_ -eq 0 }).Count -eq 1) "exit codes $($codes -join ',')"
+        $ls = @(& $PSMUX -L $ns list-sessions -F '#{session_name}' 2>$null | Where-Object { $_ -eq $name })
+        Result "exactly one session of that name exists" ($ls.Count -eq 1) "found $($ls.Count)"
+    } finally {
+        & $PSMUX -L $ns kill-server 2>&1 | Out-Null
+        Start-Sleep -Milliseconds 500
+        Remove-Item -Recurse -Force $tmpHome -EA SilentlyContinue
+    }
+    Write-Host ""
+    Write-Host "no-duplicate-server: $pass passed, $fail failed" -ForegroundColor Cyan
+    if ($fail -gt 0) { exit 1 } else { exit 0 }
+}
 try {
     $a = Start-Process -FilePath $PSMUX -ArgumentList 'server','-s',$name -WindowStyle Hidden -PassThru
     $spawned += $a

@@ -26,6 +26,12 @@ $script:Failed = 0
 function Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:Passed++ }
 function Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Failed++ }
 function Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkGray }
+# Shared server mode (#798) has no spare pool, so every pool check (settled,
+# discarded, reserved id hand over, refill, hold) is skipped there with a
+# visible line. The command pane must still run, and pane ids must still come
+# out in creation order, in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Skip-Pool($m) { Write-Host "  [SKIP] ${m}: shared server mode has no spare pool (one server per namespace, #798)" -ForegroundColor DarkYellow }
 
 if (-not $Exe) { $Exe = (Get-Command psmux -ErrorAction SilentlyContinue).Source }
 if (-not $Exe -or -not (Test-Path $Exe)) { Write-Host "[FATAL] psmux not found" -ForegroundColor Red; exit 1 }
@@ -92,11 +98,14 @@ function Wait-File([string]$f, [int]$TimeoutMs = 20000) {
 
 try {
     Mux new-session -d -s cold -x 120 -y 30 | Out-Null
+    if ($SharedMode) { Skip-Pool "pool settled at three ready spares" }
+    else {
     if (-not (Wait-PoolSettled 40)) { Fail "the spare pool never settled at three ready spares"; throw "setup" }
     Pass "pool settled at three ready spares"
+    }
 
     foreach ($kind in @("new-window", "split-window")) {
-        if (-not (Wait-PoolSettled 30)) { Fail "$kind : pool did not settle before the creation"; continue }
+        if (-not $SharedMode -and -not (Wait-PoolSettled 30)) { Fail "$kind : pool did not settle before the creation"; continue }
         $before = (Trace-Lines).Count
         $spec = New-Marker ($kind -replace '\W', '')
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -107,6 +116,12 @@ try {
         if (-not $tmuxPane) { Fail "$kind : the command never ran"; continue }
         Info ("$kind : command running {0:F0} ms after the CLI started, TMUX_PANE={1}" -f $ms, $tmuxPane)
         Start-Sleep -Milliseconds 2500
+        if ($SharedMode) {
+            $listed = @(Mux list-panes -a -F '#{pane_id}' | ForEach-Object { "$_".Trim() })
+            if ($listed -contains $tmuxPane) { Pass "$kind : the command pane runs and its TMUX_PANE $tmuxPane is a listed pane" }
+            else { Fail "$kind : TMUX_PANE $tmuxPane is not among the panes ($($listed -join ','))" }
+            Skip-Pool "$kind : no spare discarded, reserved id hand over, one replacement, replacement waited"
+        } else {
         $new = @(Trace-Lines | Select-Object -Skip $before)
 
         $discard = @($new | Where-Object { $_ -match 'discarded (\d+) spare' })
@@ -128,6 +143,7 @@ try {
         $iRef = [array]::FindIndex([string[]]$new, [Predicate[string]]{ param($l) $l -match 'refill scheduled' })
         if ($iRef -lt 0 -or ($iRel -ge 0 -and $iRel -lt $iRef)) { Pass "$kind : the replacement waited for the new pane to start" }
         else { Fail "$kind : the replacement was scheduled while the new pane was still starting" }
+        }
 
         # The pane ids still come out in creation order: the next default shell
         # gets an id above the command pane's.

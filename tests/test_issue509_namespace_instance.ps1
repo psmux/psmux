@@ -85,9 +85,18 @@ try {
     # changed by the fix: #{pid} is legitimately the answering server's pid, and
     # #{server_instance} is the value a supervisor should poll instead.
     $distinctPids = @($pids | Sort-Object -Unique)
-    Check "#{pid} remains session-scoped (unchanged behaviour)" `
-        ($distinctPids.Count -gt 1) `
-        "expected per-session pids to differ, all were '$($pids[0])'"
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        # Shared mode (#798): one server hosts every session of the namespace,
+        # so #{pid} is that one server's pid for all of them, as in tmux
+        # (format.c:552 format_cb_pid returns getpid() of the server).
+        Check "#{pid} is the one shared server's pid for every session (tmux parity, shared mode)" `
+            ($distinctPids.Count -eq 1 -and $distinctPids[0] -match '^\d+$') `
+            "expected one pid across three sessions, saw: $($pids -join ', ')"
+    } else {
+        Check "#{pid} remains session-scoped (unchanged behaviour)" `
+            ($distinctPids.Count -gt 1) `
+            "expected per-session pids to differ, all were '$($pids[0])'"
+    }
 
     # All three sessions really are one namespace, so the identity above is
     # describing a live multi-session namespace rather than a collapsed one.

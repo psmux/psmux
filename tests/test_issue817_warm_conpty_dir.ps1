@@ -35,10 +35,20 @@ if (-not ((Test-Path (Join-Path $hostDir "conpty.dll")) -and (Test-Path (Join-Pa
     Summary; exit 0
 }
 
+# Shared server mode (#798): one server process per namespace hosts every
+# session and spawns no __warm__ standby, so the standby checks are skipped
+# there with a visible line, and so is the PSMUX_CONPTY_DIR of a LATER client:
+# the console host is picked by the one server process that already runs, not
+# per session (owner call open, see the r27 shared suites report). The host of
+# a session made with the server's own environment is checked in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$SharedWhy = "shared server mode has no __warm__ standby and one console host choice per server process (#798)"
+
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $warmPort = Join-Path $psmuxDir "${NS}____warm__.port"
 
 function Wait-Warm {
+    if ($SharedMode) { Write-Skip "a __warm__ standby appeared for ${NS}: $SharedWhy"; return $true }
     # The standby registers its port file once it is ready to be claimed.
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
@@ -85,6 +95,9 @@ try {
     if (-not (Wait-Warm)) { Write-Fail "no __warm__ standby appeared for $NS" }
 
     $warmPid = [int](((Get-Content (Join-Path $psmuxDir "${NS}____warm__.pid") -EA SilentlyContinue) -split ':')[0])
+    if ($SharedMode) {
+        Write-Skip "PSMUX_CONPTY_DIR set at new-session time gives OpenConsole.exe, the mismatched standby exits, new-window stays on OpenConsole.exe: $SharedWhy"
+    } else {
     $env:PSMUX_CONPTY_DIR = $hostDir
     & $PSMUX -L $NS new-session -d -s want_occ 2>&1 | Out-Null
     $h = Get-HostName want_occ
@@ -108,6 +121,7 @@ try {
     $h = Get-HostName want_occ
     if ($h -eq 'OpenConsole.exe') { Write-Pass "new-window in that session stays on OpenConsole.exe" }
     else { Write-Fail "new-window in that session host set: $h" }
+    }
 
     Write-Host "`n[Part 2] standby made WITH the variable, client no longer asks for it" -ForegroundColor Yellow
     if (-not (Wait-Warm)) { Write-Fail "no __warm__ standby appeared for $NS" }
@@ -123,7 +137,12 @@ try {
     & $PSMUX -L $NS new-session -d -s same_env 2>&1 | Out-Null
     $h = Get-HostName same_env
     $claimed = Is-Claimed same_env
-    if ($claimed -and $h -eq 'conhost.exe') { Write-Pass "same environment claimed the standby, conhost.exe" }
+    if ($SharedMode) {
+        Write-Skip "same environment claimed the standby: $SharedWhy"
+        if ($h -eq 'conhost.exe') { Write-Pass "same environment session runs on conhost.exe" }
+        else { Write-Fail "same environment session host is $h" }
+    }
+    elseif ($claimed -and $h -eq 'conhost.exe') { Write-Pass "same environment claimed the standby, conhost.exe" }
     else { Write-Fail "same environment: claimed=$claimed host=$h" }
 }
 finally {

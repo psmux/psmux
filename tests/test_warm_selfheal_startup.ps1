@@ -28,6 +28,12 @@ $THRESHOLD_MS = 2500             # would FAIL on the ~5.4s cold/failed path
 
 function Write-Pass($m){ Write-Host "  [PASS] $m" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($m){ Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:TestsFailed++ }
+# Shared server mode (#798) never spawns a __warm__ standby, so the two checks
+# that a genuine standby came back and was claimed (Test 4) are skipped there
+# with a visible line. A forged pointer must still never break an open, and
+# every open check runs in both modes.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Write-SkipWarm($m){ Write-Host "  [SKIP] ${m}: shared server mode has no __warm__ standby (one server per namespace, #798)" -ForegroundColor DarkYellow }
 
 function Cleanup-NS {
     & $PSMUX -L $NS kill-server 2>&1 | Out-Null
@@ -153,7 +159,8 @@ try {
         # Wait for warm server to finish loading its shell.
         Start-Sleep -Seconds 5
         $t4wc = Count-LiveWarm
-        if ($t4wc -ge 1) { Write-Pass "T4 warm re-established after open#1 (count=$t4wc)" }
+        if ($SharedMode) { Write-SkipWarm "T4 warm re-established after open#1" }
+        elseif ($t4wc -ge 1) { Write-Pass "T4 warm re-established after open#1 (count=$t4wc)" }
         else { Write-Fail "T4 warm NOT re-established after open#1 (count=$t4wc)" }
 
         # open#2: must claim the new genuine warm — port equality proves it.
@@ -170,7 +177,8 @@ try {
         if ($t4r2.Ms -lt 800) { Write-Pass "T4 open#2 warm-fast ($($t4r2.Ms)ms < 800ms) -> warm respawned" }
         else { Write-Fail "T4 open#2 still cold: $($t4r2.Ms)ms >= 800ms (warm did NOT respawn)" }
 
-        if ($claimed) { Write-Pass "T4 open#2 claimed the respawned warm (port match)" }
+        if ($SharedMode) { Write-SkipWarm "T4 open#2 claimed the respawned warm (port match)" }
+        elseif ($claimed) { Write-Pass "T4 open#2 claimed the respawned warm (port match)" }
         else { Write-Fail "T4 open#2 did NOT claim warm (port mismatch: got '$t4s2Port' want '$warmPortBefore')" }
     }
 }

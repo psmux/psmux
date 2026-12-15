@@ -212,6 +212,15 @@ Write-Host "Win32 TUI VISUAL VERIFICATION" -ForegroundColor Yellow
 Write-Host ("=" * 60)
 
 . "$PSScriptRoot\tui_helper.ps1"
+# Shared server mode (#798): the TUI session below joins the same server, and
+# global options are one per server as in tmux (options.c), so test 10's
+# `set -g status off` would reach it. Put the global back to its default
+# first so the TUI session starts from a stock status, as it does on a fresh
+# server in default mode.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Info "shared server: set -gu status before the TUI session (globals are server wide, #798)"
+    & $PSMUX set-option -gu status -t $SESSION_NAME 2>&1 | Out-Null
+}
 $TUI_SESSION_S63 = "s63_tui_proof"
 
 $tuiOk = Launch-PsmuxWindow -Session $TUI_SESSION_S63
