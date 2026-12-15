@@ -39,6 +39,11 @@ $CFGSESS   = "test_issue619cfg"
 $PSMUX_DIR = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPROFILE\.psmux" }
 
 $script:TestsPassed = 0
+# Shared server mode (#798): one server per namespace reads its config only
+# when it starts, as tmux does (server-client.c:2918). The config file arm
+# runs in a -L namespace of its own there; $script:NsArgs is that -L.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$script:NsArgs = @()
 $script:TestsFailed = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red;   $script:TestsFailed++ }
@@ -48,7 +53,7 @@ function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor Gray }
 function Invoke-Psmux([string[]]$ArgList) {
     $so = Join-Path $env:TEMP "t619_out.txt"
     $se = Join-Path $env:TEMP "t619_err.txt"
-    $proc = Start-Process -FilePath $PSMUX -ArgumentList $ArgList -NoNewWindow -Wait -PassThru `
+    $proc = Start-Process -FilePath $PSMUX -ArgumentList (@($script:NsArgs) + @($ArgList)) -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput $so -RedirectStandardError $se
     [pscustomobject]@{
         rc  = $proc.ExitCode
@@ -97,7 +102,7 @@ function Send-TcpCommand {
 function Wait-SessionReady([string]$Name, [int]$TimeoutMs = 20000) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        & $PSMUX has-session -t $Name 2>$null
+        & $PSMUX @script:NsArgs has-session -t $Name 2>$null
         if ($LASTEXITCODE -eq 0) { return $true }
         Start-Sleep -Milliseconds 300
     }
@@ -269,8 +274,9 @@ set -su default-terminal
 set -so default-terminal screen-256color
 "@ | Set-Content -Path $conf -Encoding ASCII
 
+if ($script:SharedMode) { $script:NsArgs = @('-L', "i619ucfg$PID") }
 $env:PSMUX_CONFIG_FILE = $conf
-& $PSMUX new-session -d -s $CFGSESS
+& $PSMUX @script:NsArgs new-session -d -s $CFGSESS
 $ready = Wait-SessionReady $CFGSESS
 Remove-Item env:PSMUX_CONFIG_FILE -ErrorAction SilentlyContinue
 
@@ -291,7 +297,8 @@ if (-not $ready) {
         else { Write-Fail "config: $($c.opt) = [$v], expected [$($c.want)]" }
     }
 }
-& $PSMUX kill-session -t $CFGSESS 2>&1 | Out-Null
+& $PSMUX @script:NsArgs kill-session -t $CFGSESS 2>&1 | Out-Null
+if ($script:SharedMode) { & $PSMUX @script:NsArgs kill-server 2>&1 | Out-Null; $script:NsArgs = @() }
 
 # ---------------------------------------------------------------------------
 # Arm 7 (Layer 2, Win32 TUI): the same sequence against a REAL attached client
