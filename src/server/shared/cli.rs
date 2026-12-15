@@ -434,6 +434,15 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
         // it (command_line_error_exit, #857): the flag 0 %error block and
         // %exit on stdout, nothing on stderr. Without -C it is unchanged.
         Err(e) if control.is_some() => crate::command_line_error_exit(control_code(control), "", &e),
+        // r27 (#370): a session whose first window could not start says so
+        // as the default mode does, with the reason and the log's path.
+        Err(e) if e.starts_with("failed to create session") => {
+            let mut msg = format!("psmux: {e}");
+            if let Some(path) = crate::server::startup_error_log_path() {
+                msg.push_str(&format!("\npsmux: full startup diagnostics in {path}"));
+            }
+            fail(&msg)
+        }
         Err(e) => fail(&e),
     };
     let mut name = String::new();
