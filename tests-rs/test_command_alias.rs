@@ -282,3 +282,50 @@ fn command_string_route_does_not_expand_an_alias_twice() {
     crate::commands::execute_command_string(&mut app, "set v").unwrap();
     assert_eq!(user_option(&app, "@hit").as_deref(), Some("v"));
 }
+
+// tmux expands a command-alias before cmd_find (cmd-parse.y
+// cmd_parse_expand_alias), so an alias named like a unique prefix of a tmux
+// name (`sp` is split-window), an ambiguous one (`li`) or a tmux alias
+// (`nextl`) runs the alias, never the tmux command.
+#[test]
+fn an_alias_wins_over_a_tmux_prefix_or_alias_of_the_same_word() {
+    let mut app = app();
+    crate::config::parse_config_content(
+        &mut app,
+        "set -s command-alias[100] 'sp=set -g @sp hit'\n\
+         set -s command-alias[101] 'li=set -g @li hit'\n\
+         set -s command-alias[102] 'nextl=set -g @nextl hit'\n",
+    );
+    assert!(app.config_warnings.is_empty(), "got: {:?}", app.config_warnings);
+    assert_eq!(crate::cli::canonical_command_word("sp"), Some("split-window"));
+    crate::commands::execute_command_string(&mut app, "sp").unwrap();
+    assert_eq!(user_option(&app, "@sp").as_deref(), Some("hit"));
+    crate::commands::execute_command_string(&mut app, "li").unwrap();
+    assert_eq!(user_option(&app, "@li").as_deref(), Some("hit"));
+    crate::commands::execute_command_string(&mut app, "nextl").unwrap();
+    assert_eq!(user_option(&app, "@nextl").as_deref(), Some("hit"));
+}
+
+#[test]
+fn a_config_line_or_binding_naming_an_alias_is_not_read_as_a_prefix() {
+    let mut app = app();
+    crate::config::parse_config_content(
+        &mut app,
+        "set -s command-alias[100] 'li=set -g @li hit'\n\
+         bind -n F5 li\n\
+         li\n",
+    );
+    // `li` is ambiguous in tmux's table, but the alias claims it: neither the
+    // binding nor the line is refused as an ambiguous command.
+    assert!(
+        !app.config_warnings.iter().any(|w| w.contains("ambiguous command")),
+        "got: {:?}",
+        app.config_warnings
+    );
+    assert!(app.key_tables.get("root").is_some_and(|t| !t.is_empty()));
+    // Without the alias the same words are tmux's ambiguous error.
+    let mut plain = crate::types::AppState::new("alias-test".to_string());
+    crate::config::parse_config_content(&mut plain, "bind -n F5 li\nli\n");
+    let ambiguous = plain.config_warnings.iter().filter(|w| w.contains("ambiguous command: li, could be: link-window")).count();
+    assert_eq!(ambiguous, 2, "got: {:?}", plain.config_warnings);
+}

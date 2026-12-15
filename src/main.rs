@@ -806,12 +806,6 @@ fn reject_dangling_bound_command(cmd_args: &[&String]) {
         .join(" ");
     for sub in crate::config::split_chained_commands_pub(&bound) {
         let tokens = crate::commands::parse_command_line(&sub);
-        // tmux finds the command when it binds (cmd_find): an ambiguous
-        // prefix refuses the binding at exit 1.
-        if let Some(e) = tokens.first().and_then(|w| crate::cli::ambiguous_command_error(w)) {
-            eprintln!("psmux: {}", e);
-            std::process::exit(1);
-        }
         if let Err(e) = crate::cli::validate_command_line_flags(&tokens) {
             eprintln!("ERROR: {}", e);
             std::process::exit(1);
@@ -1168,7 +1162,10 @@ fn run_list_command_alone(list: &CommandList, command: &[String]) -> i32 {
 /// None when `args[index]` is no alias. When no server answers the lookup
 /// the error is returned, as tmux's client reports "no server running" for
 /// a name it could not parse (client.c).
-fn run_cli_alias(args: &[String], index: usize) -> Option<io::Result<()>> {
+/// `fallback`: the word is also a tmux command (a prefix or an alias), which
+/// runs when no server answers the alias query, so that failure is not the
+/// answer (`new-s` with no server running makes the session).
+fn run_cli_alias(args: &[String], index: usize, fallback: bool) -> Option<io::Result<()>> {
     // The table is the server's, not the command's target's: the -t is for
     // the alias's command to resolve in the run below. Scoped to it, a pane
     // the routed session does not hold made the query fail and the alias an
@@ -1188,6 +1185,7 @@ fn run_cli_alias(args: &[String], index: usize) -> Option<io::Result<()>> {
     if let Some(v) = saved_full { env::set_var("PSMUX_TARGET_FULL", v); }
     let reply = match reply {
         Ok(reply) => reply,
+        Err(_) if fallback => return None,
         Err(e) => return Some(Err(e)),
     };
     let commands = crate::command_alias::from_show_output(&reply).expand(&args[index..])?;
@@ -1611,16 +1609,11 @@ fn run_main() -> io::Result<()> {
 
 /// One CLI run over `argv` (program name first). `alias_expanded` is set on
 /// the run that carries a `command-alias`'s commands (run_cli_alias).
-fn run_main_with(mut argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
-    // A tmux alias or a unique prefix of a tmux name (`nextl`, `list-w`) is
-    // that command from here on, as tmux's cmd_find reads it, so every arm,
-    // flag template and route below sees the full name. `server` is psmux's
-    // own server process, never server-access.
-    if let Some(index) = process_command_index(&argv) {
-        if argv[index] != "server" {
-            crate::cli::canonicalize_command_word(&mut argv[index..]);
-        }
-    }
+fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
+    // Kept for the run again under a command's full name (the fallback arm:
+    // a tmux alias no arm takes, or a unique prefix, once no command-alias
+    // of the server's claimed the word).
+    let original_argv = argv.clone();
     // `-L=foo` first (flag_equals), then `-Lfoo` (attached globals), then
     // command-level `-tname` (attached target): running attached passes
     // first would mis-split `-L=foo` into `-L` + `=foo`.
@@ -5530,8 +5523,16 @@ fn run_main_with(mut argv: Vec<String>, alias_expanded: bool) -> io::Result<()> 
                 reject_unknown_key_name(&cmd_args, "bind-key");
                 reject_dangling_bound_command(&cmd_args);
                 let cmd_str = crate::util::bind_key_wire_line(&cmd_args);
-                match send_control(format!("{}\n", cmd_str)) {
-                    Ok(()) => {},
+                // The server answers an ambiguous command name (tmux's
+                // cmd_find at bind time) once the server's command-aliases
+                // are applied, which this side does not know.
+                match send_control_with_response(format!("{}\n", cmd_str)) {
+                    Ok(resp) => {
+                        if let Some(msg) = resp.trim_start().strip_prefix("ERROR: ") {
+                            eprintln!("psmux: {}", msg.trim_end());
+                            std::process::exit(1);
+                        }
+                    },
                     Err(e) if e.to_string().contains("no session") => {
                         eprintln!("warning: no active session; bind-key will take effect when set inside a session or via config file");
                     },
@@ -6815,9 +6816,26 @@ fn run_main_with(mut argv: Vec<String>, alias_expanded: bool) -> io::Result<()> 
             }
             _ => {
                 // A `command-alias` of the server's, or an unknown command.
+                // tmux expands a command-alias before cmd_find (cmd-parse.y
+                // cmd_parse_expand_alias), so the user's alias wins over a
+                // tmux alias or prefix the word also is (`sp`, `li`).
+                // `server` is psmux's own server process, never server-access.
+                let full_name = Some(cmd)
+                    .filter(|c| *c != "server")
+                    .and_then(crate::cli::canonical_command_word);
                 if let Some(index) = command_index.filter(|_| !cmd.is_empty() && !alias_expanded) {
-                    if let Some(result) = run_cli_alias(&args, index) {
+                    if let Some(result) = run_cli_alias(&args, index, full_name.is_some()) {
                         return result;
+                    }
+                }
+                // A tmux alias no arm takes (`nextl`) or a unique prefix of a
+                // tmux name (`list-w`): run again under the full name, so
+                // every arm, flag template and route sees one spelling.
+                if let Some(full) = full_name {
+                    let mut argv = original_argv;
+                    if let Some(index) = process_command_index(&argv) {
+                        argv[index] = full.to_string();
+                        return run_main_with(argv, alias_expanded);
                     }
                 }
                 // Unknown command - print error and exit

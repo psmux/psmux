@@ -334,6 +334,34 @@ foreach ($script:Mode in @('per-session', 'shared')) {
             if ($msgs.Contains($want)) { Write-Pass "prompt 'pre' -> show-messages has '$want'" } else { Write-Host "  [INFO] prompt 'pre': '$want' is not in show-messages (status line only)" -ForegroundColor DarkGray }
             if ($msgs -match 'unknown command: (set-op|prevl|clearphist)') { Write-Fail "prompt refused a name: $($Matches[0])" }
         }
+
+        Write-Host "`n[6] a command-alias wins over a tmux prefix or alias of the same word" -ForegroundColor Yellow
+        # tmux expands aliases before cmd_find (cmd-parse.y cmd_parse_expand_alias).
+        Invoke-P @('set', '-s', 'command-alias[100]', 'sp=set -g @spalias hit') | Out-Null
+        Invoke-P @('set', '-s', 'command-alias[101]', 'li=set -g @lialias hit') | Out-Null
+        $panes0 = P display -p '#{window_panes}'
+        $r = Invoke-P @('sp')
+        Check "CLI sp (alias; split-window by prefix otherwise) rc" "$($r.Code) $($r.Out)" "0 "
+        Check "CLI sp ran the alias" (V '@spalias') 'hit'
+        Check "CLI sp did not split" (P display -p '#{window_panes}') $panes0
+        $r = Invoke-P @('li')
+        Check "CLI li (alias; ambiguous otherwise) rc" "$($r.Code) $($r.Out)" "0 "
+        Check "CLI li ran the alias" (V '@lialias') 'hit'
+        $f = Join-Path $TempHome "alias-$($script:Mode).conf"
+        Set-Content -Path $f -Value @(
+            "set -s command-alias[102] 'spl=set -g @splconf hit'",
+            "set -s command-alias[103] 'sel=set -g @selconf hit'",
+            "spl", "sel", "bind -n F11 sel"
+        )
+        $r = Invoke-P @('source-file', $f)
+        if ($r.Out -notmatch $ErrRe) { Write-Pass "source-file of alias lines: no lookup error ($($r.Code))" } else { Write-Fail "source-file of alias lines: ($($r.Code)) $($r.Out -replace "`n", ' | ')" }
+        Check "config spl ran the alias" (V '@splconf') 'hit'
+        Check "config sel ran the alias" (V '@selconf') 'hit'
+        $r = Invoke-P @('bind', '-n', 'F12', 'li')
+        Check "CLI bind -n F12 li (alias) rc" "$($r.Code) $($r.Out)" "0 "
+        Check "CLI sp still splits once the alias is gone" "$((Invoke-P @('set', '-su', 'command-alias[100]')).Code)" "0"
+        Invoke-P @('sp') | Out-Null; Start-Sleep -Milliseconds 600
+        Check "CLI sp without the alias is split-window" (P display -p '#{window_panes}') "$([int]$panes0 + 1)"
     }
     catch { Write-Fail "exception: $_" }
     finally {
