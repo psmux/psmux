@@ -257,10 +257,91 @@ fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
         cmd.arg("-T").arg(features.to_string());
     }
     cmd.arg("attach-session").arg("-t").arg(name);
-    match cmd.status() {
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => fail(&format!("psmux: {e}")),
+    };
+    // The attached client is that child, but to whoever started this
+    // process (a terminal tab, a script holding its pid) this process is the
+    // client: when it is killed, the client goes with it, as a per session
+    // `new-session` client does. A client left behind stayed attached, so
+    // `command-prompt` with nobody at the screen still found "a client"
+    // (test_cli_command_prompt "no client", r27).
+    let _job = tie_to_this_process(&child);
+    match child.wait() {
         Ok(st) => std::process::exit(st.code().unwrap_or(1)),
         Err(e) => fail(&format!("psmux: {e}")),
     }
+}
+
+/// Put `child` in a job object that ends it when this process ends (the
+/// job's last handle closes with this process, killed or not). Only the
+/// child itself: what it starts breaks away silently. `None` (and the child
+/// simply outlives a killed parent, as before) when the job cannot be made.
+#[cfg(windows)]
+fn tie_to_this_process(child: &std::process::Child) -> Option<isize> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimit {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters([u64; 6]);
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimit {
+        basic: BasicLimit,
+        io: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+    extern "system" {
+        fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> isize;
+        fn SetInformationJobObject(job: isize, class: i32, info: *const std::ffi::c_void, len: u32) -> i32;
+        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK: u32 = 0x1000;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job == 0 {
+            return None;
+        }
+        let mut info = ExtendedLimit::default();
+        info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        let ok = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            &info as *const ExtendedLimit as *const std::ffi::c_void,
+            std::mem::size_of::<ExtendedLimit>() as u32,
+        ) != 0
+            && AssignProcessToJobObject(job, child.as_raw_handle() as isize) != 0;
+        if !ok {
+            CloseHandle(job);
+            return None;
+        }
+        // Never closed here: the handle closes when this process exits.
+        Some(job)
+    }
+}
+
+#[cfg(not(windows))]
+fn tie_to_this_process(_child: &std::process::Child) -> Option<isize> {
+    None
 }
 
 fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
