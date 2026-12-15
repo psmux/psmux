@@ -85,8 +85,24 @@ function Set-FarmJobStatus {
     # rewrites its line every 5 s still shows how long it has waited).
     if ($old -and $old.what -eq $What -and $old.vm -eq $VM) { $since = $old.since }
     elseif ($old -and $old.pid -eq $PID -and $old.what -and $What -match '^(\S+ \S+ \S+)' -and $old.what.StartsWith($Matches[1])) { $since = $old.since }
-    [ordered]@{ job = $Job; vm = $VM; what = $What; since = $since; updated = (Get-Date).ToString('s'); pid = $PID } |
-        ConvertTo-Json -Compress | Set-Content -LiteralPath $f -Encoding utf8NoBOM
+    $json = [ordered]@{ job = $Job; vm = $VM; what = $What; since = $since; updated = (Get-Date).ToString('s'); pid = $PID } |
+        ConvertTo-Json -Compress
+    # The status file only feeds the progress board. A reader (the board) or a
+    # second writer holding it used to throw a sharing violation here and end
+    # the whole Invoke-InVM run before a test ran (r27, 01:55). Write a temp
+    # file and move it in place, retry a few times, then give up quietly: a
+    # missed status line must never fail a run.
+    $tmp = "$f.$PID.tmp"
+    for ($try = 0; $try -lt 5; $try++) {
+        try {
+            [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
+            Move-Item -LiteralPath $tmp -Destination $f -Force -ErrorAction Stop
+            return
+        } catch {
+            Start-Sleep -Milliseconds (50 * ($try + 1))
+        }
+    }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
 }
 function Clear-FarmJobStatus {
     param([Parameter(Mandatory)] [string]$Job, [string]$OnlyIfWhatMatches)
