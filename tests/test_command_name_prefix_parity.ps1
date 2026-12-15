@@ -183,6 +183,12 @@ function Ensure-Base {
     }
 }
 $ErrRe = 'unknown command|ambiguous command'
+# Commands the shared server does not run yet (#798, shared\refused.rs and
+# tests\test_issue798_shared_command_sweep.ps1 KnownGaps). In shared mode a
+# word that resolves to one of these is refused under its FULL name, which
+# still shows the lookup worked; that is reported, not counted.
+$SharedGaps = @('link-window', 'unlink-window', 'new-pane', 'show-prompt-history', 'clear-prompt-history', 'server-access')
+function Is-SharedGap($name, $out) { $script:Mode -eq 'shared' -and $SharedGaps -contains $name -and $out -match "unknown command: $([regex]::Escape($name))`$" }
 
 Write-Host "`n=== command name lookup parity with tmux ===" -ForegroundColor Cyan
 Write-Host "  Binary: $PSMUX"
@@ -216,7 +222,8 @@ foreach ($script:Mode in @('per-session', 'shared')) {
                 if ($NoDispatch -contains $want.Name) { continue }
                 Ensure-Base
                 $r = Invoke-P (@($w) + $SafeArgs[$want.Name])
-                if ($r.Out -match $ErrRe) { Write-Fail "CLI $w ($($want.Name)) refused: ($($r.Code)) $($r.Out -replace "`n", ' | ')" }
+                if (Is-SharedGap $want.Name $r.Out.Trim()) { Write-Host "  [INFO] CLI $w resolved to $($want.Name), a shared mode gap" -ForegroundColor DarkGray }
+                elseif ($r.Out -match $ErrRe) { Write-Fail "CLI $w ($($want.Name)) refused: ($($r.Code)) $($r.Out -replace "`n", ' | ')" }
                 else { Write-Pass "CLI $w accepted as $($want.Name) (rc $($r.Code))" }
             } else {
                 $r = Invoke-P @($w)
@@ -233,8 +240,10 @@ foreach ($script:Mode in @('per-session', 'shared')) {
         if ($r.Code -eq 0 -and $l1 -ne $l0) { Write-Pass "nextl changed the layout" } else { Write-Fail "nextl: ($($r.Code)) '$($r.Out)', layout '$l0' -> '$l1'" }
         $r = Invoke-P @('prevl', '-t', 'base'); $l2 = P display -p -t base '#{window_layout}'
         if ($r.Code -eq 0 -and $l2 -eq $l0) { Write-Pass "prevl restored the layout" } else { Write-Fail "prevl: ($($r.Code)) '$($r.Out)', layout '$l1' -> '$l2' (want '$l0')" }
+        if ($script:Mode -eq 'shared') { Write-Host "  [INFO] showphist/clearphist: shared mode gap" -ForegroundColor DarkGray } else {
         $r = Invoke-P @('showphist'); if ($r.Code -eq 0 -and $r.Out -notmatch $ErrRe) { Write-Pass "showphist rc 0" } else { Write-Fail "showphist: ($($r.Code)) $($r.Out)" }
         $r = Invoke-P @('clearphist'); if ($r.Code -eq 0 -and $r.Out -notmatch $ErrRe) { Write-Pass "clearphist rc 0" } else { Write-Fail "clearphist: ($($r.Code)) $($r.Out)" }
+        }
         $r = Invoke-P @('list-session', '-F', '#{session_name}'); if ($r.Code -eq 0 -and ($r.Out -split "`n") -contains 'base') { Write-Pass "list-session lists base" } else { Write-Fail "list-session: ($($r.Code)) $($r.Out)" }
         $r = Invoke-P @('list-w', '-t', 'base', '-F', '#{window_panes}'); Check "list-w -t base window_panes" "$($r.Code) $($r.Out)" "0 2"
         Invoke-P @('set-op', '-g', '@c1', 'cli') | Out-Null; Check "set-op -g @c1" (V '@c1') 'cli'
@@ -248,8 +257,8 @@ foreach ($script:Mode in @('per-session', 'shared')) {
         $good = Join-Path $TempHome "good-$($script:Mode).conf"
         Set-Content -Path $good -Value @(
             "set-op -g @f1 conf", "set-window-o -g @f2 conf", "nextl -t base", "prevl -t base", "nextl -t base",
-            "showphist", "clearphist", "rename-w -t base confname", "if-s -F 1 'set -g @f3 conf'"
-        )
+            "rename-w -t base confname", "if-s -F 1 'set -g @f3 conf'"
+        ) + @(if ($script:Mode -ne 'shared') { "showphist", "clearphist" })
         Invoke-P @('select-layout', '-t', 'base', 'even-horizontal') | Out-Null
         $l0 = P display -p -t base '#{window_layout}'
         $r = Invoke-P @('source-file', $good)
@@ -292,22 +301,25 @@ foreach ($script:Mode in @('per-session', 'shared')) {
         }
         if (-not (Test-Path $INJ)) { Write-Fail "injector did not compile" }
         else {
-            $client = Start-Process -FilePath $PSMUX -ArgumentList "-L", $script:NS, "attach", "-t", "base" -PassThru
+            # A session of its own: the CLI probes above leave state on base.
+            Invoke-P @('new-session', '-d', '-s', 'keys', '-x', '120', '-y', '30') | Out-Null; Start-Sleep -Milliseconds 800
+            Invoke-P @('split-window', '-t', 'keys') | Out-Null; Start-Sleep -Milliseconds 500
+            $client = Start-Process -FilePath $PSMUX -ArgumentList "-L", $script:NS, "attach", "-t", "keys" -PassThru
             Start-Sleep -Seconds 4
             # Taken with the client attached: attaching resizes the window.
-            Invoke-P @('select-layout', '-t', 'base', 'even-horizontal') | Out-Null
-            $l0 = P display -p -t base '#{window_layout}'
+            Invoke-P @('select-layout', '-t', 'keys', 'even-horizontal') | Out-Null
+            $l0 = P display -p -t keys '#{window_layout}'
             & $INJ $client.Id "{F5}{SLEEP:500}{F6}{SLEEP:500}{F7}{SLEEP:500}{F8}{SLEEP:800}" | Out-Null
             Start-Sleep -Milliseconds 800
             Check "key F5 set-op" (V '@k1') 'key'
             Check "key F6 set-window-o" (WV '@k2') 'key'
-            $l1 = P display -p -t base '#{window_layout}'
+            $l1 = P display -p -t keys '#{window_layout}'
             if ($l1 -ne $l0) { Write-Pass "key F7 nextl changed the layout" } else { Write-Fail "key F7 nextl left the layout '$l0'" }
-            Check "key F8 rename-w" (P display -p -t base '#{window_name}') 'keyname'
+            Check "key F8 rename-w" (P display -p -t keys '#{window_name}') 'keyname'
             & $INJ $client.Id "^b{SLEEP:500}:{SLEEP:600}set-op -g @p1 prompt{ENTER}{SLEEP:800}^b{SLEEP:500}:{SLEEP:600}prevl{ENTER}{SLEEP:800}^b{SLEEP:500}:{SLEEP:600}clearphist{ENTER}{SLEEP:800}" | Out-Null
             Start-Sleep -Milliseconds 800
             Check "prompt set-op" (V '@p1') 'prompt'
-            $l2 = P display -p -t base '#{window_layout}'
+            $l2 = P display -p -t keys '#{window_layout}'
             if ($l2 -eq $l0) { Write-Pass "prompt prevl restored the layout" } else { Write-Fail "prompt prevl: layout '$l2' (want '$l0')" }
             & $INJ $client.Id "^b{SLEEP:500}:{SLEEP:600}pre{ENTER}{SLEEP:1000}" | Out-Null
             Start-Sleep -Milliseconds 800

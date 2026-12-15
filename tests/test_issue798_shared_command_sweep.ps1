@@ -30,8 +30,12 @@ $Exe = (Resolve-Path $Exe).Path
 
 # The commands the shared server still refuses (section 11 of the design doc).
 # Keep this list and the doc in step.
+# show-prompt-history, clear-prompt-history and server-access were refused by
+# the default mode's CLI too (it had no arm for them), which hid them here; the
+# shared server still refuses them (shared\refused.rs, router SUPPORTED).
 $KnownGaps = @(
-    'link-window', 'new-pane', 'unlink-window'
+    'clear-prompt-history', 'link-window', 'new-pane', 'server-access',
+    'show-prompt-history', 'unlink-window'
 )
 
 $saved = @{ PSMUX_DATA_DIR = $env:PSMUX_DATA_DIR; PSMUX_SERVER_MODE = $env:PSMUX_SERVER_MODE; PSMUX_CONFIG_FILE = $env:PSMUX_CONFIG_FILE; PSMUX_RUN_NOPAUSE = $env:PSMUX_RUN_NOPAUSE }

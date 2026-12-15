@@ -806,6 +806,12 @@ fn reject_dangling_bound_command(cmd_args: &[&String]) {
         .join(" ");
     for sub in crate::config::split_chained_commands_pub(&bound) {
         let tokens = crate::commands::parse_command_line(&sub);
+        // tmux finds the command when it binds (cmd_find): an ambiguous
+        // prefix refuses the binding at exit 1.
+        if let Some(e) = tokens.first().and_then(|w| crate::cli::ambiguous_command_error(w)) {
+            eprintln!("psmux: {}", e);
+            std::process::exit(1);
+        }
         if let Err(e) = crate::cli::validate_command_line_flags(&tokens) {
             eprintln!("ERROR: {}", e);
             std::process::exit(1);

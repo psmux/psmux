@@ -5803,7 +5803,12 @@ match cmd {
                 .iter()
                 .find_map(|sub| {
                     let tokens = crate::commands::parse_command_line(sub);
-                    crate::cli::validate_command_line_flags(&tokens).err()
+                    // An ambiguous command name refuses the binding too
+                    // (tmux's cmd_find at bind time).
+                    tokens
+                        .first()
+                        .and_then(|w| crate::cli::ambiguous_command_error(w))
+                        .or_else(|| crate::cli::validate_command_line_flags(&tokens).err())
                 });
             if let Some(flag_error) = flag_error {
                 let _ = writeln!(write_stream, "ERROR: {}", flag_error);
