@@ -101,6 +101,11 @@ function Say([string]$m, [string]$color = 'Gray') {
     Write-Host $l -ForegroundColor $color
 }
 Say "run $RunId, results in $out"
+# r27: no sweep between 2026-12-10 and 12-15 ran the perf phase, because they
+# were started from the broker's copy of this script (C:\ProgramData\
+# psmux-vmbroker-r25\vmfarm, copied 12-10 before the phase merged) and the log
+# never said so. Name the script and the phase up front.
+Say ("sweep script {0}; perf phase {1}" -f $PSCommandPath, $(if ($SkipPerf) { 'off (-SkipPerf)' } elseif ($Only) { 'off (-Only)' } elseif ($IncludeHostOnly) { 'off (-IncludeHostOnly)' } else { 'ON after the shards (run_all_tests -PerfOnly on one VM)' }))
 if (-not $NoTui) { try { $tuiPid = Start-ProgressTui; Say "progress window pid $tuiPid (Show-SweepDashboard.ps1)" } catch { Say "progress window not opened: $($_.Exception.Message)" 'DarkYellow' } }
 
 foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { if (-not (Test-Path (Join-Path $BinDir $b))) { throw "missing $b in $BinDir" } }
@@ -154,6 +159,8 @@ function Initialize-FarmGuestTree($s) {
         Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }
     }
     foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { Copy-Item (Join-Path $BinDir $b) -Destination "C:\psmux\target\release\$b" -ToSession $s }
+    # Symbols for the idle suite's per thread stacks, when the build has them.
+    if (Test-Path (Join-Path $BinDir 'psmux.pdb')) { Copy-Item (Join-Path $BinDir 'psmux.pdb') -Destination 'C:\psmux\target\release\psmux.pdb' -ToSession $s }
     # Suites that need a small diag helper (key_diag, enter_diag, ...) look in
     # (key_diag itself is built on the host before this loop if it is missing.)
     # target\<profile>\examples and would otherwise try to cargo build it; the
@@ -443,6 +450,12 @@ if ($perfWhy) {
         try {
             & pwsh -NoProfile -File (Join-Path $TestsDir 'perf_compare.ps1') -MetricsDir $farmMetrics *>&1 | Tee-Object -FilePath $cmp | Out-Host
             $plines.Add("Perf comparison (leaderboard and trend vs previous farm runs): $cmp")
+            # One fixed path the main session reads after every sweep, and a
+            # one line per run history of what the trend flagged.
+            Copy-Item $cmp (Join-Path $farmMetrics 'perf_trend_latest.txt') -Force
+            $flagged = @(Select-String -LiteralPath $cmp -Pattern 'REGRESSED|BEHIND' | ForEach-Object { $_.Line.Trim() })
+            Add-Content (Join-Path $farmMetrics 'perf_runs.log') ("{0} {1} {2} on {3}: {4} flagged{5}" -f (Get-Date -Format 's'), (Split-Path $out -Leaf), $binVer, $pvm,
+                $flagged.Count, $(if ($flagged.Count) { ': ' + ($flagged -join ' | ') } else { '' }))
         } catch { $plines.Add("perf_compare.ps1 failed: $($_.Exception.Message)") }
     }
     $plines | Add-Content (Join-Path $out 'merged_summary.txt') -Encoding UTF8
