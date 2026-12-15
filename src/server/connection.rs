@@ -570,7 +570,7 @@ pub(crate) fn is_catalog_command(name: &str) -> bool {
 pub(crate) fn is_control_extension_command(name: &str) -> bool {
     matches!(name, "dump" | "dump-state" | "new-pane" | "newp"
         | "zoom-pane" | "phony-command" | "run-command" | "runcmd")
-        || crate::cli::canonical_command_word(name).is_some()
+        || crate::cli::full_command_name(name).is_some()
 }
 
 /// Expand a `set-option -F` value as a format before it is stored.
