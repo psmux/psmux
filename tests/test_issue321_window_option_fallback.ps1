@@ -136,8 +136,10 @@ if ($biW -eq "1") {
 Write-Host "`n--- Part C: True window options with -w ---" -ForegroundColor Magenta
 
 # [Test 4] automatic-rename is a real window option — must work with -w
-Write-Host "`n[Test 4] show-options -w -v automatic-rename returns 'on' (default)" -ForegroundColor Yellow
-$arW = (& $PSMUX show-options -w -v automatic-rename -t $SESSION 2>&1).Trim()
+# -A: the window does not set automatic-rename and a named query prints an
+# inherited value only with -A (tmux parity, #1175 follow up).
+Write-Host "`n[Test 4] show-options -w -v -A automatic-rename returns 'on' (default)" -ForegroundColor Yellow
+$arW = (& $PSMUX show-options -w -v -A automatic-rename -t $SESSION 2>&1).Trim()
 Write-Host "    show-options -w -v automatic-rename: '$arW'" -ForegroundColor DarkGray
 if ($arW -eq "on" -or $arW -eq "off") {
     Write-Pass "show-options -w -v automatic-rename returns '$arW' (valid window option)"
@@ -148,8 +150,9 @@ if ($arW -eq "on" -or $arW -eq "off") {
 }
 
 # [Test 5] window-status-format is a window option — must work with -w
-Write-Host "`n[Test 5] show-options -w -v window-status-format returns non-empty" -ForegroundColor Yellow
-$wsfW = (& $PSMUX show-options -w -v window-status-format -t $SESSION 2>&1).Trim()
+# -A: inherited from the global window table, as in Test 4.
+Write-Host "`n[Test 5] show-options -w -v -A window-status-format returns non-empty" -ForegroundColor Yellow
+$wsfW = (& $PSMUX show-options -w -v -A window-status-format -t $SESSION 2>&1).Trim()
 Write-Host "    show-options -w -v window-status-format: '$wsfW'" -ForegroundColor DarkGray
 if ($wsfW.Length -gt 0) {
     Write-Pass "show-options -w -v window-status-format = '$wsfW'"
@@ -164,8 +167,8 @@ $customFmt = "#I:#W[custom]"
 Start-Sleep -Milliseconds 300
 & $PSMUX new-window -t $SESSION 2>&1 | Out-Null
 Start-Sleep -Milliseconds 400
-# Query on the new window (window index 1)
-$newWinFmt = (& $PSMUX show-options -w -v window-status-format -t "${SESSION}:1" 2>&1).Trim()
+# Query on the new window (window index 1), with -A as in Test 4.
+$newWinFmt = (& $PSMUX show-options -w -v -A window-status-format -t "${SESSION}:1" 2>&1).Trim()
 Write-Host "    New window window-status-format: '$newWinFmt'" -ForegroundColor DarkGray
 if ($newWinFmt -eq $customFmt) {
     Write-Pass "New window inherits global window-status-format '$customFmt'"

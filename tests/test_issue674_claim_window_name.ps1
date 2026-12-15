@@ -293,7 +293,9 @@ if (WaitWarm 20000) { Start-Sleep -Milliseconds 150 }
 & $PSMUX -L $NS new-session -d -s P674 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1500
 $pn = NameOf "$($NS)__P674"
-$par = (& $PSMUX -L $NS show-options -w -v automatic-rename -t "P674:0" 2>&1) -join ' '
+# -A: this window does not set automatic-rename, and a named query prints an
+# inherited value only with -A (tmux parity, #1175 follow up).
+$par = (& $PSMUX -L $NS show-options -w -v -A automatic-rename -t "P674:0" 2>&1) -join ' '
 Write-Info "no -n: window_name='$pn' automatic-rename='$($par.Trim())'"
 if ($par.Trim() -eq 'on') {
     Write-Pass "automatic-rename is still on for a session created without -n"
