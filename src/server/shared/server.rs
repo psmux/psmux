@@ -71,16 +71,7 @@ fn start_startup_config_job(app: &mut AppState) {
         return;
     }
     if let (Some(port), Some(tx)) = (app.control_port, app.control_tx.clone()) {
-        if crate::server::source_job::spawn_source_job(
-            port,
-            app.session_key.clone(),
-            tx,
-            lines,
-            Vec::new(),
-            Vec::new(),
-            None,
-            crate::server::source_job::SourceJobKind::Startup,
-        ) {
+        if super::source::spawn_startup_job(port, app.session_key.clone(), tx, lines) {
             app.source_jobs_running += 1;
         }
     }
@@ -1089,6 +1080,7 @@ fn run(ns: Option<String>) -> ! {
                     }
                 }
                 Msg::Control(cmd, resp) => {
+                    let is_new_session = matches!(cmd, ControlCmd::NewSession(_));
                     let outcome = match cmd {
                         ControlCmd::Ping => Outcome::Done(String::new()),
                         ControlCmd::PaneSession(id) => Outcome::Done(sessions_holding_pane(&sessions, &groups, id).join("
@@ -1117,7 +1109,19 @@ fn run(ns: Option<String>) -> ! {
                             }
                         }
                     };
+                    // The server's first new-session failed (a default-shell
+                    // that does not start, #370): nothing holds the server, so
+                    // it ends, as a tmux server whose first session fails and
+                    // a per session server do. The next new-session starts a
+                    // fresh server that reads its client's config, instead of
+                    // joining this one and its config for up to 30 seconds.
+                    let first_start_failed =
+                        is_new_session && matches!(outcome, Outcome::Failed(_)) && !had_session && sessions.is_empty();
                     let _ = resp.send(outcome);
+                    if first_start_failed {
+                        wait_for_control_replies(Duration::from_secs(2));
+                        shutdown(&mut sessions, &marker_path, pid, &ns, None);
+                    }
                 }
             }
         }
@@ -1981,6 +1985,11 @@ fn set_up_session(
     // source job (tmux runs the config once, at server start).
     let runs_startup_config = startup_config_pending();
     load_config(app);
+    if runs_startup_config {
+        // The record a user can look at, as the per session server writes
+        // it after its config load (#370); the client is told over the port.
+        write_config_warnings_log(&app.config_warnings);
+    }
     // The server wide writes made so far (set -g, setenv -g, set-hook -g,
     // bind): tmux keeps them once per server, so a new session has them
     // before its first window and its hooks (#798 round 26, `apply_replayed`).
@@ -2816,6 +2825,29 @@ fn join_peers(globals: &Globals, peer: Peer, mark: usize) {
 /// `AUTH <key>`, then `new-session` followed by `field=value` lines (values
 /// escaped by `router::encode_field`) and `end`, or `ping`. The reply is
 /// written by `reply::reply_text`.
+/// Control replies the loop has answered (or will) that their connection
+/// thread has not written yet. A server that ends right after an answer
+/// (its first new-session failed) waits for them, so the CLI reads why.
+static CONTROL_REPLIES_OWED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a reply written (or given up) when its connection thread leaves.
+struct OwedReply;
+
+impl Drop for OwedReply {
+    fn drop(&mut self) {
+        CONTROL_REPLIES_OWED.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Wait, at most `limit`, for the connection threads to write the replies
+/// the loop has given them.
+fn wait_for_control_replies(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while CONTROL_REPLIES_OWED.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, globals: &Globals) {
     use std::io::BufRead;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -2893,6 +2925,8 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
         }
     };
     let (rtx, rrx) = mpsc::channel::<Outcome>();
+    CONTROL_REPLIES_OWED.fetch_add(1, Ordering::AcqRel);
+    let _owed = OwedReply;
     if tx.send(Msg::Control(cmd, rtx)).is_err() {
         let _ = w.write_all(reply::reply_text(&Outcome::Failed("server is shutting down".into())).as_bytes());
         return;
