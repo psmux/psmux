@@ -133,6 +133,28 @@ impl ShowHooksArgs {
     fn lists_empty(&self) -> bool {
         self.global && !self.pane
     }
+
+    /// The hooks a bare listing of the scope prints: those set, in tmux's
+    /// order, the empty ones too in the global options or when `inherited`
+    /// asks for them, then the set ones psmux fires that tmux's table does
+    /// not carry.
+    pub(crate) fn listed<'a>(&self, hooks: &'a HashMap<String, Vec<String>>, inherited: bool) -> Vec<&'a str> {
+        let is_set = |name: &str| hooks.get(name).is_some_and(|commands| !commands.is_empty());
+        let mut names: Vec<&str> = HOOK_TABLE
+            .iter()
+            .filter(|(name, class)| self.shows(*class) && (self.lists_empty() || inherited || is_set(name)))
+            .map(|(name, _)| *name)
+            .collect();
+        let mut extra: Vec<&str> = hooks
+            .keys()
+            .map(String::as_str)
+            .filter(|name| is_set(name) && !HOOK_TABLE.iter().any(|(known, _)| known == name))
+            .filter(|name| self.shows(hook_class(name)))
+            .collect();
+        extra.sort_unstable();
+        names.extend(extra);
+        names
+    }
 }
 
 fn push_rows(out: &mut String, name: &str, cmds: &[String]) {
@@ -169,29 +191,14 @@ pub fn format_show_hooks(hooks: &HashMap<String, Vec<String>>, args: &ShowHooksA
         return out;
     }
 
-    for (name, class) in HOOK_TABLE {
-        if !args.shows(*class) {
-            continue;
-        }
+    for name in args.listed(hooks, false) {
         match set(name) {
             Some(cmds) => push_rows(&mut out, name, cmds),
-            None if args.lists_empty() => {
+            None => {
                 out.push_str(name);
                 out.push('\n');
             }
-            None => {}
         }
-    }
-    // Hooks psmux fires that tmux's table does not carry, when set.
-    let mut extra: Vec<&String> = hooks
-        .iter()
-        .filter(|(n, v)| !v.is_empty() && !HOOK_TABLE.iter().any(|(t, _)| *t == n.as_str()))
-        .filter(|(n, _)| args.shows(hook_class(n)))
-        .map(|(n, _)| n)
-        .collect();
-    extra.sort();
-    for name in extra {
-        push_rows(&mut out, name, &hooks[name]);
     }
     out
 }

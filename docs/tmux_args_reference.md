@@ -111,9 +111,9 @@ This is the reference for the commands **psmux itself** accepts and the flags **
 | `show-environment` | `showenv` | `gsht:` | CLI, SRV, CFG, CTL |
 | `show-hooks` | *(none)* | `gpwt:` | CLI, SRV, CFG, CTL |
 | `show-messages` | `showmsgs` | none | CLI, SRV, CFG, CTL |
-| `show-options` | `show`, `show-option` | `AF:gpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
+| `show-options` | `show`, `show-option` | `AF:gHpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
 | `show-prompt-history` | `showphist` | none | SRV |
-| `show-window-options` | `showw`, `show-window-option` | `AF:gpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
+| `show-window-options` | `showw`, `show-window-option` | `AF:gHpqsvwt:` plus `--` | CLI, SRV, CFG, CTL |
 | `source-file` | `source` | `t:Fnqv` | CLI, SRV, CFG, CTL |
 | `split-window` | `splitw` | `hvdPZc:e:F:l:p:T:t:` | CLI, SRV, CFG, CTL |
 | `start-server` | `start`, `warmup` | none | CLI, SRV, CFG |
@@ -481,9 +481,9 @@ A psmux extension that creates a pane floating above the tiled layout.
 - Not accepted: `-F`. Since #553 any flag outside the accepted set is rejected with `unknown flag -X` at exit 1 instead of being silently dropped while the write lands.
 
 **show-options** (`show`, `show-option`) and **show-window-options** (`showw`, `show-window-option`)
-- Boolean: `-A` (include inherited), `-g` (global), `-s` (server scope), `-w` (window scope), `-p` (pane scope, #580), `-v` (value only), `-q` (quiet)
+- Boolean: `-A` (include inherited), `-g` (global), `-H` (list the hooks too), `-s` (server scope), `-w` (window scope), `-p` (pane scope, #580), `-v` (value only), `-q` (quiet)
 - Value: `-t` (window selector), `-F <format>` (tmux 3.8: the line printed for each option, see [Options one by one](scripting.md#options-one-by-one-show-options--f))
-- `-w` reads the target window's table with the global as its parent, so `show-options -w -v -t s:zero remain-on-exit` answers for **that** window (#648). psmux prints the resolved value where tmux prints a blank for a window option the window never set; that is what tmux's own `show -wA -v` prints, and libtmux and tmuxp probe window scope expecting an answer (#321). `-A` adds tmux's inheritance marker, so `show-options -w -A` appends `*` to the NAME of every option the window inherits and leaves a window-local one unmarked:
+- `-w` reads the target window's table with the global as its parent, so `show-options -w -v -t s:zero remain-on-exit` answers for **that** window (#648). A named option the window never set prints nothing, as in tmux, and `show -wA -v` prints the value it inherits (#1175). `pane-base-index`, `base-index` and `mouse` print the inherited value without `-A` too, because libtmux and tmuxp probe them at window scope expecting an answer (#321). `-A` adds tmux's inheritance marker, so `show-options -w -A` appends `*` to the NAME of every option the window inherits and leaves a window-local one unmarked:
 
 ```text
 psmux set-option -w -t s:zero remain-on-exit on
@@ -491,11 +491,15 @@ psmux show-options -w -A -t s:zero   # remain-on-exit on
 psmux show-options -w -A -t s:one    # remain-on-exit* off
 ```
 - A bare `show-options -s` lists the server-scope options and the `@name` options set with `-s` only, as tmux does (#618, #1153). Before that fix the flag was parsed and then ignored, so it printed the whole store, session options included. A named query such as `show-options -s escape-time` ignores `-s`, which is what tmux does for a table option too.
-- `-v` prints the value and nothing else in every scope, including `-p` (#647). A named `-p` query answers for that one option; before this fix it ignored both the name and `-v` and printed the whole pane store as `name value` pairs, so a script comparing stdout with `on` never matched. An option that is not set in the pane's own store prints nothing at exit 0, matching tmux; `-A` falls back to the inherited value and marks it with `*` when the name is printed. A bare `show-options -p` still lists the whole store (#580).
+- `-v` prints the value and nothing else in every scope, including `-p` (#647). An option that is not set in the pane's own store prints nothing at exit 0, matching tmux; `-A` falls back to the inherited value and marks it with `*` when the name is printed. A bare `show-options -p` lists the whole store (#580).
+- `-p` reads the pane's own table, and with `-A` its window's and the global window one, never the session's: `show-options -pA @name` is `invalid option: @name` for a value only the session holds. A name that is not a pane option is read from the table it belongs to, and `-s` comes before `-p`.
+- `-H` adds the hooks of the scope to a listing, as `show-hooks` prints them. A hook is an option, so `show-options -g <hook>` prints its commands with or without `-H`.
+- `-q` prints nothing at exit 0 for an option that is not there, and for a `-t` that names nothing. A wrong flag is still an error.
+- A wrong command line (`unknown flag -X`, `too many arguments (need at most 1)`) is refused on every route. Flags after the option name are accepted, which tmux does not do.
 - A named `@name` query answers for the table the flags pick: `-s` the server's, `-g` the global one, no flag the session's own. A name that table does not hold is `invalid option: @name` at exit 1; `-A` looks at the parent table too and marks the name with `*` (#1153).
 - Combined tokens are handled the same way as for `set-option`.
 - The singular aliases `show-option` and `show-window-option` are accepted on every layer (#586), so a `.tmux.conf` or plugin that uses tmux's singular spelling works unchanged.
-- Not accepted: `-H`. Since #553 flags outside `-A -g -p -q -s -v -w` (plus `-F <format>` and `-t <target>`) are rejected with `unknown flag -X` at exit 1.
+- `show-window-options` accepts the flags of `show-options`; tmux has only `-F`, `-g`, `-t` and `-v` there.
 
 **set-hook** and **show-hooks**
 - Boolean: `-u` (unset, also as `-gu` or `-ug`), `-a` (append, also as `-ga` or `-ag`), `-g` (global, accepted and absorbed)

@@ -157,7 +157,10 @@ try {
     $r = Px @('list-panes', '-t', $SESS, '-F', '#{@inh}')
     Check "pane value wins, the other pane inherits the global" (((Lines $r) -join '|') -eq 'P|G') "got '$((Lines $r) -join '|')'"
     $r = Px @('show-option', '-pvA', '-t', $P2, '@inh')
-    Check "show-option -pvA on the inheriting pane prints the parent value" ($r.out -eq 'G') "out='$($r.out)' err='$($r.err)'"
+    Check "show-option -pvA does not read the session tables (tmux 3.8)" ($r.rc -eq 1 -and $r.err -match 'invalid option: @inh') "rc=$($r.rc) out='$($r.out)' err='$($r.err)'"
+    Px @('set-option', '-gw', '@inhw', 'GW') | Out-Null
+    $r = Px @('show-option', '-pvA', '-t', $P2, '@inhw')
+    Check "show-option -pvA on the inheriting pane prints the parent value" ($r.out -eq 'GW') "out='$($r.out)' err='$($r.err)'"
     $r = Px @('set-option', '-pu', '-t', $P1, '@inh')
     Check "set-option -pu is rc 0" ($r.rc -eq 0) "rc=$($r.rc) err='$($r.err)'"
     $r = Px @('list-panes', '-t', $SESS, '-F', '#{@inh}')
@@ -256,7 +259,7 @@ try {
     Px @('set-option', '-p', '-t', $P1, '@gone', 'yes') | Out-Null
     Px @('kill-pane', '-t', $P1) | Out-Null
     Start-Sleep -Milliseconds 400
-    $r = Px @('show-option', '-qv', '-p', '-t', $P1, '@gone')
+    $r = Px @('show-option', '-v', '-p', '-t', $P1, '@gone')
     Check "show-option -p on the killed pane is a can't find pane error" ($r.rc -eq 1) "rc=$($r.rc) out='$($r.out)' err='$($r.err)'"
     $r = Px @('list-panes', '-s', '-t', $SESS, '-F', '[#{@gone}]')
     Check "no surviving pane expands the killed pane's value" (-not ($r.out -match 'yes')) "out='$($r.out)'"

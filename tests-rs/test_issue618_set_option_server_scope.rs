@@ -159,7 +159,7 @@ fn cli_flag_set_still_refuses_unknown_letters() {
 
 #[test]
 fn cli_flag_show_accepts_s() {
-    assert!(crate::SHOW_OPTIONS_CLI_FLAGS.contains('s'));
+    assert!(crate::server::show_format::ShowRequest::parse("show-options", &["-s"]).unwrap().server);
 }
 
 // ---------------------------------------------------------------------------

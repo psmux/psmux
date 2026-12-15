@@ -4687,8 +4687,6 @@ pub enum CtrlReq {
         quiet: bool,
         resp: mpsc::Sender<String>,
     },
-    /// show-options -p (issue #580): list a pane's scoped options.
-    ShowPaneOptions(String, mpsc::Sender<String>),
     BindKey(String, String, String, bool, Option<String>),  // table, key, command, repeat, -N note
     /// key, optional table (None = prefix), and a reply for the prompt and
     /// the CLI: tmux's "table %s doesn't exist" for a table that is none
@@ -4744,8 +4742,9 @@ pub enum CtrlReq {
     /// The user option lines of a `show-options` listing, for one table, and
     /// whether `-v` asked for the values alone.
     UserOptionListing(mpsc::Sender<String>, crate::server::options::UserOptionTable, bool),
-    /// `show-options -F`: the finished lines, or `ERROR: ...`.
-    ShowOptionsFormat(Box<crate::server::show_format::ShowFormatRequest>, mpsc::Sender<String>),
+    /// `show-options` with `-F`, `-p`, `-H` or a hook's name: the finished
+    /// lines, or `ERROR: ...`.
+    ShowOptionsFormat(Box<crate::server::show_format::ShowRequest>, mpsc::Sender<String>),
     /// `show-options [-g] [-A] <session option>` (#803): the value of one
     /// table (the global one with `-g`, else the session's resolved value) and
     /// whether the session inherits it.

@@ -6906,21 +6906,6 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                     let _ = resp.send(reply);
                 }
-                CtrlReq::ShowPaneOptions(raw, resp) => {
-                    let pane = crate::server::options::resolve_option_target_pane(&mut app, &raw);
-                    let reply = match pane {
-                        None => format!("ERROR: can't find pane: {}", raw),
-                        Some(p) => {
-                            let mut keys: Vec<&String> = p.pane_options.keys().collect();
-                            keys.sort();
-                            keys.iter()
-                                .map(|k| format!("{} {}", k, p.pane_options[*k]))
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        }
-                    };
-                    let _ = resp.send(reply);
-                }
                 CtrlReq::RespawnPane(workdir, kill, command, empty, resp, env_sets) => {
                     // A refused respawn is a COMMAND error, not a server fault.
                     // The `?` that used to sit here carried "pane ... still

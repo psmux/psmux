@@ -467,6 +467,16 @@ pub(crate) fn render_user_option_listing(app: &AppState, table: UserOptionTable,
     entries.into_iter().map(|(name, value)| format!("{} \"{}\"\n", name, value)).collect()
 }
 
+/// The values of a `show-options` listing, a line each: what `-v` makes of a
+/// listing whose lines are `name value`.
+pub(crate) fn values_of_listing(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.split_once(' ').map_or(line, |(_, value)| value).to_string() + "\n")
+        .collect()
+}
+
 /// The text `show-options` prints for one user option: `name value`, with a
 /// `*` on an inherited name and tmux's quoting (an empty value prints `''`),
 /// or the bare value with `-v`.
@@ -2434,135 +2444,6 @@ pub(crate) fn pane_user_option(
         .or_else(|| app.global_session_user_options.get(name))
         .cloned()
 }
-
-/// Body of `show-options -p [-A]` for one pane.
-///
-/// `listing` is the server's `ShowPaneOptions` reply: one `name value` pair per
-/// line for every option the pane actually stores. Without `-A` that IS the
-/// answer, which is what tmux prints. With `-A` every catalog name the pane
-/// does not own is appended with its inherited value and a `*`, the same rule
-/// [`render_window_options_for`] applies one scope up (#655); before that `-A`
-/// was silently a no-op on a bare pane listing while it already worked for a
-/// named `-p` query (#647).
-pub(crate) fn render_pane_options<F>(
-    listing: &str,
-    include_inherited: bool,
-    mut inherited: F,
-) -> String
-where
-    F: FnMut(&str) -> Option<String>,
-{
-    // A refusal from the server (unknown pane target) is not an option
-    // listing; hand it straight back so the caller still reports it.
-    if listing.starts_with("ERROR:") {
-        return format!("{}\n", listing);
-    }
-    let owns = |name: &str| -> bool {
-        listing
-            .lines()
-            .any(|line| line.split(' ').next() == Some(name))
-    };
-    let mut output = String::new();
-    for line in listing.lines() {
-        if !line.trim().is_empty() {
-            output.push_str(line);
-            output.push('\n');
-        }
-    }
-    if include_inherited {
-        for name in PANE_OPTION_NAMES {
-            if owns(name) {
-                continue;
-            }
-            if let Some(value) = inherited(name) {
-                output.push_str(&format!("{}* {}\n", name, value));
-            }
-        }
-    }
-    output
-}
-
-/// Pick one entry out of a pane option listing for `show-options -p <name>`.
-///
-/// `listing` is the server's `ShowPaneOptions` reply: one `name value` pair per
-/// line for every option the pane actually stores. tmux answers a named query
-/// from the pane's own store and prints nothing at all when the option is not
-/// set there, unless `-A` is given, in which case the inherited value is shown
-/// with a `*` marker (cmd-show-options.c:192-207). `-v` drops the name and
-/// prints the bare value, which is the contract automation compares against
-/// `on` / `off` (#647 WIN-02).
-///
-/// The returned string is ready to write, newline included, or empty when tmux
-/// would print nothing.
-pub(crate) fn select_pane_option_line<F>(
-    listing: &str,
-    name: &str,
-    values_only: bool,
-    include_inherited: bool,
-    mut inherited: F,
-) -> String
-where
-    F: FnMut(&str) -> Option<String>,
-{
-    // A refusal from the server (unknown pane target) is not an option
-    // listing; hand it straight back so the caller still reports it.
-    if listing.starts_with("ERROR:") {
-        return format!("{}\n", listing);
-    }
-    for line in listing.lines() {
-        let (key, value) = match line.split_once(' ') {
-            Some((k, v)) => (k, v),
-            None => (line, ""),
-        };
-        if key != name {
-            continue;
-        }
-        return if values_only {
-            format!("{}\n", value)
-        } else {
-            format!("{} {}\n", key, value)
-        };
-    }
-    if include_inherited {
-        if let Some(value) = inherited(name) {
-            return if values_only {
-                format!("{}\n", value)
-            } else {
-                format!("{}* {}\n", name, value)
-            };
-        }
-    }
-    String::new()
-}
-
-/// [`select_pane_option_line`] plus tmux's verdict on a user option the pane
-/// does not have (#728).
-///
-/// tmux 3.4 cmd-show-options.c: when the named option is not found and the
-/// name starts with `@`, `-q` prints nothing at exit 0 and anything else is
-/// `invalid option: @name` at exit 1. A catalog name the pane does not own
-/// still prints nothing, which is what the #647 contract already does.
-pub(crate) fn pane_option_query_reply<F>(
-    listing: &str,
-    name: &str,
-    values_only: bool,
-    include_inherited: bool,
-    quiet: bool,
-    inherited: F,
-) -> String
-where
-    F: FnMut(&str) -> Option<String>,
-{
-    let out = select_pane_option_line(listing, name, values_only, include_inherited, inherited);
-    if out.is_empty() && name.starts_with('@') && !quiet {
-        return format!("ERROR: invalid option: {}\n", name);
-    }
-    out
-}
-
-#[cfg(test)]
-#[path = "../../tests-rs/test_issue647_show_options_value.rs"]
-mod tests_issue647_show_options_value;
 
 #[cfg(test)]
 #[path = "../../tests-rs/test_issue728_pane_user_options.rs"]

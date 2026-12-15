@@ -247,67 +247,6 @@ fn render_window_options_is_the_global_table() {
     );
 }
 
-// ── 4. the pane scope prints by the same rule ────────────────────────────────
-
-#[test]
-fn show_p_prints_only_what_the_pane_owns() {
-    let none = |_: &str| None;
-    assert_eq!(render_pane_options("", false, none), "");
-    assert_eq!(
-        render_pane_options("remain-on-exit on", false, none),
-        "remain-on-exit on\n",
-    );
-}
-
-#[test]
-fn show_pa_adds_the_inherited_pane_option_with_a_marker() {
-    // tmux 3.4: `show -pA` in a window with `remain-on-exit on` prints
-    // `remain-on-exit* on`. 3.3.8 printed nothing at all.
-    let inherited = |name: &str| {
-        if name == "remain-on-exit" { Some("on".to_string()) } else { None }
-    };
-    assert_eq!(
-        render_pane_options("", true, inherited),
-        "remain-on-exit* on\n",
-    );
-}
-
-#[test]
-fn show_pa_leaves_a_pane_local_unmarked_and_does_not_duplicate_it() {
-    // remain-on-exit-format is a pane option too, so a pane that does not
-    // own it lists the inherited text with a marker.
-    let inherited = |name: &str| match name {
-        "remain-on-exit" => Some("off".to_string()),
-        "remain-on-exit-format" => Some("bye".to_string()),
-        _ => None,
-    };
-    assert_eq!(
-        render_pane_options("remain-on-exit failed", true, inherited),
-        "remain-on-exit failed\nremain-on-exit-format* bye\n",
-    );
-}
-
-#[test]
-fn show_pa_keeps_user_options_and_never_invents_one() {
-    // `@mouse-force` is a user option: it is printed when the pane stores it
-    // and never conjured from a parent scope (cmd-show-options.c prints user
-    // options from the table's OWN entries).
-    let inherited = |_: &str| None;
-    assert_eq!(
-        render_pane_options("@mouse-force on", true, inherited),
-        "@mouse-force on\n",
-    );
-}
-
-#[test]
-fn a_pane_listing_refusal_is_handed_straight_back() {
-    let inherited = |_: &str| Some("off".to_string());
-    assert_eq!(
-        render_pane_options("ERROR: can't find pane: %99", true, inherited),
-        "ERROR: can't find pane: %99\n",
-    );
-}
-
 // ── 5. the resolved single-value query is untouched ──────────────────────────
 
 #[test]

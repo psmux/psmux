@@ -2265,22 +2265,6 @@ pub(crate) fn dispatch(
                     }
                     let _ = resp.send(output);
                 }
-                // copied from server/mod.rs run_server (line 6001 at 86a78100)
-                CtrlReq::ShowPaneOptions(raw, resp) => {
-                    let pane = crate::server::options::resolve_option_target_pane(&mut app, &raw);
-                    let reply = match pane {
-                        None => format!("ERROR: can't find pane: {}", raw),
-                        Some(p) => {
-                            let mut keys: Vec<&String> = p.pane_options.keys().collect();
-                            keys.sort();
-                            keys.iter()
-                                .map(|k| format!("{} {}", k, p.pane_options[*k]))
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        }
-                    };
-                    let _ = resp.send(reply);
-                }
                 // copied from server/mod.rs run_server (line 7983 at 86a78100)
                 CtrlReq::ShowWindowOptionValue(resp, name, target) => {
                     let val = crate::server::options::window_option_value_for_target(&app, &name, &target);
