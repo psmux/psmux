@@ -80,3 +80,26 @@ fn a_persistent_reader_is_pushed_the_session_frames() {
     crate::types::remove_directive_channel(viewer);
     crate::types::remove_directive_channel(attached);
 }
+
+// The overlay lines a script sends on a one shot connection (test_overlay_
+// bugfixes, test_issue351_popup_default_shell, test_issue146) were refused
+// by the shared router, though the dispatch has their arms: confirm-respond
+// y left the prompt open, popup-input never reached the popup shell.
+#[test]
+fn overlay_lines_pass_the_shared_router() {
+    use crate::server::shared::router;
+    for line in [
+        "confirm-respond y",
+        "menu-select 0",
+        "menu-navigate 1",
+        "popup-input ZWNobwo=",
+        "popup-input-raw cQ==",
+        "overlay-close",
+        "display-panes-select 1",
+        "prompt-done 3",
+        "customize-navigate 1",
+        "customize-filter x",
+    ] {
+        assert_eq!(router::first_unsupported(line), None, "{line}");
+    }
+}
