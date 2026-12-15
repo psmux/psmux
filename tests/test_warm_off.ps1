@@ -61,6 +61,18 @@ function Kill-AllPsmux {
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# Shared server mode (#798): one server per namespace hosts every session and
+# has no __warm__ standby, so a check that a standby EXISTS is skipped there
+# with a visible line. Checks that no standby exists still run in both modes.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Assert-WarmExists($condition, $msg) {
+    if ($script:SharedMode) {
+        Write-Host "  [SKIP] ${msg}: shared server mode has no __warm__ standby (one server per namespace, #798)" -ForegroundColor DarkYellow
+        return
+    }
+    Assert-True $condition $msg
+}
+
 function Get-WarmPortFiles {
     Get-ChildItem "$PSMUX_DIR\__warm__*.port" -ErrorAction SilentlyContinue
 }
@@ -241,7 +253,7 @@ psmux new-session -d -s toggletest
 Start-Sleep -Seconds 5
 
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists with default (warm on)"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists with default (warm on)"
 
 # ── Test 3.2: Runtime set warm off removes warm files ──
 Write-Host ""
@@ -354,7 +366,7 @@ psmux new-session -d -s defaulttest
 Start-Sleep -Seconds 5
 
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists with default config"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists with default config"
 
 $warmVal = psmux show-options -g -v warm -t defaulttest 2>&1
 Assert-True ($warmVal -match "on") "show-options reports warm on by default"
@@ -380,10 +392,10 @@ psmux new-session -d -s ontest1
 Start-Sleep -Seconds 5
 
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after new-session (warm on)"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after new-session (warm on)"
 
 $warmProcs = Get-WarmProcesses
-Assert-True ($null -ne $warmProcs -and @($warmProcs).Count -gt 0) "Warm process exists after new-session (warm on)"
+Assert-WarmExists ($null -ne $warmProcs -and @($warmProcs).Count -gt 0) "Warm process exists after new-session (warm on)"
 
 $warmVal = psmux show-options -g -v warm -t ontest1 2>&1
 Assert-True ($warmVal -match "on") "show-options reports warm on (explicit)"
@@ -395,7 +407,7 @@ psmux new-window -t ontest1
 Start-Sleep -Seconds 3
 
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after new-window (warm on)"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after new-window (warm on)"
 
 # ── Test 6.3: Vertical split still has warm after ──
 Write-Host ""
@@ -404,7 +416,7 @@ psmux split-window -v -t ontest1
 Start-Sleep -Seconds 3
 
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after split-window -v (warm on)"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after split-window -v (warm on)"
 
 # ── Test 6.4: Horizontal split still has warm after ──
 Write-Host ""
@@ -413,7 +425,7 @@ psmux split-window -h -t ontest1
 Start-Sleep -Seconds 3
 
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after split-window -h (warm on)"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after split-window -h (warm on)"
 
 # ── Test 6.5: Second session also gets warm server ──
 Write-Host ""
@@ -423,7 +435,7 @@ Start-Sleep -Seconds 5
 
 # Should have at least one warm port file (possibly two, one per session)
 $warmFiles = Get-WarmPortFiles
-Assert-True ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after second new-session (warm on)"
+Assert-WarmExists ($null -ne $warmFiles -and @($warmFiles).Count -gt 0) "Warm port file exists after second new-session (warm on)"
 
 # Cleanup suite 6
 psmux kill-server 2>$null
