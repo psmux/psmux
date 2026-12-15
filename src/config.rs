@@ -3104,21 +3104,16 @@ pub fn parse_bind_key(app: &mut AppState, line: &str) {
     
     // The command list: `a \; b`, `'a; b'` and tmux's block form `{ a; b }`,
     // aliases expanded.
-    let mut sub_commands: Vec<String> = bind_commands(&app.command_aliases, &command);
+    let sub_commands: Vec<String> = bind_commands(&app.command_aliases, &command);
 
-    // tmux finds each command when it binds (cmd_find): a tmux alias or a
-    // unique prefix is kept under its full name, which list-keys prints
-    // (`bind F5 nextl` lists as next-layout), and an ambiguous prefix refuses
-    // the binding with tmux's error.
-    for sub in sub_commands.iter_mut() {
-        let trimmed = sub.trim_start();
-        let word = trimmed.split_whitespace().next().unwrap_or("");
+    // tmux finds each command when it binds (cmd_find), so an ambiguous
+    // prefix refuses the binding with tmux's error. The command is kept as
+    // written: a tmux alias or prefix resolves when the key runs it.
+    for sub in &sub_commands {
+        let word = sub.split_whitespace().next().unwrap_or("");
         if let Some(error) = crate::cli::ambiguous_command_error(word) {
             warn_config(app, error);
             return;
-        }
-        if let Some(full) = crate::cli::canonical_command_word(word) {
-            *sub = format!("{}{}", full, &trimmed[word.len()..]);
         }
     }
 
