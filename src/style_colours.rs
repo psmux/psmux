@@ -3,9 +3,9 @@
 //! program's `OSC 10 ; ?` and `OSC 11 ; ?` are answered with them, as tmux
 //! answers from `tty_default_colours` (tty.c:3164 at tag 3.8, through
 //! `window_pane_get_bg`, window.c:2699). The order of these and the program's
-//! own colours is vt100's `StyleColour`. psmux reads both options globally,
-//! as its client draws with them, and a float's `new-pane -s` style over
-//! both.
+//! own colours is vt100's `StyleColour`. A pane's own value of either
+//! option, or its window's, replaces the global one for that pane (#1175,
+//! crate::pane_style), and a float's `new-pane -s` style goes over both.
 
 use std::collections::HashMap;
 
@@ -105,7 +105,25 @@ pub(crate) fn reconcile(app: &mut AppState) {
         state.active_style = active_colours;
         state.engaged |= colours.any() || active_colours.any();
     }
+    // Panes with a window-style or window-active-style of their own or from
+    // their window (#1175): tmux reads both from the pane's options
+    // (tty_style_changed). Only looked for once one has been set.
+    let mut local: Vec<(usize, Option<Colours>, Option<Colours>)> = Vec::new();
+    if app.pane_style_local {
+        for window in &app.windows {
+            crate::pane_style::each_pane(&window.root, &mut |pane| {
+                if let Some((style, active)) = crate::pane_style::content_styles(app, window, pane) {
+                    local.push((
+                        pane.id,
+                        style.as_deref().map(Colours::of),
+                        active.as_deref().map(Colours::of),
+                    ));
+                }
+            });
+        }
+    }
     let state = &mut app.style_colours;
+    state.engaged |= local.iter().any(|(_, s, a)| s.is_some_and(Colours::any) || a.is_some_and(Colours::any));
     let any_float_style = app
         .windows
         .iter()
@@ -123,7 +141,11 @@ pub(crate) fn reconcile(app: &mut AppState) {
             seen += 1;
             // A focused float is the active pane, so no tiled pane is.
             let active = !float_focused && Some(pane.id) == active_id;
-            push(&mut state.applied, window.id, pane, for_pane(global, global_active, active));
+            let (style, active_style) = match local.iter().find(|(id, _, _)| *id == pane.id) {
+                Some((_, s, a)) => (s.unwrap_or(global), a.unwrap_or(global_active)),
+                None => (global, global_active),
+            };
+            push(&mut state.applied, window.id, pane, for_pane(style, active_style, active));
         };
         walk(&window.root, &mut tiled);
         for (i, float) in window.floating.iter().enumerate() {

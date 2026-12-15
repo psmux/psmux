@@ -22,8 +22,6 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::FindWindow(..) => "find-window",
         CtrlReq::SetSessionGroup(..) => "new-session -t",
         CtrlReq::ListClients(..) | CtrlReq::ListClientsFormat(..) => "list-clients",
-        CtrlReq::DetachAllClients(..) | CtrlReq::DetachAllOtherClients(..) => "detach-client -a",
-        CtrlReq::ForceDetachClient(..) | CtrlReq::ForceDetachClientByTty(..) => "detach-client",
         CtrlReq::LockClient => "lock-client",
         CtrlReq::SuspendClient => "suspend-client",
         CtrlReq::RefreshClient => "refresh-client",
@@ -38,6 +36,7 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         | CtrlReq::ClaimPrepare(..)
         | CtrlReq::SourceJobDone { .. }
         | CtrlReq::SourceReplay(..)
+        | CtrlReq::SourceReplayRun(..)
         | CtrlReq::InFile(..)
         | CtrlReq::DebugStall(..)
         | CtrlReq::PaneForwardExtract(..)

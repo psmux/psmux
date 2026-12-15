@@ -132,6 +132,54 @@ pub(crate) fn dispatch(
                         }
                     }
                 }
+                // copied from server/mod.rs run_server (the ForceDetachClient,
+                // ForceDetachClientByTty, DetachAllOtherClients and
+                // DetachAllClients arms at 572031af), #798 round 26. Each acts
+                // on THIS session's clients; `-a` reaching the other sessions
+                // of the server is the loop's (`server::detach_across`). The
+                // shared changes: a detached client also leaves the session's
+                // frame receivers (`lp.clients`), and destroy-unattached ends
+                // this session, never the process (as ClientDetach above).
+                CtrlReq::ForceDetachClient(target_cid) => {
+                    detach_these(app, lp, &[target_cid], "DETACH", &mut hook_event);
+                    if app.attached_clients == 0 && app.destroy_unattached {
+                        flow = Flow::EndSession;
+                    }
+                }
+                CtrlReq::ForceDetachClientByTty(tty, kill_parent) => {
+                    if let Some(cid) = resolve_detach_target(app, &tty) {
+                        let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
+                        let was_present = app.client_registry.contains_key(&cid);
+                        detach_these(app, lp, &[cid], directive, &mut hook_event);
+                        if was_present && app.attached_clients == 0 && app.destroy_unattached {
+                            flow = Flow::EndSession;
+                        }
+                    }
+                }
+                CtrlReq::DetachAllOtherClients(except_cid, except_tty, kill_parent) => {
+                    let targets: Vec<u64> = detach_others_targets(app, except_cid, except_tty.as_deref())
+                        .into_iter()
+                        .map(|(cid, _)| cid)
+                        .collect();
+                    let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
+                    detach_these(app, lp, &targets, directive, &mut hook_event);
+                    if app.attached_clients == 0 && app.destroy_unattached {
+                        flow = Flow::EndSession;
+                    }
+                }
+                CtrlReq::DetachAllClients(kill_parent) => {
+                    let targets: Vec<u64> = app.client_registry.keys().copied().collect();
+                    let directive = if kill_parent { "DETACH-KILL-PARENT" } else { "DETACH" };
+                    detach_these(app, lp, &targets, directive, &mut hook_event);
+                    if !targets.is_empty() {
+                        app.latest_client_id = None;
+                        app.client_prefix_active = false;
+                        app.current_key_table = None;
+                    }
+                    if app.attached_clients == 0 && app.destroy_unattached {
+                        flow = Flow::EndSession;
+                    }
+                }
                 // copied from server/mod.rs run_server (line 3223 at 86a78100)
                 CtrlReq::NewWindow(cmd, name, detached, start_dir, title, empty, env_sets, placement, outcome) => {
                     if let Some(cmds) = app.hooks.get("before-new-window") { let cmds = cmds.clone(); crate::commands::run_hook_commands(&mut app, &cmds); }
@@ -1686,7 +1734,13 @@ pub(crate) fn dispatch(
                         crate::layout::dump_window_layout(&mut app, wid)
                             .and_then(|layout| {
                                 let border_lines =
-                                    options::get_option_value(&app, "pane-border-lines");
+                                    crate::pane_style::window_value(
+                                        &app,
+                                        app.windows.iter().find(|w| w.id == wid),
+                                        "pane-border-lines",
+                                    )
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| options::get_option_value(&app, "pane-border-lines"));
                                 let border_indicators =
                                     crate::pane_border::PaneBorderIndicators::parse(
                                         &options::get_option_value(
@@ -2757,6 +2811,7 @@ pub(crate) fn dispatch(
                     // focus, so "active pane" here is the target. Both
                     // attributes apply in this single request; the temp
                     // focus restores right after it.
+                    app.pane_style_local |= style.is_some();
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
                         if let Some(t) = title {
@@ -2764,7 +2819,7 @@ pub(crate) fn dispatch(
                             p.title = t;
                         }
                         if let Some(s) = style {
-                            p.pane_style = Some(s);
+                            crate::pane_style::select_pane_style(p, &s);
                         }
                     }
                     meta_dirty = true;
@@ -3254,9 +3309,10 @@ pub(crate) fn dispatch(
                 }
                 // copied from server/mod.rs run_server (line 4692 at f6611646)
                 CtrlReq::SetPaneStyle(style) => {
+                    app.pane_style_local = true;
                     let win = &mut app.windows[app.active_idx];
                     if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
-                        p.pane_style = Some(style);
+                        crate::pane_style::select_pane_style(p, &style);
                     }
                 }
                 // copied from server/mod.rs run_server (line 4434 at f6611646)
@@ -3600,7 +3656,7 @@ pub(crate) fn dispatch(
                         _ => None,
                     };
                     let started = super::source::finish_source(super::source::Pending {
-                        own: app.session_name.clone(),
+                        own: app.session_id,
                         writes,
                         job,
                         errors: parsed.errors,
@@ -4113,7 +4169,7 @@ pub(crate) fn dispatch(
                                         // session, as a line's do.
                                         let writes = super::router::global_writes(&cmd);
                                         if !writes.is_empty() {
-                                            super::server::spread_writes_then(app.session_name.clone(), writes, || {});
+                                            super::server::spread_writes_then(app.session_id, writes, || {});
                                         }
                                     }
                                 }
@@ -4182,7 +4238,7 @@ pub(crate) fn dispatch(
                         // every other session gets it, and sessions
                         // made later.
                         super::server::spread_writes_then(
-                            app.session_name.clone(),
+                            app.session_id,
                             vec![super::customize_write(&app, name, Some(value))],
                             || {},
                         );
@@ -4196,7 +4252,7 @@ pub(crate) fn dispatch(
                     if let Some(name) = crate::customize::reset(&mut app) {
                         // shared: as for an edit, every session.
                         super::server::spread_writes_then(
-                            app.session_name.clone(),
+                            app.session_id,
                             vec![super::customize_write(&app, &name, None)],
                             || {},
                         );
@@ -4264,4 +4320,51 @@ pub(crate) fn dispatch(
     lp.echo_pending_until = echo_pending_until;
     lp.temp_focus_restore = temp_focus_restore;
     Ok(flow)
+}
+
+/// shared (#798 round 26): detach `targets`, clients of this session, the way
+/// run_server's detach arms do (server/mod.rs at 572031af): a clean
+/// `directive` first so the client exits instead of reconnecting on the
+/// stream drop, the stream closed once the writer flushed it, the client out
+/// of the registry, the dynamic window sizes recomputed, %client-detached for
+/// the control clients and the client-detached hook. A detached client also
+/// stops receiving this session's pushed frames.
+fn detach_these(app: &mut AppState, lp: &mut SessionLoop, targets: &[u64], directive: &str, hook_event: &mut Option<&str>) {
+    if targets.is_empty() {
+        return;
+    }
+    let mut told: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for cid in targets {
+        if crate::types::send_directive_to_client(*cid, directive) {
+            told.insert(*cid);
+        }
+    }
+    for cid in targets {
+        let tty = app
+            .client_registry
+            .get(cid)
+            .map(|ci| ci.tty_name.clone())
+            .unwrap_or_else(|| crate::types::client_tty_name(*cid, None));
+        app.client_sizes.remove(cid);
+        if app.client_registry.remove(cid).is_some() {
+            app.attached_clients = app.attached_clients.saturating_sub(1);
+        }
+        lp.clients.remove(cid);
+        lp.dump_state_seen_full.remove(cid);
+        if !control::detach_control_client(app, *cid) {
+            if told.contains(cid) {
+                crate::types::shutdown_client_stream_after_flush(*cid);
+            } else {
+                crate::types::shutdown_client_stream(*cid);
+            }
+        }
+        control::emit_notification(app, crate::types::ControlNotification::ClientDetached { client: tty });
+    }
+    if app.latest_client_id.map_or(false, |c| !app.client_registry.contains_key(&c)) {
+        app.latest_client_id = app.client_registry.keys().max().copied();
+    }
+    if crate::resize_window::refresh_dynamic_window_sizes(app) {
+        resize_all_panes(app);
+    }
+    *hook_event = Some("client-detached");
 }

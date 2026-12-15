@@ -358,6 +358,27 @@ fn issue1164_only_set_and_setw_apply_early() {
 }
 
 #[test]
+fn issue1164_base_indexes_after_a_run_shell_are_there_for_the_first_frame() {
+    // Follow up on #1164: the window tab drew `0:pwsh` and then `5:pwsh`.
+    // base-index and pane-base-index are the first frame's window and pane
+    // numbers, so they apply at once as well, and stay kept for the job.
+    let mut app = AppState::new("s".to_string());
+    startup_parse(&mut app, "run-shell 'exit 0'\nset -g base-index 5\nset -g pane-base-index 3\n");
+    assert_eq!(app.window_base_index, 5);
+    assert_eq!(app.pane_base_index, 3);
+    let kept = kept_lines(&app);
+    assert_eq!(kept.len(), 3);
+    assert_eq!(kept[1], "directive: set -g base-index 5");
+    assert_eq!(kept[2], "directive: set -g pane-base-index 3");
+    assert!(startup_option_applies_early("set -g base-index 0"));
+    assert!(startup_option_applies_early("set-option -g pane-base-index 1"));
+    assert!(startup_option_applies_early("setw -g pane-base-index 1"));
+    // Not every name ending in -index: a user option still waits.
+    assert!(!startup_option_applies_early("set -g @my-index 1"));
+    assert!(!startup_option_applies_early("set -go base-index 1"));
+}
+
+#[test]
 fn issue1164_a_user_option_after_a_run_shell_still_waits_for_it() {
     // tests/test_issue886_startup_config_run.ps1 C: tmux sets @after only
     // once the shell is done.

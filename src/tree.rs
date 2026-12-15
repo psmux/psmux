@@ -672,7 +672,8 @@ pub fn pane_inner_size(rect: Rect, border_rows: u16) -> (u16, u16) {
 pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) {
     if window_index >= app.windows.len() || area.width == 0 || area.height == 0 { return; }
     // Reserve 1 row per leaf pane when pane-border-status is enabled (#288)
-    let border_status_rows: u16 = match app.builtin_text_options.get("pane-border-status").map(|s| s.as_str()) {
+    // The window's own pane-border-status, else the global one (#1175).
+    let border_status_rows: u16 = match crate::pane_style::window_value(app, app.windows.get(window_index), "pane-border-status") {
         Some("top") | Some("bottom") => 1,
         _ => 0,
     };

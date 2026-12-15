@@ -2681,6 +2681,8 @@ pub fn render_layout_json(
             copy_hl,
             clock,
         } => {
+            // A pane's own window-style / window-active-style (#1175).
+            let window_styles = crate::pane_look::content_styles(*id, window_styles);
             let window_style = window_styles.with_program_colours(
                 window_styles.for_pane(*active), *active, None, default_colours.as_ref(),
             );
@@ -2690,7 +2692,11 @@ pub fn render_layout_json(
             // dimmed; `apply_window_content_style` dims the cell colours itself.
             let window_fill = crate::style::dim_window_style(window_style, window_dim);
             // Reserve 1 row for the border label so it doesn't overlap content (#288).
-            let has_border_label = border_status != "off" && !border_format.is_empty() && area.height > 1;
+            // A pane's own pane-border-format can label it under an empty
+            // global one (#1175).
+            let has_border_label = border_status != "off"
+                && (!border_format.is_empty() || border_label.is_some())
+                && area.height > 1;
             let inner = pane_content_inner(area, border_status, border_format);
             // ── Sixel: collect the visible part of each image for post-draw emit (#431) ──
             // Mirror FRAME_HYPERLINKS: push geometry+id during render, defer the
@@ -3096,7 +3102,7 @@ pub fn render_layout_json(
                         .replace("#{pane_index}", &id.to_string())
                         .replace("#P", &id.to_string()),
                 };
-                let label_style = if *active { active_border_style } else { border_style };
+                let label_style = crate::pane_look::label_style(*id, *active, border_style, active_border_style);
                 let spans = crate::style::parse_inline_styles(&pane_label, label_style);
                 let label_width: u16 = spans.iter().map(|s| vt100::str_width(&s.content) as u16).sum();
                 if label_width > 0 && area.width >= label_width {
@@ -4436,6 +4442,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         pane_border_status: Option<String>,
         #[serde(default)]
         pane_border_format: Option<String>,
+        /// Panes with drawing options of their own (#1175, crate::pane_look).
+        #[serde(default)]
+        pane_looks: Vec<crate::pane_look::PaneLookWire>,
         #[serde(default)]
         pane_border_lines: Option<String>,
         /// copy-mode-line-numbers option (off/default/absolute/relative/hybrid)
@@ -10370,6 +10379,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     pane_active_border_style,
                     floating_pane_focused,
                 );
+            crate::pane_look::set_frame(&state.pane_looks, floating_pane_focused);
             render_layout_json(
                 f, &root, content_chunk, dim_preds, pane_border_style,
                 tiled_active_border_style, clock_active, clock_col, tiled_active_rect,
@@ -10403,6 +10413,12 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 tiled_active_rect,
                 border_indicators,
             );
+            if let Some(bc) = bchars {
+                crate::pane_look::recolor_borders(
+                    f.buffer_mut(), &root, content_chunk, state.zoomed,
+                    bc.vertical, bc.horizontal, border_indicators, floating_pane_focused,
+                );
+            }
 
             // Highlight the border under the cursor to preview what a drag would move.
             if let Some((hpos, ref hkind, harea)) = hovered_border {

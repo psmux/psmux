@@ -635,6 +635,9 @@ mod test_warm_pool_depth;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue661_warm_pool_depth.rs"]
 mod test_issue661_warm_pool_depth;
+#[cfg(test)]
+#[path = "../tests-rs/test_issue605_slow_shell_no_surge.rs"]
+mod test_issue605_slow_shell_no_surge;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_pane_id_monotonic_claim.rs"]

@@ -60,7 +60,9 @@ if ($v -match "C-b|C-a") { Write-Pass "-A fallback returned '$v'" }
 else { Write-Fail "-A fallback failed, got '$v'" }
 
 Write-Test "show-options -w -v window-size returns value"
-$v = (Psmux show-options -w -v window-size -t $SESSION | Out-String).Trim()
+# -A: a window that does not set window-size inherits it; tmux prints an
+# inherited value on a named query only with -A (#1175 follow up).
+$v = (Psmux show-options -w -v -A window-size -t $SESSION | Out-String).Trim()
 if ($v -ne "") { Write-Pass "show-options -w returned '$v'" }
 else { Write-Fail "show-options -w returned empty" }
 

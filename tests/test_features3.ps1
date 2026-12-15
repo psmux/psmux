@@ -165,7 +165,8 @@ if ("$val" -match "window-status-format|automatic-rename|window-size") { Write-P
 else { Write-Fail "showw alias missing expected window options" }
 
 Write-Test "show-window-options -v window option"
-$val = Psmux show-window-options -v window-size -t feat3 | Out-String
+# -A: without it tmux prints a window's own value only (#1175).
+$val = Psmux show-window-options -vA window-size -t feat3 | Out-String
 $val = $val.Trim()
 if ("$val" -ne "") { Write-Pass "show-window-options -v window-size returned '$val'" }
 else { Write-Fail "show-window-options -v window-size returned empty" }

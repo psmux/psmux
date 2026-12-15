@@ -96,8 +96,10 @@ $dump = & $PSMUX -L i559a show-options -g 2>&1 | Out-String
 if ($dump -match "monitor-silence 3") { Write-Pass "monitor-silence appears in the full -g dump (reporter's probe)" }
 else { Write-Fail "monitor-silence missing from full show-options -g dump" }
 
-$wv = (& $PSMUX -L i559a show-options -w -t r monitor-silence 2>&1 | Out-String).Trim()
-if ($wv -match "monitor-silence\s+3") { Write-Pass "window-scoped query returns the value (tmux window option)" }
+# -A: the window inherits the global 3; a named query prints an inherited
+# value only with -A, marked with * (tmux parity, #1175 follow up).
+$wv = (& $PSMUX -L i559a show-options -w -A -t r monitor-silence 2>&1 | Out-String).Trim()
+if ($wv -match "monitor-silence\*?\s+3") { Write-Pass "window-scoped query returns the value (tmux window option)" }
 else { Write-Fail "show-options -w returned '$wv'" }
 
 # Functional: create a second window so window 0 goes idle, then wait past the
