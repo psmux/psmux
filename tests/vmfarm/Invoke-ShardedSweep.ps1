@@ -101,6 +101,11 @@ function Say([string]$m, [string]$color = 'Gray') {
     Write-Host $l -ForegroundColor $color
 }
 Say "run $RunId, results in $out"
+# r27: no sweep between 2026-12-10 and 12-15 ran the perf phase, because they
+# were started from the broker's copy of this script (C:\ProgramData\
+# psmux-vmbroker-r25\vmfarm, copied 12-10 before the phase merged) and the log
+# never said so. Name the script and the phase up front.
+Say ("sweep script {0}; perf phase {1}" -f $PSCommandPath, $(if ($SkipPerf) { 'off (-SkipPerf)' } elseif ($Only) { 'off (-Only)' } elseif ($IncludeHostOnly) { 'off (-IncludeHostOnly)' } else { 'ON after the shards (run_all_tests -PerfOnly on one VM)' }))
 if (-not $NoTui) { try { $tuiPid = Start-ProgressTui; Say "progress window pid $tuiPid (Show-SweepDashboard.ps1)" } catch { Say "progress window not opened: $($_.Exception.Message)" 'DarkYellow' } }
 
 foreach ($b in 'psmux.exe', 'tmux.exe', 'pmux.exe') { if (-not (Test-Path (Join-Path $BinDir $b))) { throw "missing $b in $BinDir" } }
