@@ -23,6 +23,8 @@
 # Run: pwsh -NoProfile -File tests\test_issue1178_1179_config_key_names.ps1
 
 $ErrorActionPreference = 'Continue'
+# Every value comparison is case sensitive (-ceq / -cne): PowerShell's -eq
+# calls MC and mc equal, which is the very difference under test.
 $script:Pass = 0; $script:Fail = 0
 function P($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:Pass++ }
 function F($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Fail++ }
@@ -52,7 +54,7 @@ function Wait-Session($ns, $name, $timeout = 15) {
     $deadline = (Get-Date).AddSeconds($timeout)
     while ((Get-Date) -lt $deadline) {
         & $PSMUX -L $ns has-session -t $name 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { return $true }
+        if ($LASTEXITCODE -ceq 0) { return $true }
         Start-Sleep -Milliseconds 300
     }
     return $false
@@ -109,7 +111,7 @@ function Get-RootBindings($ns) {
         $s = "$l"
         if ($s -match '^\s*bind-key\s+(?:-r\s+)?-T\s+root\s+(\S+)\s+(.*)$') {
             $k = $Matches[1]; $cmd = $Matches[2]
-            if ($k.Length -ge 2 -and (($k[0] -eq '"' -and $k[-1] -eq '"') -or ($k[0] -eq "'" -and $k[-1] -eq "'"))) { $k = $k.Substring(1, $k.Length - 2) }
+            if ($k.Length -ge 2 -and (($k[0] -ceq '"' -and $k[-1] -ceq '"') -or ($k[0] -ceq "'" -and $k[-1] -ceq "'"))) { $k = $k.Substring(1, $k.Length - 2) }
             $k = $k -replace '\\(.)', '$1'
             if ($cmd -match '@k1178\s+(\S+)') { $map[$k] = $Matches[1] }
         }
@@ -124,16 +126,16 @@ function Check-Config-Layer($label, $ns, $sess) {
     $missing = @(); $wrong = @()
     foreach ($k in $expectRoot.Keys) {
         if (-not $r.Map.ContainsKey($k)) { $missing += $k }
-        elseif ($r.Map[$k] -ne $expectRoot[$k]) { $wrong += "$k=>$($r.Map[$k]) (want $($expectRoot[$k]))" }
+        elseif ($r.Map[$k] -cne $expectRoot[$k]) { $wrong += "$k=>$($r.Map[$k]) (want $($expectRoot[$k]))" }
     }
-    if ($missing.Count -eq 0 -and $wrong.Count -eq 0) { P "$label all $($expectRoot.Count) root bindings registered with the right key" }
+    if ($missing.Count -ceq 0 -and $wrong.Count -ceq 0) { P "$label all $($expectRoot.Count) root bindings registered with the right key" }
     else {
         if ($missing.Count) { F "$label missing bindings: $($missing -join ' ')" }
         if ($wrong.Count) { F "$label bound to the wrong command: $($wrong -join '; ')" }
     }
-    if ($r.Map.ContainsKey('M-C') -and $r.Map.ContainsKey('M-c') -and $r.Map['M-C'] -ne $r.Map['M-c']) { P "$label M-C and M-c are distinct (#1178)" }
+    if ($r.Map.ContainsKey('M-C') -and $r.Map.ContainsKey('M-c') -and $r.Map['M-C'] -cne $r.Map['M-c']) { P "$label M-C and M-c are distinct (#1178)" }
     else { F "$label M-C / M-c not distinct: M-C=$($r.Map['M-C']) M-c=$($r.Map['M-c'])" }
-    if ($r.Map['M-H'] -eq 'MH' -and $r.Map['M-h'] -eq 'mh') { P "$label later M-h did not replace earlier M-H (#1178)" }
+    if ($r.Map['M-H'] -ceq 'MH' -and $r.Map['M-h'] -ceq 'mh') { P "$label later M-h did not replace earlier M-H (#1178)" }
     else { F "$label M-H=$($r.Map['M-H']) M-h=$($r.Map['M-h'])" }
     $cm = Psm $ns list-keys -T copy-mode-vi | Where-Object { "$_" -match 'select-line' }
     if (($cm | Out-String) -match '\sM-V\s') { P "$label copy-mode-vi M-V kept its case" } else { F "$label copy-mode-vi M-V: $($cm | Out-String)" }
@@ -164,8 +166,8 @@ bind-key -n M-"<" set -g @k1178 lt
     $so = Psm $ns1 source-file $srcPath | Out-String
     if ($so -match 'unknown key') { F "L2 source-file: $so" } else { P "L2 source-file printed no unknown key error" }
     $m2 = (Get-RootBindings $ns1).Map
-    if ($m2['M-K'] -eq 'MK' -and $m2['M-k'] -eq 'mk') { P "L2 M-K and M-k distinct after source-file" } else { F "L2 M-K=$($m2['M-K']) M-k=$($m2['M-k'])" }
-    if ($m2['M-+'] -eq 'plus' -and $m2['M-<'] -eq 'lt') { P "L2 M-'+' and M-`"<`" bound as M-+ and M-<" } else { F "L2 M-+=$($m2['M-+']) M-<=$($m2['M-<'])" }
+    if ($m2['M-K'] -ceq 'MK' -and $m2['M-k'] -ceq 'mk') { P "L2 M-K and M-k distinct after source-file" } else { F "L2 M-K=$($m2['M-K']) M-k=$($m2['M-k'])" }
+    if ($m2['M-+'] -ceq 'plus' -and $m2['M-<'] -ceq 'lt') { P "L2 M-'+' and M-`"<`" bound as M-+ and M-<" } else { F "L2 M-+=$($m2['M-+']) M-<=$($m2['M-<'])" }
 
     # ---------------------------------------------------------------- 3
     Write-Host "`n--- Layer 3: bind-key from the CLI ---" -ForegroundColor Yellow
@@ -173,8 +175,8 @@ bind-key -n M-"<" set -g @k1178 lt
     Psm $ns1 bind-key -n M-q set -g '@k1178' mq | Out-Null
     Psm $ns1 bind-key -n 'M-;' set -g '@k1178' semi2 | Out-Null
     $m3 = (Get-RootBindings $ns1).Map
-    if ($m3['M-Q'] -eq 'MQ' -and $m3['M-q'] -eq 'mq') { P "L3 CLI M-Q and M-q distinct" } else { F "L3 CLI M-Q=$($m3['M-Q']) M-q=$($m3['M-q'])" }
-    if ($m3['M-;'] -eq 'semi2') { P "L3 CLI 'M-;' bound" } else { F "L3 CLI M-;=$($m3['M-;'])" }
+    if ($m3['M-Q'] -ceq 'MQ' -and $m3['M-q'] -ceq 'mq') { P "L3 CLI M-Q and M-q distinct" } else { F "L3 CLI M-Q=$($m3['M-Q']) M-q=$($m3['M-q'])" }
+    if ($m3['M-;'] -ceq 'semi2') { P "L3 CLI 'M-;' bound" } else { F "L3 CLI M-;=$($m3['M-;'])" }
 
     # ---------------------------------------------------------------- 4
     Write-Host "`n--- Layer 4: TUI, real Alt and Alt+Shift chords ---" -ForegroundColor Yellow
@@ -212,10 +214,10 @@ bind-key -n M-"<" set -g @k1178 lt
         $deadline = (Get-Date).AddSeconds(4)
         while ((Get-Date) -lt $deadline) {
             $got = ((Psm $ns1 show -gv '@k1178') | Out-String).Trim()
-            if ($got -ne 'none') { break }
+            if ($got -cne 'none') { break }
             Start-Sleep -Milliseconds 150
         }
-        if ($got -eq $c.Want) { P "L4 $($c.Name) fired @k1178=$got" }
+        if ($got -ceq $c.Want) { P "L4 $($c.Name) fired @k1178=$got" }
         else { F "L4 $($c.Name) gave @k1178=$got, want $($c.Want) (injector: $($log.Trim()))" }
     }
 
@@ -226,7 +228,7 @@ bind-key -n M-"<" set -g @k1178 lt
     $chords = @('^b', 'S:300', 'P::', 'S:300') + ($line.ToCharArray() | ForEach-Object { "P:$_" }) + @('ENTER', 'S:500')
     $log5 = & $inj $client.Id @chords 2>&1 | Out-String
     $m5 = (Get-RootBindings $ns1).Map
-    if ($m5['M-?'] -eq 'qmark') { P "L5 prompt bind-key M-'?' registered M-?" }
+    if ($m5['M-?'] -ceq 'qmark') { P "L5 prompt bind-key M-'?' registered M-?" }
     else {
         F "L5 prompt bind-key M-'?' not registered as M-? (map has: $((($m5.Keys | Where-Object { $_ -like 'M-*' }) | Sort-Object) -join ' '))"
         I "messages: $((Psm $ns1 show-messages | Out-String).Trim())"
@@ -234,7 +236,7 @@ bind-key -n M-"<" set -g @k1178 lt
     & $inj $client.Id 'A:?' | Out-Null
     Start-Sleep -Milliseconds 600
     $got5 = ((Psm $ns1 show -gv '@k1178') | Out-String).Trim()
-    if ($got5 -eq 'qmark') { P "L5 Alt+Shift+/ (?) fired the prompt binding" } else { F "L5 Alt+? gave @k1178=$got5" }
+    if ($got5 -ceq 'qmark') { P "L5 Alt+Shift+/ (?) fired the prompt binding" } else { F "L5 Alt+? gave @k1178=$got5" }
 
     Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue
     & $PSMUX -L $ns1 kill-server 2>&1 | Out-Null
@@ -249,7 +251,7 @@ bind-key -n M-"<" set -g @k1178 lt
         Check-Config-Layer 'L6' $ns6 's6'
         Psm $ns6 source-file $srcPath | Out-Null
         $m6 = (Get-RootBindings $ns6).Map
-        if ($m6['M-K'] -eq 'MK' -and $m6['M-k'] -eq 'mk' -and $m6['M-+'] -eq 'plus') { P "L6 shared source-file M-K/M-k/M-+ right" } else { F "L6 shared source-file M-K=$($m6['M-K']) M-k=$($m6['M-k']) M-+=$($m6['M-+'])" }
+        if ($m6['M-K'] -ceq 'MK' -and $m6['M-k'] -ceq 'mk' -and $m6['M-+'] -ceq 'plus') { P "L6 shared source-file M-K/M-k/M-+ right" } else { F "L6 shared source-file M-K=$($m6['M-K']) M-k=$($m6['M-k']) M-+=$($m6['M-+'])" }
     } else { F "L6 shared session did not start" }
     $env:PSMUX_SERVER_MODE = $null
 }
@@ -262,5 +264,5 @@ finally {
 
 Write-Host ""
 $total = $script:Pass + $script:Fail
-Write-Host "RESULTS: $($script:Pass) passed, $($script:Fail) failed (of $total)" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+Write-Host "RESULTS: $($script:Pass) passed, $($script:Fail) failed (of $total)" -ForegroundColor $(if ($script:Fail -ceq 0) { 'Green' } else { 'Red' })
 exit $script:Fail
