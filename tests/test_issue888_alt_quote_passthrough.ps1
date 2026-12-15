@@ -68,6 +68,59 @@ $E = [char]27
 $Win10 = [Environment]::OSVersion.Version.Build -lt 22000 -and -not $env:PSMUX_CONPTY_DIR
 # The recorder's request, with text after it on Windows 10.
 function Emit($e) { if ($e -and $Win10) { "${e}ready" } else { $e } }
+
+# The recorder asks for its key mode by WRITING `ESC[>4;2m`; psmux applies it
+# when it parses that output. A key that arrives first is encoded with the
+# mode the pane had then, legacy, exactly as tmux does (input-keys.c:690,
+# `switch (s->mode & EXTENDED_KEY_MODES)` at the time the key is handled).
+# So before typing, wait until the pane REPORTS the mode (#{pane_key_mode},
+# tmux format_cb_pane_key_mode), measured, not slept. A fixed 700 ms sleep
+# lost this race in 2 of 6 default runs (r27).
+function Wait-KeyMode($ns, $target, $want = 'Ext 2') {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $got = ''
+    while ($sw.ElapsedMilliseconds -lt 10000) {
+        $got = ((& $PSMUX -L $ns display -p -t $target '#{pane_key_mode}' 2>&1) -join '').Trim()
+        if ($got -eq $want) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    Write-Host ("  key mode of {0}: [{1}] after {2} ms" -f $target, $got, $sw.ElapsedMilliseconds) -ForegroundColor DarkGray
+    $script:LastKeyMode = $got
+    $got -eq $want
+}
+
+# Wait until the recorder has every `|` separator typed (one per key plus the
+# leading one), up to 8 s, instead of a fixed sleep: a key held back by the
+# console host and delivered late (r27: the last three keys of a shared run
+# came 1.2 s+ later in one read, in order) is then compared, not reported
+# as missing. The time it took is printed, and anything over 1.5 s is named.
+function Wait-Stream($log, $count, $label) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $n = 0
+    while ($sw.ElapsedMilliseconds -lt 8000) {
+        $n = @((Stream $log) -split ' ' | Where-Object { $_ -eq '7C' }).Count
+        if ($n -ge $count) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    $ms = $sw.ElapsedMilliseconds
+    $col = if ($ms -gt 1500) { 'Yellow' } else { 'DarkGray' }
+    Write-Host ("  {0}: {1}/{2} separators after {3} ms{4}" -f $label, $n, $count, $ms, $(if ($ms -gt 1500) { ' (slow: input held back)' } else { '' })) -ForegroundColor $col
+}
+
+# A failed case keeps its raw recorder log (the byte order is the evidence),
+# under the metrics folder perf suites use.
+$script:KeepDir = $null
+function Keep-Stream($log, $label) {
+    if (-not (Test-Path $log)) { return }
+    if (-not $script:KeepDir) {
+        $root = if ($env:PSMUX_METRICS_DIR) { $env:PSMUX_METRICS_DIR } else { Join-Path $env:USERPROFILE '.psmux-test-data\metrics' }
+        $script:KeepDir = Join-Path $root ("test_issue888\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + "_$PID")
+        New-Item -ItemType Directory -Force $script:KeepDir | Out-Null
+    }
+    $dest = Join-Path $script:KeepDir ("$label-" + [IO.Path]::GetFileName($log))
+    Copy-Item $log $dest -Force
+    Write-Host "  raw stream kept: $dest" -ForegroundColor DarkYellow
+}
 # key name -> (code point, legacy bytes)
 $keyTable = [ordered]@{
     "M-'" = @(39, '1B 27')
@@ -100,7 +153,11 @@ foreach ($mc in $modeCases) {
     if ($mc.emit) { & $PSMUX -L $NS -f $conf new-session -d -s "a$($mc.n)" -x 100 -y 30 -- $REC vt $log (Emit $mc.emit) 2>&1 | Out-Null }
     else { & $PSMUX -L $NS -f $conf new-session -d -s "a$($mc.n)" -x 100 -y 30 -- $REC vt $log 2>&1 | Out-Null }
     for ($i = 0; $i -lt 40 -and -not ((Get-Content $log -EA SilentlyContinue) -match 'READY'); $i++) { Start-Sleep -Milliseconds 250 }
-    Start-Sleep -Milliseconds 700
+    if ($mc.emit -and -not $Win10) {
+        if (-not (Wait-KeyMode $NS "a$($mc.n)")) { Write-Fail "A/$($mc.n): the pane never reported Ext 2 after its request (pane_key_mode [$script:LastKeyMode] after 10 s)"; Keep-Stream $log "A-mode" }
+    } else {
+        Start-Sleep -Milliseconds 700
+    }
     & $PSMUX -L $NS send-keys -t "a$($mc.n)" '|' 2>&1 | Out-Null
     $names = @($keyTable.Keys)
     foreach ($k in $names) {
@@ -109,14 +166,16 @@ foreach ($mc in $modeCases) {
         & $PSMUX -L $NS send-keys -t "a$($mc.n)" '|' 2>&1 | Out-Null
         Start-Sleep -Milliseconds 100
     }
-    Start-Sleep -Milliseconds 800
+    Wait-Stream $log ($names.Count + 1) "A/$($mc.n)"
     $parts = (Stream $log) -split ' ?7C ?'
     for ($i = 0; $i -lt $names.Count; $i++) {
         $k = $names[$i]; $cp = $keyTable[$k][0]
         $fmt = if ($Win10) { 'L' } else { $mc.fmt }
         $want = switch ($fmt) { 'L' { $keyTable[$k][1] } 'X' { Hex "$E[27;3;$cp~" } 'U' { Hex "$E[$cp;3u" } }
-        if ($parts[$i + 1] -eq $want) { Write-Pass "send-keys $($mc.n) $k -> [$want]" } else { Write-Fail "send-keys $($mc.n) $k got [$($parts[$i + 1])] want [$want]" }
+        if ($parts[$i + 1] -eq $want) { Write-Pass "send-keys $($mc.n) $k -> [$want]" } else { Write-Fail "send-keys $($mc.n) $k got [$($parts[$i + 1])] want [$want]"; $aFail = $true }
     }
+    if ($aFail) { Keep-Stream $log "A" }
+    $aFail = $false
     # Shared server mode (#798): one server per namespace reads only the first
     # -f, as tmux reads its config at server start (server-client.c:2918), and
     # extended-keys is a global option, so each mode case needs a fresh server.
@@ -195,12 +254,15 @@ foreach ($c in $attCases) {
         Stop-Attached $a
         continue
     }
+    if ($c.emit -and -not $Win10) {
+        if (-not (Wait-KeyMode $ns "b$($c.n)")) { Write-Fail "B/$($c.n): the pane never reported Ext 2 after its request (pane_key_mode [$script:LastKeyMode] after 10 s)"; Keep-Stream $log "B-mode" }
+    }
     if ($c.n -eq 'shared') {
         $srv = Get-CimInstance Win32_Process -Filter "Name='$EXE_NAME'" | Where-Object { $_.CommandLine -match "--shared-server" -and $_.CommandLine -match "-L $ns(\s|$)" }
         if ($srv) { Write-Pass "shared: the session runs in the shared server" } else { Write-Fail "shared: no --shared-server process for $ns" }
     }
     & $INJECT $a.client @steps | Out-Null
-    Start-Sleep -Milliseconds 1200
+    Wait-Stream $log ($recCases.Count + 1) "B/$($c.n)"
     $parts = (Stream $log) -split ' ?7C ?'
     for ($i = 0; $i -lt $recCases.Count; $i++) {
         $rc = $recCases[$i]
@@ -210,8 +272,10 @@ foreach ($c in $attCases) {
             $want = Hex "$E[27;$mod;$($rc[2])~"
         }
         if ($parts[$i + 1] -eq $want) { Write-Pass "attached $($c.n): $($rc[0]) -> [$want]" }
-        else { Write-Fail "attached $($c.n): $($rc[0]) got [$($parts[$i + 1])] want [$want]" }
+        else { Write-Fail "attached $($c.n): $($rc[0]) got [$($parts[$i + 1])] want [$want]"; $bFail = $true }
     }
+    if ($bFail) { Keep-Stream $log "B" }
+    $bFail = $false
     Stop-Attached $a
 }
 
