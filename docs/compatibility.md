@@ -281,9 +281,10 @@ psmux new-session -d -s s -n zero
 psmux new-window  -d -t "s:" -n one
 psmux set-option -w -t "s:zero" remain-on-exit on
 
-psmux show-options -w -v -t "s:zero" remain-on-exit   # on
-psmux show-options -w -v -t "s:one"  remain-on-exit   # off  (inherited)
-psmux show-options -g -v remain-on-exit               # off  (untouched)
+psmux show-options -w -v -t "s:zero" remain-on-exit     # on
+psmux show-options -w -v -t "s:one"  remain-on-exit     # nothing, the window has no value of its own
+psmux show-options -w -v -A -t "s:one" remain-on-exit   # off  (inherited)
+psmux show-options -g -v remain-on-exit                 # off  (untouched)
 ```
 
 The chain is pane, then window, then global, the way tmux resolves an option. `-wg` writes the global window table, `-w -u` removes one window's entry so it inherits again, and `-p` still outranks `-w` on the pane that has it. `show-options -w -A` marks every inherited entry with tmux's `*`:

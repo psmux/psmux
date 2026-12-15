@@ -483,7 +483,7 @@ A psmux extension that creates a pane floating above the tiled layout.
 **show-options** (`show`, `show-option`) and **show-window-options** (`showw`, `show-window-option`)
 - Boolean: `-A` (include inherited), `-g` (global), `-H` (list the hooks too), `-s` (server scope), `-w` (window scope), `-p` (pane scope, #580), `-v` (value only), `-q` (quiet)
 - Value: `-t` (window selector), `-F <format>` (tmux 3.8: the line printed for each option, see [Options one by one](scripting.md#options-one-by-one-show-options--f))
-- `-w` reads the target window's table with the global as its parent, so `show-options -w -v -t s:zero remain-on-exit` answers for **that** window (#648). psmux prints the resolved value where tmux prints a blank for a window option the window never set; that is what tmux's own `show -wA -v` prints, and libtmux and tmuxp probe window scope expecting an answer (#321). `-A` adds tmux's inheritance marker, so `show-options -w -A` appends `*` to the NAME of every option the window inherits and leaves a window-local one unmarked:
+- `-w` reads the target window's table with the global as its parent, so `show-options -w -v -t s:zero remain-on-exit` answers for **that** window (#648). A named option the window never set prints nothing, as in tmux, and `show -wA -v` prints the value it inherits (#1175). `pane-base-index`, `base-index` and `mouse` print the inherited value without `-A` too, because libtmux and tmuxp probe them at window scope expecting an answer (#321). `-A` adds tmux's inheritance marker, so `show-options -w -A` appends `*` to the NAME of every option the window inherits and leaves a window-local one unmarked:
 
 ```text
 psmux set-option -w -t s:zero remain-on-exit on
