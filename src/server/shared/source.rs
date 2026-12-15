@@ -64,14 +64,18 @@ struct SharedIo {
     port: u16,
     key: String,
     tx: mpsc::Sender<CtrlReq>,
+    /// The startup config's job: its connections open with
+    /// STARTUP_JOB_LINE, as the per session startup job's do.
+    startup: bool,
 }
 
 impl SourceJobIo for SharedIo {
     fn run_command(&mut self, file: &str, line: &str) -> std::io::Result<String> {
+        let first = if self.startup { source_job::STARTUP_JOB_LINE } else { source_job::SOURCE_JOB_LINE };
         let request = if file.is_empty() {
-            format!("{}\n{}\n", source_job::SOURCE_JOB_LINE, line)
+            format!("{}\n{}\n", first, line)
         } else {
-            format!("{}\n{}{}\n{}\n", source_job::SOURCE_JOB_LINE, source_job::CURRENT_FILE_PREFIX, file, line)
+            format!("{}\n{}{}\n{}\n", first, source_job::CURRENT_FILE_PREFIX, file, line)
         };
         crate::session::exchange_on_port(self.port, &self.key, None, &request, None)
     }
@@ -105,7 +109,7 @@ pub(crate) fn finish_source(p: Pending) -> bool {
         Some((port, key, tx, lines)) => {
             let done_tx = tx.clone();
             let new_from = errors.len();
-            let mut io = SharedIo { port, key, tx };
+            let mut io = SharedIo { port, key, tx, startup: false };
             let (warnings, outcome) =
                 source_job::run_source_job_reporting(&mut io, lines, errors.clone(), errors);
             let _ = done_tx.send(CtrlReq::SourceJobDone { warnings, new_from, outcome, waiter: done });
@@ -117,6 +121,25 @@ pub(crate) fn finish_source(p: Pending) -> bool {
         }
     });
     has_job
+}
+
+/// Start the job for the commands the startup config kept, in the server's
+/// first session (`server::start_startup_config_job`). It runs as a runtime
+/// source's job does here: the replayed config lines through
+/// `CtrlReq::SourceReplay`, which the shared dispatcher serves and whose
+/// server wide writes reach every session, rather than the per session job's
+/// `SourceReplayRun`, which it does not. Reports with `SourceJobDone`.
+/// Returns whether the thread started.
+pub(crate) fn spawn_startup_job(port: u16, key: String, tx: mpsc::Sender<CtrlReq>, lines: Vec<DeferredConfigLine>) -> bool {
+    std::thread::Builder::new()
+        .name("psmux-startup-config".into())
+        .spawn(move || {
+            let done_tx = tx.clone();
+            let mut io = SharedIo { port, key, tx, startup: true };
+            let (warnings, outcome) = source_job::run_source_job_reporting(&mut io, lines, Vec::new(), Vec::new());
+            let _ = done_tx.send(CtrlReq::SourceJobDone { warnings, new_from: 0, outcome, waiter: None });
+        })
+        .is_ok()
 }
 
 /// The `CtrlReq::SourceReplay` arm's shared part: the replayed line's server

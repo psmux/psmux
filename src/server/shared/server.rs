@@ -48,6 +48,35 @@ pub(crate) fn in_shared_server() -> bool {
     IN_SHARED_SERVER.load(Ordering::Relaxed)
 }
 
+/// Set once a session of this server has run the startup config's commands
+/// (`start_startup_config_job`). tmux runs the config once, when the server
+/// starts, so only the first session made keeps and runs them.
+static STARTUP_CONFIG_RAN: AtomicBool = AtomicBool::new(false);
+
+/// True inside the shared server until a session has run the startup
+/// config's commands (see `shared::startup_config_keeps_commands`).
+pub(crate) fn startup_config_pending() -> bool {
+    in_shared_server() && !STARTUP_CONFIG_RAN.load(Ordering::Acquire)
+}
+
+/// Start the source job for the commands the startup config kept, as the per
+/// session server does once its first window exists (`server::mod`
+/// `start_startup_config_job`, issue #842): each command goes to this
+/// session's listener, each config line back to the loop, its warnings join
+/// `config_warnings` when it ends. Only the server's first session gets here.
+fn start_startup_config_job(app: &mut AppState) {
+    STARTUP_CONFIG_RAN.store(true, Ordering::Release);
+    let lines = std::mem::take(&mut app.startup_source_lines);
+    if lines.is_empty() {
+        return;
+    }
+    if let (Some(port), Some(tx)) = (app.control_port, app.control_tx.clone()) {
+        if super::source::spawn_startup_job(port, app.session_key.clone(), tx, lines) {
+            app.source_jobs_running += 1;
+        }
+    }
+}
+
 thread_local! {
     static ON_LOOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1051,6 +1080,7 @@ fn run(ns: Option<String>) -> ! {
                     }
                 }
                 Msg::Control(cmd, resp) => {
+                    let is_new_session = matches!(cmd, ControlCmd::NewSession(_));
                     let outcome = match cmd {
                         ControlCmd::Ping => Outcome::Done(String::new()),
                         ControlCmd::PaneSession(id) => Outcome::Done(sessions_holding_pane(&sessions, &groups, id).join("
@@ -1079,7 +1109,19 @@ fn run(ns: Option<String>) -> ! {
                             }
                         }
                     };
+                    // The server's first new-session failed (a default-shell
+                    // that does not start, #370): nothing holds the server, so
+                    // it ends, as a tmux server whose first session fails and
+                    // a per session server do. The next new-session starts a
+                    // fresh server that reads its client's config, instead of
+                    // joining this one and its config for up to 30 seconds.
+                    let first_start_failed =
+                        is_new_session && matches!(outcome, Outcome::Failed(_)) && !had_session && sessions.is_empty();
                     let _ = resp.send(outcome);
+                    if first_start_failed {
+                        wait_for_control_replies(Duration::from_secs(2));
+                        shutdown(&mut sessions, &marker_path, pid, &ns, None);
+                    }
                 }
             }
         }
@@ -1939,7 +1981,20 @@ fn set_up_session(
 
     crate::util::merge_session_env_into_app(app, &args.env);
     crate::config::populate_default_bindings(app);
+    // The first session of the server keeps the config's commands for a
+    // source job (tmux runs the config once, at server start).
+    let runs_startup_config = startup_config_pending();
     load_config(app);
+    if runs_startup_config {
+        // The record a user can look at, as the per session server writes
+        // it after its config load (#370); the client is told over the port.
+        write_config_warnings_log(&app.config_warnings);
+    } else {
+        // tmux runs the config, and so its plugins, once per server: the
+        // first session started them. Left queued here, a later source-file
+        // in this session would start them again.
+        app.pending_plugin_scripts.clear();
+    }
     // The server wide writes made so far (set -g, setenv -g, set-hook -g,
     // bind): tmux keeps them once per server, so a new session has them
     // before its first window and its hooks (#798 round 26, `apply_replayed`).
@@ -1970,11 +2025,24 @@ fn set_up_session(
     } else {
         create_window(pty_system, app, args.command.as_deref(), args.start_dir.as_deref(), false)
     };
-    created.map_err(|e| format!("create window failed: {e}"))?;
+    if let Err(e) = created {
+        // As the per session server does when its first window fails (#370):
+        // the report the CLI points the user at, under this session's base.
+        #[cfg(windows)]
+        crate::server::write_startup_error_log(&e, base);
+        return Err(format!("create window failed: {e}"));
+    }
     resize_all_panes(app);
     apply_initial_window_name(app, args.window_name.as_deref());
     crate::commands::fire_hooks(app, "client-attached");
     crate::commands::fire_hooks(app, "session-created");
+    if runs_startup_config {
+        start_startup_config_job(app);
+        // The plugin scripts the config declared, as the per session server
+        // starts them once its window exists; the loop answers their psmux
+        // calls once this session is in it.
+        drop(spawn_plugin_scripts(app));
+    }
     Ok(mark)
 }
 
@@ -2766,6 +2834,29 @@ fn join_peers(globals: &Globals, peer: Peer, mark: usize) {
 /// `AUTH <key>`, then `new-session` followed by `field=value` lines (values
 /// escaped by `router::encode_field`) and `end`, or `ping`. The reply is
 /// written by `reply::reply_text`.
+/// Control replies the loop has answered (or will) that their connection
+/// thread has not written yet. A server that ends right after an answer
+/// (its first new-session failed) waits for them, so the CLI reads why.
+static CONTROL_REPLIES_OWED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a reply written (or given up) when its connection thread leaves.
+struct OwedReply;
+
+impl Drop for OwedReply {
+    fn drop(&mut self) {
+        CONTROL_REPLIES_OWED.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Wait, at most `limit`, for the connection threads to write the replies
+/// the loop has given them.
+fn wait_for_control_replies(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while CONTROL_REPLIES_OWED.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, globals: &Globals) {
     use std::io::BufRead;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -2843,6 +2934,8 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
         }
     };
     let (rtx, rrx) = mpsc::channel::<Outcome>();
+    CONTROL_REPLIES_OWED.fetch_add(1, Ordering::AcqRel);
+    let _owed = OwedReply;
     if tx.send(Msg::Control(cmd, rtx)).is_err() {
         let _ = w.write_all(reply::reply_text(&Outcome::Failed("server is shutting down".into())).as_bytes());
         return;

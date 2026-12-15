@@ -199,6 +199,16 @@ pub fn in_shared_server_process() -> bool {
     server::in_shared_server()
 }
 
+/// Whether the startup config being read now (`config::parse_startup_config`)
+/// should keep its commands for a source job, as a per session server does.
+/// tmux runs the config once, when the server starts (cfg.c start_cfg), so in
+/// the shared server only the first session it makes keeps them and runs them
+/// (`server::start_startup_config_job`); a later session reads the config as
+/// before. False everywhere outside the shared server.
+pub fn startup_config_keeps_commands() -> bool {
+    server::startup_config_pending()
+}
+
 pub fn not_available_message() -> String {
     if server::in_shared_server() {
         "shared server mode: new-session from a hook or the config is not supported yet \
@@ -628,3 +638,7 @@ mod tests_issue798_shared_server;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_shared_input_paths.rs"]
 mod tests_shared_input_paths;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_config_aliases.rs"]
+mod tests_issue798_shared_config_aliases;
