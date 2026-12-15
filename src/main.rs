@@ -1605,7 +1605,16 @@ fn run_main() -> io::Result<()> {
 
 /// One CLI run over `argv` (program name first). `alias_expanded` is set on
 /// the run that carries a `command-alias`'s commands (run_cli_alias).
-fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
+fn run_main_with(mut argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
+    // A tmux alias or a unique prefix of a tmux name (`nextl`, `list-w`) is
+    // that command from here on, as tmux's cmd_find reads it, so every arm,
+    // flag template and route below sees the full name. `server` is psmux's
+    // own server process, never server-access.
+    if let Some(index) = process_command_index(&argv) {
+        if argv[index] != "server" {
+            crate::cli::canonicalize_command_word(&mut argv[index..]);
+        }
+    }
     // `-L=foo` first (flag_equals), then `-Lfoo` (attached globals), then
     // command-level `-tname` (attached target): running attached passes
     // first would mis-split `-L=foo` into `-L` + `=foo`.
@@ -6712,6 +6721,24 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 send_control("customize-mode\n".to_string())?;
                 return Ok(());
             }
+            // show-prompt-history (showphist) and clear-prompt-history
+            // (clearphist): the server's arms answer them; the CLI had no arm
+            // for either, so both refused as unknown commands.
+            "show-prompt-history" | "clear-prompt-history" => {
+                let line = cmd_args.iter().map(|a| crate::util::quote_arg_if_needed(a)).collect::<Vec<_>>().join(" ");
+                let resp = send_control_with_response(format!("{}\n", line))?;
+                if resp.trim_start().starts_with("ERROR") {
+                    eprintln!("psmux: {}", resp.trim_start().trim_start_matches("ERROR:").trim());
+                    std::process::exit(1);
+                }
+                print!("{}", resp);
+                return Ok(());
+            }
+            // server-access: multi user access control, which psmux does not
+            // have (its server answers it with nothing as well).
+            "server-access" => {
+                return Ok(());
+            }
             // choose-client - List clients interactively
             "choose-client" => {
                 // Single-client model — returns current client info
@@ -6789,9 +6816,12 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 }
                 // Unknown command - print error and exit
                 if !cmd.is_empty() {
-                    eprintln!("psmux: unknown command: {}", cmd);
+                    // tmux's text: "unknown command: x", or "ambiguous
+                    // command: x, could be: a, b" for a prefix of several.
+                    let error = crate::cli::command_lookup_error(cmd);
+                    eprintln!("psmux: {}", error);
                     eprintln!("Run 'psmux --help' for usage information.");
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown command: {}", cmd)));
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, error));
                 }
             }
         }
