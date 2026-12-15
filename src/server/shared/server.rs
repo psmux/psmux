@@ -439,6 +439,10 @@ pub(crate) struct SessionLoop {
     /// Set by the rename-session arm (#798 round 22): `run_request` moves
     /// the session's name guard and peer entry onto its new name.
     pub renamed: bool,
+    /// Requests that arrived while a paste waited for a busy clipboard
+    /// (copied from run_server's `held_behind_paste`, #428): they run in
+    /// order once the paste is done, so typed keys never overtake it.
+    held_behind_paste: Vec<CtrlReq>,
     last_alert_check: Instant,
     last_reap: Instant,
     last_registry_check: Instant,
@@ -461,6 +465,7 @@ impl SessionLoop {
             clients: HashSet::new(),
             last_push: now,
             renamed: false,
+            held_behind_paste: Vec::new(),
             last_alert_check: now,
             last_reap: now,
             last_registry_check: now,
@@ -941,8 +946,18 @@ fn run(ns: Option<String>) -> ! {
         } else {
             50
         };
-        let mut pending: Vec<Msg> = Vec::new();
-        if let Ok(m) = msg_rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+        // copied from run_server (4681f566, #428): a paste waiting for a
+        // busy clipboard is finished once the read is done or overdue, and
+        // what was held behind it is released, ahead of anything new.
+        let (paste_waiting, mut pending) =
+            release_held_behind_paste(&mut sessions, &groups, &mut ids, &mut bufs, &ns, &mut ended);
+        let timeout_ms = if paste_waiting { timeout_ms.min(5) } else { timeout_ms };
+        let first = if pending.is_empty() {
+            msg_rx.recv_timeout(Duration::from_millis(timeout_ms)).ok()
+        } else {
+            msg_rx.try_recv().ok()
+        };
+        if let Some(m) = first {
             pending.push(m);
             while let Ok(m) = msg_rx.try_recv() {
                 pending.push(m);
@@ -960,6 +975,15 @@ fn run(ns: Option<String>) -> ! {
                 Msg::Req(sid, req) => {
                     if ended.iter().any(|(e, _)| *e == sid) {
                         continue;
+                    }
+                    // Behind a paste still waiting for the clipboard, input
+                    // and commands queue up in order; frames are still served
+                    // (run_server, #428).
+                    if let Some(s) = sessions.get_mut(&sid) {
+                        if s.app.clipboard_paste_pending.is_some() && crate::server::holds_behind_paste(&req) {
+                            s.lp.held_behind_paste.push(req);
+                            continue;
+                        }
                     }
                     if !matches!(req, CtrlReq::PtyWake | CtrlReq::DumpState(..)) {
                         last_client_activity = Instant::now();
@@ -1100,6 +1124,48 @@ fn run(ns: Option<String>) -> ! {
             }
         }
     }
+}
+
+/// Poll every session's paste that waits for a busy clipboard (run_server's
+/// loop, #428): one whose read is done or overdue is delivered, and the
+/// requests held behind it come back, in order, to run before anything new.
+/// Returns whether a paste is still waiting, and the released requests.
+fn release_held_behind_paste(
+    sessions: &mut BTreeMap<usize, Session>,
+    groups: &Groups,
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    ended: &mut Vec<(usize, &'static str)>,
+) -> (bool, Vec<Msg>) {
+    let mut waiting = false;
+    let mut released = Vec::new();
+    let sids: Vec<usize> = sessions
+        .iter()
+        .filter(|(_, s)| s.app.clipboard_paste_pending.is_some() || !s.lp.held_behind_paste.is_empty())
+        .map(|(k, _)| *k)
+        .collect();
+    for sid in sids {
+        if sessions.get(&sid).is_some_and(|s| s.app.clipboard_paste_pending.is_some()) {
+            let flow = run_in(sessions, groups, sid, ids, bufs, ns, true, |app, lp| {
+                if crate::commands::poll_pending_clipboard_paste(app) {
+                    lp.state_dirty = true;
+                }
+                Ok(Flow::Continue)
+            });
+            if flow == Some(Flow::EndSession) {
+                ended.push((sid, "panic"));
+                continue;
+            }
+        }
+        let Some(s) = sessions.get_mut(&sid) else { continue };
+        if s.app.clipboard_paste_pending.is_some() {
+            waiting = true;
+        } else {
+            released.extend(std::mem::take(&mut s.lp.held_behind_paste).into_iter().map(|r| Msg::Req(sid, r)));
+        }
+    }
+    (waiting, released)
 }
 
 /// Run `f` for one session with the session entered (see the module comment),
