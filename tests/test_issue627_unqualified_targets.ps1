@@ -136,7 +136,19 @@ Start-Sleep -Milliseconds 700
 $panes = Px @('list-panes', '-a', '-F', '#{session_name} #{window_id} #{pane_id}')
 Write-Info "list-panes -a:`n$($panes.stdout)"
 $rows = @($panes.stdout -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-if ($rows -contains "$SA @2 %3" -and $rows -contains "$SB @1 %1") {
+# Shared mode (#798): one server numbers panes and windows for the whole
+# namespace like tmux (window.c:437, window.c:1312), so beta gets @3 %4 rather
+# than a second @1 %1. Every row below that only exists because ids repeat per
+# session is pinned to the tmux answer instead.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$SBW = '@1'; $SBP = '%1'
+if ($script:SharedMode) {
+    $brow = @($rows | Where-Object { $_ -like "$SB *" }) | Select-Object -First 1
+    if ($brow) { $SBW = ($brow -split ' ')[1]; $SBP = ($brow -split ' ')[2] }
+}
+if ($script:SharedMode -and $rows -contains "$SA @2 %3" -and $rows.Count -eq 4 -and (@($rows | ForEach-Object { ($_ -split ' ')[2] }) | Sort-Object -Unique).Count -eq 4 -and $SBW -ne '@1' -and $SBP -ne '%1') {
+    Write-Pass "rig (shared): %3 and @2 exist ONLY in $SA, $SB got the server wide ids $SBW $SBP"
+} elseif (-not $script:SharedMode -and $rows -contains "$SA @2 %3" -and $rows -contains "$SB @1 %1") {
     Write-Pass "rig matches the report: %3 and @2 exist ONLY in $SA"
 } else {
     Write-Fail "rig did not build as reported (got $($rows -join ' | ')) - later rows are meaningless"
@@ -202,7 +214,7 @@ if ($se -match "can't find window: @9999" -and $split.rc -eq 1) {
 }
 
 Write-Section "ROW 5: qualified forms keep working"
-foreach ($pair in @(@("${SA}:@2", "$SA/@2/%2"), @("${SA}:@2.%3", "$SA/@2/%3"), @("${SB}:@1", "$SB/@1/%1"))) {
+foreach ($pair in @(@("${SA}:@2", "$SA/@2/%2"), @("${SA}:@2.%3", "$SA/@2/%3"), @("${SB}:$SBW", "$SB/$SBW/$SBP"))) {
     $r = Disp $pair[0]
     if ($r.rc -eq 0 -and $r.stdout -eq $pair[1]) {
         Write-Pass "-t $($pair[0]) -> $($r.stdout)"
@@ -230,7 +242,7 @@ $marker = 'I627MARK' + [guid]::NewGuid().ToString('N').Substring(0,6)
 Px @('send-keys', '-t', '%3', "echo $marker", 'Enter') | Out-Null
 Start-Sleep -Milliseconds 1500
 $capOwner = Px @('capture-pane', '-p', '-t', "${SA}:@2.%3")
-$capOther = Px @('capture-pane', '-p', '-t', "${SB}:@1.%1")
+$capOther = Px @('capture-pane', '-p', '-t', "${SB}:$SBW.$SBP")
 if ($capOwner.stdout -match [regex]::Escape($marker)) {
     Write-Pass "the marker landed in ${SA}'s %3"
 } else {
@@ -255,7 +267,7 @@ Write-Section "AMBIGUITY: several owners and the routed session owns none -> exi
 # gamma is created LAST, so recency routes there, and gamma has only one window
 # with one pane (%1). %2 is then owned by alpha AND beta-after-a-split, which is
 # exactly the shape #569 refuses.
-Px @('split-window', '-d', '-t', "${SB}:@1") | Out-Null
+Px @('split-window', '-d', '-t', "${SB}:$SBW") | Out-Null
 Start-Sleep -Milliseconds 500
 Px @('new-session', '-d', '-s', $SG, '-n', 'g1') | Out-Null
 Start-Sleep -Milliseconds 700
@@ -265,7 +277,24 @@ Write-Info "owners now:`n$($owners.stdout)"
 # The recency fallback is also insufficient when it happens to hold the id
 # along with other sessions (issue #1078). A current pane in that same session
 # provides real context and may still use those ids.
-foreach ($pair in @(@('%1', 'pane'), @('@1', 'window'))) {
+if ($script:SharedMode) {
+    # No id has two owners on one server: each bare id resolves to its owner,
+    # with or without a current pane in another session ($TMUX).
+    Write-Host "  [SKIP] ambiguous bare id refusal and its diagnostic: ids are server wide (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    foreach ($pair in @(@('%1', "$SA/@1/%1"), @('@1', "$SA/@1/%1"), @('%2', "$SA/@2/%2"))) {
+        $r = Disp $pair[0]
+        if ($r.rc -eq 0 -and $r.stdout -eq $pair[1]) { Write-Pass "bare $($pair[0]) resolves to its one owner: $($r.stdout)" }
+        else { Write-Fail "bare $($pair[0]) -> '$($r.all)' rc=$($r.rc), expected '$($pair[1])'" }
+    }
+    $port = (Get-Content -LiteralPath (Join-Path $root "${NS}__${SG}.port") -Raw).Trim()
+    $env:TMUX = "fixture,$port,0"
+    try {
+        $r = Disp '%1'
+        if ($r.rc -eq 0 -and $r.stdout -eq "$SA/@1/%1") { Write-Pass "bare %1 with a current pane in $SG still names $SA's pane (tmux parity)" }
+        else { Write-Fail "bare %1 with current pane context -> '$($r.all)' rc=$($r.rc)" }
+    } finally { $env:TMUX = $null }
+}
+foreach ($pair in $(if ($script:SharedMode) { @() } else { @(@('%1', 'pane'), @('@1', 'window')) })) {
     $id, $kind = $pair
     $r = Split-Streams @('-L', $NS, '-f', $conf, 'display-message', '-p', '-t', $id, $FMT)
     if ($r.rc -eq 1 -and -not $r.stdout.Trim() -and $r.stderr -match "ambiguous $kind id $id") {
@@ -275,6 +304,7 @@ foreach ($pair in @(@('%1', 'pane'), @('@1', 'window'))) {
     }
 }
 
+if (-not $script:SharedMode) {
 $port = (Get-Content -LiteralPath (Join-Path $root "${NS}__${SG}.port") -Raw).Trim()
 $env:TMUX = "fixture,$port,0"
 try {
@@ -305,6 +335,7 @@ if ($r.all -notmatch [regex]::Escape("${NS}__")) {
     Write-Pass "the refusal does not leak the '<ns>__<session>' registry base name"
 } else {
     Write-Fail "the refusal leaked a registry base name: '$($r.all)'"
+}
 }
 # @2 is STILL unique to alpha even now, so it must keep resolving. Only the
 # session and window are asserted here: which pane of @2 is active depends on

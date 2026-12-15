@@ -53,6 +53,11 @@ $TUISESS   = "test_i619btui"
 $PSMUX_DIR = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPROFILE\.psmux" }
 
 $script:TestsPassed = 0
+# Shared server mode (#798): one server per namespace reads its config only
+# when it starts, as tmux does (server-client.c:2918). The config file arm
+# runs in a -L namespace of its own there; $script:NsArgs is that -L.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$script:NsArgs = @()
 $script:TestsFailed = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red;   $script:TestsFailed++ }
@@ -62,7 +67,7 @@ function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor Gray }
 $script:OutFile = Join-Path $env:TEMP "t619b_out.txt"
 $script:ErrFile = Join-Path $env:TEMP "t619b_err.txt"
 function Invoke-Psmux([string[]]$ArgList) {
-    $proc = Start-Process -FilePath $PSMUX -ArgumentList $ArgList -NoNewWindow -Wait -PassThru `
+    $proc = Start-Process -FilePath $PSMUX -ArgumentList (@($script:NsArgs) + @($ArgList)) -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput $script:OutFile -RedirectStandardError $script:ErrFile
     [pscustomobject]@{
         rc  = $proc.ExitCode
@@ -72,8 +77,8 @@ function Invoke-Psmux([string[]]$ArgList) {
 }
 # Session-creating calls run WITHOUT redirection: the detached server inherits
 # the redirected handles and the next redirected call then fights it for them.
-function New-PsmuxSession($name) { & $PSMUX new-session -d -s $name 2>&1 | Out-Null }
-function Remove-PsmuxSession($name) { & $PSMUX kill-session -t $name 2>&1 | Out-Null }
+function New-PsmuxSession($name) { & $PSMUX @script:NsArgs new-session -d -s $name 2>&1 | Out-Null }
+function Remove-PsmuxSession($name) { & $PSMUX @script:NsArgs kill-session -t $name 2>&1 | Out-Null }
 
 # -A: a user option only the global table holds shows through it (#1153).
 function Read-Opt($sess, $name) { (Invoke-Psmux @('show-options','-Aqv','-t',$sess,$name)).out }
@@ -418,6 +423,7 @@ set -g mouse off
 set -goq mouse on
 "@ | Set-Content -Path $conf -Encoding ASCII
 
+if ($script:SharedMode) { $script:NsArgs = @('-L', "i619bcfg$PID") }
 Remove-PsmuxSession $CFGSESS
 $env:PSMUX_CONFIG_FILE = $conf
 New-PsmuxSession $CFGSESS
@@ -473,6 +479,7 @@ if (-not $ready) {
     else { Write-Fail "the -goq refusal was logged; -q asked for silence" }
 }
 Remove-PsmuxSession $CFGSESS
+if ($script:SharedMode) { & $PSMUX @script:NsArgs kill-server 2>&1 | Out-Null; $script:NsArgs = @() }
 
 # ---------------------------------------------------------------------------
 # Arm 6 (Layer 2, Win32 TUI): the same behaviour against a REAL attached client

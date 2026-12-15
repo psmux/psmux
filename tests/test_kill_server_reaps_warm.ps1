@@ -50,6 +50,11 @@ $script:Pass = 0; $script:Fail = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:Pass++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Fail++ }
 function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkCyan }
+# Shared server mode (#798): one server per namespace and no __warm__ standby,
+# so the checks that a standby registered and was claimed are skipped there
+# with a visible line; every "nothing left after kill-server" check runs.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Write-SkipWarm($m) { Write-Host "  [SKIP] ${m}: shared server mode has no __warm__ standby (one server per namespace, #798)" -ForegroundColor DarkYellow }
 
 # Inherited session routing would aim these calls at somebody else's server.
 $env:PSMUX_SESSION_NAME = $null
@@ -153,7 +158,8 @@ try {
         # Several orphan check intervals: a standby the old kill wrongly
         # covered would be gone by now.
         Start-Sleep -Milliseconds 2500
-        if (Test-Path $warmPort) { Write-Pass "a new standby registered after the kill and stayed up" }
+        if ($SharedMode) { Write-SkipWarm "a new standby registered after the kill and stayed up" }
+        elseif (Test-Path $warmPort) { Write-Pass "a new standby registered after the kill and stayed up" }
         else { Write-Fail "no standby registered after a new session followed the kill" }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         & $PSMUX -L $ns new-session -d -s c 2>&1 | Out-Null
@@ -166,7 +172,8 @@ try {
         # __warm__ (a claimed standby keeps its argv), so a claim happened.
         $cPid = (Get-Content (Join-Path $dd "${ns}__c.pid") -EA SilentlyContinue) -replace ':.*$', ''
         $cCmd = if ($cPid) { (Get-CimInstance Win32_Process -Filter "ProcessId=$cPid" -EA SilentlyContinue).CommandLine } else { '' }
-        if ($cCmd -match '__warm__') { Write-Pass "session c was served by the standby (warm claim)" }
+        if ($SharedMode) { Write-SkipWarm "session c was served by the standby (warm claim)" }
+        elseif ($cCmd -match '__warm__') { Write-Pass "session c was served by the standby (warm claim)" }
         else { Write-Fail "session c was cold spawned, the standby was not claimed ('$cCmd')" }
         & $PSMUX -L $ns kill-server 2>&1 | Out-Null
         Start-Sleep -Milliseconds 4000

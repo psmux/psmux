@@ -263,6 +263,13 @@ if (-not $tuiOk) {
 # ── 6. warm claimed server: -g is the claiming client's environment ──
 Write-Head "6. warm claim (#659): -g reflects the claiming client"
 Remove-Item Env:PSMUX_NO_WARM -EA SilentlyContinue
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    # A shared server hosts w1 and w2 in one process with one global
+    # environment (tmux's global_environ, read at server start), and there is
+    # no warm standby to claim, so there is no second server whose -g view
+    # could come from the second client.
+    Write-Skip "warm claim -g E775_CLAIM: there is no warm standby server to claim, w1 and w2 share one global environment (shared server, #798)"
+} else {
 & $PSMUX -L $NS new-session -d -s w1 2>&1 | Out-Null
 if (Wait-Session w1) {
     Start-Sleep -Milliseconds 3000
@@ -276,6 +283,7 @@ if (Wait-Session w1) {
         Check ($r.Rc -eq 1) "the first server never had it" "got [$($r.Out)] rc=$($r.Rc)"
     } else { Write-Fail "w2 never came up" }
 } else { Write-Fail "w1 never came up" }
+}
 Kill-Rig
 
 # ── 7. update-environment: new-session seed, attach from another shell ──

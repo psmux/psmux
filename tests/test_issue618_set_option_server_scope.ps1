@@ -33,6 +33,11 @@ $CFGSESS   = "test_issue618cfg"
 $PSMUX_DIR = if ($env:PSMUX_DATA_DIR) { $env:PSMUX_DATA_DIR } else { "$env:USERPROFILE\.psmux" }
 
 $script:TestsPassed = 0
+# Shared server mode (#798): one server per namespace reads its config only
+# when it starts, as tmux does (server-client.c:2918). The config file arm
+# runs in a -L namespace of its own there; $script:NsArgs is that -L.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$script:NsArgs = @()
 $script:TestsFailed = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red;   $script:TestsFailed++ }
@@ -42,7 +47,7 @@ function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor Gray }
 function Invoke-Psmux([string[]]$ArgList) {
     $so = Join-Path $env:TEMP "t618_out.txt"
     $se = Join-Path $env:TEMP "t618_err.txt"
-    $p = Start-Process -FilePath $PSMUX -ArgumentList $ArgList -NoNewWindow -Wait -PassThru `
+    $p = Start-Process -FilePath $PSMUX -ArgumentList (@($script:NsArgs) + @($ArgList)) -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput $so -RedirectStandardError $se
     [pscustomobject]@{
         rc  = $p.ExitCode
@@ -90,7 +95,7 @@ function Send-TcpCommand {
 function Wait-SessionReady([string]$Name, [int]$TimeoutMs = 20000) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        & $PSMUX has-session -t $Name 2>$null
+        & $PSMUX @script:NsArgs has-session -t $Name 2>$null
         if ($LASTEXITCODE -eq 0) { return $true }
         Start-Sleep -Milliseconds 300
     }
@@ -255,8 +260,9 @@ set -s @i618conf fromconfig
 set -sg escape-time 33
 "@ | Set-Content -Path $conf -Encoding ASCII
 
+if ($script:SharedMode) { $script:NsArgs = @('-L', "i618cfg$PID") }
 $env:PSMUX_CONFIG_FILE = $conf
-& $PSMUX new-session -d -s $CFGSESS
+& $PSMUX @script:NsArgs new-session -d -s $CFGSESS
 $ready = Wait-SessionReady $CFGSESS
 Remove-Item env:PSMUX_CONFIG_FILE -ErrorAction SilentlyContinue
 
@@ -276,7 +282,8 @@ if (-not $ready) {
     if ($v -eq '33') { Write-Pass "config set -sg escape-time 33 applied" }
     else { Write-Fail "config set -sg escape-time = [$v]" }
 }
-& $PSMUX kill-session -t $CFGSESS 2>&1 | Out-Null
+& $PSMUX @script:NsArgs kill-session -t $CFGSESS 2>&1 | Out-Null
+if ($script:SharedMode) { & $PSMUX @script:NsArgs kill-server 2>&1 | Out-Null; $script:NsArgs = @() }
 
 # ---------------------------------------------------------------------------
 # Arm 7 (Layer 2, TUI): the same command against a real attached client, read

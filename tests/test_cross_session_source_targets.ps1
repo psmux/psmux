@@ -28,6 +28,12 @@ $script:Pass = 0; $script:Fail = 0; $script:Skip = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:Pass++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Fail++ }
 function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkGray }
+# Shared mode (#798): sa and sb live in one server, so a cross session
+# swap-pane or move-window is served and acts like tmux (cmd-swap-pane.c,
+# cmd-move-window.c) instead of being refused. link-window is not served by
+# the shared server yet (window slab, #798 stage 3), so it is skipped there.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Write-Skip($m) { Write-Host "  [SKIP] $m" -ForegroundColor DarkYellow; $script:Skip++ }
 
 foreach ($v in 'PSMUX_SESSION_NAME','PSMUX_SESSION','PSMUX_PANE','PSMUX_TARGET_SESSION','PSMUX_TARGET_FULL','TMUX','TMUX_PANE') { Remove-Item "Env:\$v" -EA SilentlyContinue }
 $savedDataDir = $env:PSMUX_DATA_DIR
@@ -132,6 +138,26 @@ function Run-Matrix([string]$Label) {
         @{ c = @('move-window', '-s', 'sb:1', '-t', 'sa:7'); n = 'move-window' }
     )
     foreach ($k in $cases) {
+        if ($script:SharedMode) {
+            if ($k.n -eq 'link-window') { Write-Skip "$($k.c -join ' '): link-window is not served in shared mode yet (window slab, #798 stage 3)"; continue }
+            Fresh
+            $before = "sa[$(Layout sa)] sb[$(Layout sb)]"
+            $src = $k.c[2]; $dst = $k.c[4]
+            if ($k.n -eq 'swap-pane') { $ps = PaneAt $src; $pd = PaneAt $dst }
+            else { $srcWin = $src.Split(':')[1]; $dstWin = $dst.Split(':')[1]; $moving = @(P list-panes -t $src -F '#{pane_id}') -join ',' }
+            $out = P @($k.c)
+            $rc = $LASTEXITCODE
+            Start-Sleep -Milliseconds 600
+            $after = "sa[$(Layout sa)] sb[$(Layout sb)]"
+            if ($k.n -eq 'swap-pane') {
+                $ok = $rc -eq 0 -and (PaneAt $src) -eq $pd -and (PaneAt $dst) -eq $ps
+            } else {
+                $ok = $rc -eq 0 -and ((Windows sa) -split ',') -contains $dstWin -and ((Windows sb) -split ',') -notcontains $srcWin -and (@(P list-panes -t "sa:$dstWin" -F '#{pane_id}') -join ',') -eq $moving
+            }
+            if ($ok) { Write-Pass "$($k.c -join ' ') served across sessions like tmux (shared server): $before -> $after" }
+            else { Write-Fail "$($k.c -join ' ') rc=$rc out=<$($out -join ' ')> $before -> $after" }
+            continue
+        }
         Fresh
         $before = "sa[$(Layout sa)] sb[$(Layout sb)]"
         $out = P @($k.c)
@@ -155,9 +181,11 @@ function Run-Matrix([string]$Label) {
     $out = P move-window -s sa:1 -t sa:6
     if ($LASTEXITCODE -eq 0 -and (Windows sa) -eq '0,6') { Write-Pass "move-window -s sa:1 -t sa:6 inside sa still moves (windows $(Windows sa))" }
     else { Write-Fail "move-window inside sa rc=$LASTEXITCODE out=<$($out -join ' | ')> windows $(Windows sa)" }
+    if ($script:SharedMode) { Write-Skip "link-window -s sa:6 -t sa:8 inside sa: link-window is not served in shared mode yet (window slab, #798 stage 3)" } else {
     $out = P link-window -s sa:6 -t sa:8
     if ($LASTEXITCODE -eq 0 -and (Windows sa) -eq '0,6,8') { Write-Pass "link-window -s sa:6 -t sa:8 inside sa still links (windows $(Windows sa))" }
     else { Write-Fail "link-window inside sa rc=$LASTEXITCODE out=<$($out -join ' | ')> windows $(Windows sa)" }
+    }
 
     Write-Host "`n=== $Label : 3. cross session join-pane honours the target pane ===" -ForegroundColor Yellow
     # sa:0 is %1 %2 %3 with %3 (pane 2) active.  tmux puts the joined pane

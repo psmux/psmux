@@ -7,6 +7,10 @@ $SESSION = "test_issue198"
 $psmuxDir = "$env:USERPROFILE\.psmux"
 $script:TestsPassed = 0
 $script:TestsFailed = 0
+# Shared server mode (#798): one server per namespace reads its config only
+# when it starts, as tmux does (server-client.c:2918), and globals are one per
+# server. A case that needs its own config file gets its own -L namespace.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
 
 function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }
@@ -104,19 +108,23 @@ Write-Host "`n[Test 6] Config file sets paste-detection off" -ForegroundColor Ye
 $confFile = "$env:TEMP\psmux_test_198.conf"
 "set -g paste-detection off" | Set-Content -Path $confFile -Encoding UTF8
 $cfgSession = "test_issue198_cfg"
-& $PSMUX kill-session -t $cfgSession 2>&1 | Out-Null
+# Shared mode: a namespace of its own, so this config starts its own server
+# (and test 4's global "off" in the first server cannot fake the result).
+$cfgL = if ($script:SharedMode) { @('-L', "i198cfg$PID") } else { @() }
+& $PSMUX @cfgL kill-session -t $cfgSession 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
 Remove-Item "$psmuxDir\$cfgSession.*" -Force -EA SilentlyContinue
 $env:PSMUX_CONFIG_FILE = $confFile
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgSession,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($cfgL) + @("new-session","-s",$cfgSession,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 4
-& $PSMUX has-session -t $cfgSession 2>$null
+& $PSMUX @cfgL has-session -t $cfgSession 2>$null
 if ($LASTEXITCODE -eq 0) {
-    $cfgVal = (& $PSMUX show-options -g -v "paste-detection" -t $cfgSession 2>&1).Trim()
+    $cfgVal = (& $PSMUX @cfgL show-options -g -v "paste-detection" -t $cfgSession 2>&1).Trim()
     if ($cfgVal -eq "off") { Write-Pass "Config file applied paste-detection off" }
     else { Write-Fail "Config file paste-detection expected 'off', got '$cfgVal'" }
-    & $PSMUX kill-session -t $cfgSession 2>&1 | Out-Null
+    & $PSMUX @cfgL kill-session -t $cfgSession 2>&1 | Out-Null
+    if ($script:SharedMode) { & $PSMUX @cfgL kill-server 2>&1 | Out-Null }
 } else {
     Write-Fail "Config session creation failed"
 }

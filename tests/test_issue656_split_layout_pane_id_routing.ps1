@@ -166,6 +166,19 @@ Start-Sleep -Milliseconds 500
 Px @('new-session', '-d', '-s', $SC, '-n', 'o1') | Out-Null
 Start-Sleep -Milliseconds 700
 $workBefore = (Panes "${SA}:1").Count; $doneBefore = (Panes "${SB}:0").Count; $otherBefore = (Panes "${SC}:0").Count
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    # Shared mode (#798): pane ids are server wide like tmux (window.c:1312),
+    # so no %N has two owners and the #569 refusal cannot arise. Pin the tmux
+    # answer: a bare id of the newer session splits THAT session's window.
+    Write-Host "  [SKIP] ambiguous %2 refusal: ids are server wide (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    $doneId = (Panes "${SB}:0") | Select-Object -First 1
+    $r = Px @('split-window', '-d', '-t', $doneId)
+    if ($r.rc -eq 0 -and (Panes "${SA}:1").Count -eq $workBefore -and (Panes "${SB}:0").Count -eq ($doneBefore + 1) -and (Panes "${SC}:0").Count -eq $otherBefore) {
+        Write-Pass "split-window -t $doneId (owned only by $SB) split ${SB}:0 and nothing else"
+    } else {
+        Write-Fail "split-window -t $doneId -> rc=$($r.rc) '$($r.all)' panes ${SA}:1=$((Panes "${SA}:1").Count) ${SB}:0=$((Panes "${SB}:0").Count) ${SC}:0=$((Panes "${SC}:0").Count)"
+    }
+} else {
 $amb = Px @('split-window', '-t', '%2')
 if ($amb.rc -eq 1 -and $amb.all -match 'ambiguous pane id %2' -and $amb.all -match 'qualify as session:window.pane') {
     Write-Pass "split-window -t %2 (owned by $SA and $SB, routed to $SC) is refused: $($amb.all)"
@@ -176,6 +189,7 @@ if ((Panes "${SA}:1").Count -eq $workBefore -and (Panes "${SB}:0").Count -eq $do
     Write-Pass "the refused split changed nothing anywhere"
 } else {
     Write-Fail "a pane appeared somewhere after the refused split"
+}
 }
 
 # ── teardown ───────────────────────────────────────────────────────────────

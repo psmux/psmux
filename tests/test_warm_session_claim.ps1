@@ -47,6 +47,13 @@ function Write-TestResult {
     }
 }
 
+# Shared server mode (#798): one server per namespace hosts every session and
+# there is no __warm__ standby to claim. The warm checks are skipped there with
+# a visible line; the session checks (alive, named, custom command) still run.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$SharedWhy = "shared server mode has no __warm__ standby (one server per namespace, #798)"
+function Write-SkipWarm([string]$Name) { Write-Host "  [SKIP] ${Name}: $SharedWhy" -ForegroundColor Yellow }
+
 function Kill-All-Psmux {
     Get-Process psmux, pmux, tmux -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
@@ -108,8 +115,12 @@ if ($null -eq $baseInfo) {
     Write-TestResult "Base session created" $true
     
     # Wait for warm server to spawn (give it time)
+    if ($SharedMode) {
+        Write-SkipWarm "Warm server spawned automatically"
+    } else {
     $warmInfo = Wait-PortFile -SessionName "__warm__" -TimeoutMs 15000
     Write-TestResult "Warm server spawned automatically" ($null -ne $warmInfo)
+    }
     if ($warmInfo -and $Verbose) {
         Write-Host "    (warm server ready in $($warmInfo.Ms) ms)" -ForegroundColor DarkGray
     }
@@ -119,7 +130,7 @@ if ($null -eq $baseInfo) {
 Write-Host ""
 Write-Host "--- Test 2: Warm server claiming ---" -ForegroundColor Yellow
 
-if ($null -ne $warmInfo) {
+if ($null -ne $warmInfo -or ($SharedMode -and $null -ne $baseInfo)) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $env:PSMUX_CONFIG_FILE = "NUL"
     & $PSMUX new-session -s test_claimed -d 2>&1 | Out-Null
@@ -135,7 +146,8 @@ if ($null -ne $warmInfo) {
     Start-Sleep -Milliseconds 200
     $warmGone = -not (Test-Path "$PSMUX_DIR\__warm__.port")
     # Actually warm port file might be replenished quickly, so check if claimed session exists
-    Write-TestResult "Warm claim completed" $claimedAlive
+    if ($SharedMode) { Write-SkipWarm "Warm claim completed" }
+    else { Write-TestResult "Warm claim completed" $claimedAlive }
     Write-Host "    Claim time: $claimMs ms" -ForegroundColor $(if ($claimMs -lt 500) { "Green" } else { "Yellow" })
     
     # Verify the session responds to commands
@@ -152,7 +164,9 @@ if ($null -ne $warmInfo) {
 Write-Host ""
 Write-Host "--- Test 3: Replacement warm server ---" -ForegroundColor Yellow
 
-if ($null -ne $warmInfo) {
+if ($SharedMode) {
+    Write-SkipWarm "Replacement warm server spawned"
+} elseif ($null -ne $warmInfo) {
     # After claiming, a new warm server should be spawned
     $replacementInfo = Wait-PortFile -SessionName "__warm__" -TimeoutMs 15000
     Write-TestResult "Replacement warm server spawned" ($null -ne $replacementInfo)
@@ -168,8 +182,8 @@ Write-Host ""
 Write-Host "--- Test 4: Custom command bypasses warm ---" -ForegroundColor Yellow
 
 # Ensure warm server exists
-$warmBefore = Wait-PortFile -SessionName "__warm__" -TimeoutMs 10000
-if ($null -ne $warmBefore) {
+$warmBefore = if ($SharedMode) { $null } else { Wait-PortFile -SessionName "__warm__" -TimeoutMs 10000 }
+if ($null -ne $warmBefore -or $SharedMode) {
     $warmPortBefore = $warmBefore.Port
     
     # new-session with a custom command should NOT claim warm server
@@ -185,7 +199,8 @@ if ($null -ne $warmBefore) {
     
     # Verify the warm server was NOT consumed (port should still be same or re-spawned)
     # The key test is that the custom session exists separately
-    Write-TestResult "Custom command bypassed warm path" $customAlive
+    if ($SharedMode) { Write-SkipWarm "Custom command bypassed warm path" }
+    else { Write-TestResult "Custom command bypassed warm path" $customAlive }
 } else {
     Write-Host "  [SKIP] No warm server available" -ForegroundColor Yellow
 }
@@ -200,7 +215,8 @@ Start-Sleep -Milliseconds 500
 $coldTimes = @()
 $warmTimes = @()
 
-for ($i = 0; $i -lt $Iterations; $i++) {
+if ($SharedMode) { Write-SkipWarm "Warm claim vs cold start benchmark" }
+for ($i = 0; $i -lt $Iterations -and -not $SharedMode; $i++) {
     # Cold start: no warm server, measure full startup (with real config loading)
     Kill-All-Psmux
     Start-Sleep -Milliseconds 300

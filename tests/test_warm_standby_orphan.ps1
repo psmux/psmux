@@ -53,6 +53,13 @@ $conf = Join-Path $root 'empty.conf'; [IO.File]::WriteAllText($conf, '')
 Remove-Item Env:\PSMUX_CONFIG_FILE -EA SilentlyContinue
 foreach ($c in "$env:USERPROFILE\.psmux.conf", "$env:USERPROFILE\.psmuxrc", "$env:USERPROFILE\.tmux.conf") { if (Test-Path $c) { Write-Host "  note: $c exists and is read by every session here" -ForegroundColor DarkYellow } }
 $script:Started = @()
+# Shared server mode (#798): one server per namespace and no __warm__ standby.
+# The scenarios that watch a standby's lifetime (S1 to S6, S8) are skipped
+# there with a visible line; S7, S9 and S10 still check that sessions come up
+# and that nothing of the namespace is left, minus their standby checks.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$SharedWhy = "shared server mode has no __warm__ standby (one server per namespace, #798)"
+function Write-SkipWarm($m) { Write-Host "  [SKIP] ${m}: $SharedWhy" -ForegroundColor DarkYellow }
 
 # Every process of this binary in namespace $ns, with what the registry says it is.
 function Get-NsProcs($ns) {
@@ -130,6 +137,7 @@ try {
     )
     foreach ($s in $scen) {
         if ($s[0] -notmatch $Only) { continue }
+        if ($SharedMode) { Write-SkipWarm "$($s[0]): standby lifetime"; continue }
         Write-Host "  t=$([DateTimeOffset]::Now.ToUnixTimeMilliseconds())"
         $ns = if ($s[0] -like 'S4d*') { '' } else { "wo$(Get-Random)" }
         Write-Host "`n[$($s[0])]  -L $ns" -ForegroundColor Yellow
@@ -143,7 +151,8 @@ try {
     }
 
     # S5: an attached client in its own console, then both die abruptly.
-    if ('S5' -match $Only) {
+    if ('S5' -match $Only -and $SharedMode) { Write-SkipWarm "S5 client and server killed: standby lifetime" }
+    elseif ('S5' -match $Only) {
     $ns = "wo$(Get-Random)"
     Write-Host "`n[S5 taskkill /F of the client and the server]  -L $ns" -ForegroundColor Yellow
     $client = Start-Process -FilePath $PSMUX -PassThru -ArgumentList @('-L', $ns, '-f', $conf, 'new-session', '-s', 'a')
@@ -160,7 +169,8 @@ try {
 
     }
     # S6: two sessions, the spawner dies but another server still lives.
-    if ('S6' -match $Only) {
+    if ('S6' -match $Only -and $SharedMode) { Write-SkipWarm "S6 one of two servers killed: one standby kept" }
+    elseif ('S6' -match $Only) {
     $ns = "wo$(Get-Random)"
     Write-Host "`n[S6 one of two servers killed]  -L $ns" -ForegroundColor Yellow
     $a = New-Session $ns 'a'
@@ -189,7 +199,7 @@ try {
     Write-Host "`n[S7 kill the last session, then new-session at once, 10 rounds]  -L $ns" -ForegroundColor Yellow
     $cur = 'r0'
     $null = New-Session $ns $cur
-    $null = Wait-Standby $ns
+    if (-not $SharedMode) { $null = Wait-Standby $ns }
     $ok = 0; $bad = @()
     for ($i = 1; $i -le 10; $i++) {
         $next = "r$i"
@@ -205,12 +215,14 @@ try {
     else { Write-Fail "S7: $ok of 10 new sessions came up; $($bad -join '; ')" }
     Start-Sleep -Seconds 3
     $sb = Get-Standby $ns
-    if ($sb.Count -le 1) { Write-Pass "S7: at most one standby afterwards ($($sb.Count))" } else { Write-Fail "S7: $($sb.Count) standbys afterwards" }
+    if ($SharedMode) { Write-SkipWarm "S7: at most one standby afterwards" }
+    elseif ($sb.Count -le 1) { Write-Pass "S7: at most one standby afterwards ($($sb.Count))" } else { Write-Fail "S7: $($sb.Count) standbys afterwards" }
     Stop-Ns $ns
     }
 
     # S8: exit-empty off keeps the empty server (tmux keeps it running).
-    if ('S8' -match $Only) {
+    if ('S8' -match $Only -and $SharedMode) { Write-SkipWarm "S8 exit-empty off: the standby stays as the empty server" }
+    elseif ('S8' -match $Only) {
     $ns = "wo$(Get-Random)"
     Write-Host "`n[S8 exit-empty off, last session killed]  -L $ns" -ForegroundColor Yellow
     $c8 = Join-Path $root 's8.conf'; [IO.File]::WriteAllText($c8, "set -s exit-empty off`n")
@@ -233,7 +245,7 @@ try {
     $ok = 0; $bad = @(); $cur = 'g0'
     $null = New-Session $ns $cur
     for ($i = 1; $i -le 8; $i++) {
-        $null = Wait-Standby $ns
+        if (-not $SharedMode) { $null = Wait-Standby $ns }
         Invoke-Ns $ns kill-session -t $cur 2>&1 | Out-Null
         Start-Sleep -Milliseconds ([Math]::Max(0, $GraceMs + (Get-Random -Minimum -400 -Maximum 400)))
         $cur = "g$i"
@@ -268,7 +280,7 @@ try {
         # As fast as a script that waits for its session and then for the
         # standby it leaves behind (about 2 s in), so the next round can claim.
         $swb = [Diagnostics.Stopwatch]::StartNew()
-        while ($swb.ElapsedMilliseconds -lt 8000 -and -not @(Get-Standby $ns | Where-Object { $_.Shells -ge 1 }).Count) { Start-Sleep -Milliseconds 100 }
+        while (-not $SharedMode -and $swb.ElapsedMilliseconds -lt 8000 -and -not @(Get-Standby $ns | Where-Object { $_.Shells -ge 1 }).Count) { Start-Sleep -Milliseconds 100 }
         Invoke-Ns $ns kill-session -t "c$i" 2>&1 | Out-Null
         Start-Sleep -Milliseconds 150
     }
@@ -276,7 +288,8 @@ try {
     $p50 = if ($sorted.Count) { [Math]::Round($sorted[[int][Math]::Floor(($sorted.Count - 1) * 0.5)]) } else { 'n/a' }
     $p90 = if ($sorted.Count) { [Math]::Round($sorted[[int][Math]::Floor(($sorted.Count - 1) * 0.9)]) } else { 'n/a' }
     Write-Host "  new-session -d to a drawn prompt: p50 $p50 ms, p90 $p90 ms, warm claims $claims/20"
-    if ($claims -ge 18) { Write-Pass "S9: $claims of 20 new sessions were warm claims" } else { Write-Fail "S9: only $claims of 20 new sessions were warm claims" }
+    if ($SharedMode) { Write-SkipWarm "S9: new sessions were warm claims" }
+    elseif ($claims -ge 18) { Write-Pass "S9: $claims of 20 new sessions were warm claims" } else { Write-Fail "S9: only $claims of 20 new sessions were warm claims" }
     if ($lost.Count -eq 0) { Write-Pass "S9: 20 of 20 sessions came up" } else { Write-Fail "S9: lost $($lost -join ', ')" }
     $sw = [Diagnostics.Stopwatch]::StartNew(); $left = @()
     do { Start-Sleep -Milliseconds 500; $left = @(Get-NsProcs $ns) } while ($left.Count -and $sw.Elapsed.TotalSeconds -lt $WaitSeconds)

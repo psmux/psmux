@@ -60,6 +60,32 @@ Start-Sleep -Seconds 4
 
 # Prove the precondition instead of assuming it.
 $panes = & $PSMUX -L $L list-panes -a -F '#{session_name} #{pane_id}' 2>&1 | Out-String
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    # Shared mode (#798): one server numbers panes for the whole namespace, as
+    # tmux does (window.c:1312 wp->id = next_window_pane_id++), so no %N is
+    # owned twice and the #569 ambiguity cannot arise. Pin the tmux behaviour
+    # instead: ids are unique, and a bare %N reaches its one owner even when
+    # routing ($TMUX) names another session.
+    Write-Host "  [SKIP] per session %N collision and its refusal: ids are server wide (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    $rows = @($panes -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+ %\d+$' })
+    $ids = @($rows | ForEach-Object { ($_ -split ' ')[1] })
+    if ($rows.Count -eq 5 -and ($ids | Sort-Object -Unique).Count -eq 5) { Pass "five panes, five distinct server wide ids ($($rows -join ', '))" }
+    else { Fail "expected five panes with distinct ids:`n$panes" }
+    foreach ($row in $rows) {
+        $s, $id = $row -split ' '
+        $r = Probe -RouteTo alpha -PsmuxArgs @('-L', $L, 'display-message', '-p', '-t', $id, '#{session_name}')
+        if ($r.rc -eq 0 -and $r.stdout -eq $s) { Pass "bare $id routed via alpha resolves to its owner $s" }
+        else { Fail "bare $id -> rc=$($r.rc) out=[$($r.stdout)] err=[$($r.stderr)], expected $s" }
+    }
+    foreach ($s in @('beta','gamma')) {
+        $q = Probe -RouteTo alpha -PsmuxArgs @('-L', $L, 'display-message', '-p', '-t', "${s}:0.0", '#{session_name}')
+        if ($q.rc -eq 0 -and $q.stdout -eq $s) { Pass "qualified -t ${s}:0.0 resolves even when routed elsewhere" }
+        else { Fail "qualified -t ${s}:0.0 broke: rc=$($q.rc) out=[$($q.stdout)] err=[$($q.stderr)]" }
+    }
+    & $PSMUX -L $L kill-server 2>&1 | Out-Null
+    Write-Host "`nPassed=$script:Pass Failed=$script:Fail"
+    exit $script:Fail
+}
 $alphaHas2 = $panes -match 'alpha\s+%2'
 $betaHas2  = $panes -match 'beta\s+%2'
 $gammaHas2 = $panes -match 'gamma\s+%2'

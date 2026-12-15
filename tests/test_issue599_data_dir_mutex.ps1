@@ -102,6 +102,11 @@ try {
 
     # === 2. The warm server, with no name chosen by the caller ===
     Write-Host "`n--- __warm__ in two registries ---" -ForegroundColor Yellow
+    # Shared server mode (#798) has no __warm__ standby at all, so part 2 is
+    # skipped there with a visible line; parts 1 and 3 run in both modes.
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        Write-Host "  [SKIP] __warm__ published in each of two data roots: shared server mode has no __warm__ standby (one server per namespace, #798)" -ForegroundColor DarkYellow
+    } else {
     $wRig = Join-Path $env:TEMP ("psmux599w-" + [guid]::NewGuid().ToString('N').Substring(0,8))
     $wOne = Join-Path $wRig 'one'; $wTwo = Join-Path $wRig 'two'
     New-Item -ItemType Directory -Force -Path $wOne, $wTwo | Out-Null
@@ -133,6 +138,7 @@ try {
     }
     Start-Sleep -Seconds 1
     Remove-Item -LiteralPath $wRig -Recurse -Force -EA SilentlyContinue
+    }
 
     # === 3. One registry, however it is spelled, is still one guard ===
     # Keying on the raw variable instead of the resolved root would split the
