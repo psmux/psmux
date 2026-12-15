@@ -117,7 +117,7 @@ function Start-Server([string]$shellVar) {
     $namespaces.Add($script:NS)
     & $PSMUX -L $NS new-session -d -s $S -x 140 -y 40 2>&1 | Out-Null
     for ($i = 0; $i -lt 40; $i++) { & $PSMUX -L $NS has-session -t $S 2>$null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Milliseconds 250 }
-    $script:serverPid = [int](Get-CimInstance Win32_Process -Filter "Name='psmux.exe'" | Where-Object { $_.CommandLine -match "server -s $S -L $($script:NS)" } | Select-Object -First 1).ProcessId
+    $script:serverPid = [int](Get-CimInstance Win32_Process -Filter "Name='psmux.exe'" | Where-Object { $_.CommandLine -match "server (-s $S|--shared-server) -L $($script:NS)" } | Select-Object -First 1).ProcessId
     [Environment]::SetEnvironmentVariable('SHELL', $null, 'Process')
     $con = Start-Process conhost.exe -ArgumentList "`"$PSMUX`" -L $($script:NS) attach -t $S" -PassThru
     $started.Add($con.Id)
