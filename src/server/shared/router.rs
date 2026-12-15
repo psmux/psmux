@@ -139,6 +139,16 @@ pub const SUPPORTED: &[&str] = &[
     "pane-mouse", "pane-scroll", "pane-hwheel",
     "copy-drag-begin", "mouse-key", "status-mouse", "mouse-forward",
     "split-sizes", "split-resize-done",
+    // r27: the overlay lines an attached client sends (the dispatch arms are
+    // copied from run_server). A script or a suite drives an open prompt,
+    // menu or popup with them on a one shot connection, which was refused
+    // here, so `confirm-respond y` or `popup-input` did nothing.
+    "confirm-respond", "menu-select", "menu-navigate",
+    "popup-input", "popup-input-raw", "overlay-close",
+    "display-panes-select", "prompt-done",
+    "customize-navigate", "customize-edit", "customize-edit-update",
+    "customize-edit-confirm", "customize-edit-cancel",
+    "customize-reset-default", "customize-filter",
 ];
 
 /// True when `name` is a command the step 2 shared server runs.

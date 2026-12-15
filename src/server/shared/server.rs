@@ -432,6 +432,15 @@ pub(crate) struct SessionLoop {
     /// Attached (persistent) clients of this session: the only receivers of
     /// its pushed frames.
     pub clients: HashSet<u64>,
+    /// PERSISTENT connections of this session that asked for a frame
+    /// (`dump-state`) without attaching: run_server pushes to every frame
+    /// receiver of its process, so they are pushed this session's frames
+    /// too. Left when the connection closes (its ClientDetach).
+    pub viewers: HashSet<u64>,
+    /// The key (`types::frame_key`) of the last frame each receiver was
+    /// given: a byte for byte copy is not pushed again (#232 follow up, as
+    /// `types::frame_owed` does for run_server's receivers).
+    pub pushed_keys: std::collections::HashMap<u64, u64>,
     pub last_push: Instant,
     /// The session's command aliases: the same table as `app.command_aliases`,
     /// which its connection threads read (run_server's `shared_aliases`).
@@ -463,6 +472,8 @@ impl SessionLoop {
             dump_state_seen_full: HashSet::new(),
             frame: super::frame::FrameCache::new(),
             clients: HashSet::new(),
+            viewers: HashSet::new(),
+            pushed_keys: std::collections::HashMap::new(),
             last_push: now,
             renamed: false,
             held_behind_paste: Vec::new(),
@@ -1023,10 +1034,11 @@ fn run(ns: Option<String>) -> ! {
                     };
                     // What a grouped member's request changes, the other
                     // members show too; a frame pull or a wake changes nothing.
-                    let propagate = !matches!(
-                        req,
-                        CtrlReq::DumpState(..) | CtrlReq::PtyWake | CtrlReq::ClientActivity(_)
-                    );
+                    let propagate = !req.is_read_only_query()
+                        && !matches!(
+                            req,
+                            CtrlReq::DumpState(..) | CtrlReq::PtyWake | CtrlReq::ClientActivity(_)
+                        );
                     let Some(flow) = run_in(&mut sessions, &groups, sid, &mut ids, &mut bufs, &ns, propagate, |app, lp| {
                         super::dispatch::dispatch(app, lp, req, &*pty_system)
                     }) else { continue };
@@ -1527,6 +1539,7 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         }
     }
     crate::popup::settle_popup_waiters(app);
+    session_timers(app, lp);
     // Reap exited floating panes (copied).
     for win in app.windows.iter_mut() {
         if win.floating.is_empty() { continue; }
@@ -1556,13 +1569,37 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         }
     }
     // The push (copied, sent to this session's clients only).
-    if !lp.clients.is_empty()
+    if (!lp.clients.is_empty() || !lp.viewers.is_empty())
         && (lp.state_dirty || lp.meta_dirty)
         && lp.last_push.elapsed() >= Duration::from_millis(4)
     {
         super::frame::push(app, lp)?;
     }
     Ok(Flow::Continue)
+}
+
+/// The timed parts of run_server's loop that no request drives.
+fn session_timers(app: &mut AppState, lp: &mut SessionLoop) {
+    // copied from run_server (server/mod.rs, the status-interval timer after
+    // the push): the status-interval hooks, and a frame with the status
+    // formats expanded again, so a strftime clock keeps ticking.
+    if app.should_run_status_interval_timer()
+        && app.last_status_interval_fire.elapsed().as_secs() >= app.status_interval
+    {
+        app.last_status_interval_fire = Instant::now();
+        let cmds: Vec<String> = app.hooks.get("status-interval").cloned().unwrap_or_default();
+        let cmds: Vec<String> = cmds.iter().map(|c| crate::commands::ensure_background(c)).collect();
+        crate::commands::run_hook_commands(app, &cmds);
+        lp.state_dirty = true;
+    }
+    // copied from run_server (the PaneChooser timeout): display-panes closes
+    // after display-panes-time.
+    if let Mode::PaneChooser { opened_at } = &app.mode {
+        if opened_at.elapsed() > Duration::from_millis(app.display_panes_time_ms) {
+            app.mode = Mode::Passthrough;
+            lp.state_dirty = true;
+        }
+    }
 }
 
 /// The data-ready work at the top of run_server's loop (copied): mouse
@@ -3324,3 +3361,7 @@ mod tests_issue798_shared_group_inside;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_shared_hook_writes.rs"]
 mod tests_issue798_shared_hook_writes;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_shared_session_timers.rs"]
+mod test_shared_session_timers;

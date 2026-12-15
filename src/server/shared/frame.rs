@@ -173,13 +173,32 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     Ok(())
 }
 
-/// Send a frame to this session's attached clients other than `except`.
-pub(crate) fn push_to_session_clients(lp: &SessionLoop, frame: &str, except: Option<u64>) {
-    for cid in lp.clients.iter() {
-        if Some(*cid) == except {
+/// Send a frame to this session's attached clients and PERSISTENT readers
+/// other than `except`. A receiver already given this exact frame is skipped:
+/// tmux redraws a client only when what it shows changed, and run_server's
+/// push skips the same way (`types::frame_owed`). A directive queue never
+/// drops a frame, so no older one can be left unread behind the skip.
+pub(crate) fn push_to_session_clients(lp: &mut SessionLoop, frame: &str, except: Option<u64>) {
+    let key = crate::types::frame_key(frame);
+    let receivers: Vec<u64> = lp
+        .clients
+        .iter()
+        .chain(lp.viewers.iter().filter(|v| !lp.clients.contains(v)))
+        .copied()
+        .collect();
+    for cid in receivers {
+        if Some(cid) == except {
             continue;
         }
-        crate::types::send_directive_to_client(*cid, frame);
+        if key.is_some() && lp.pushed_keys.get(&cid).copied() == key {
+            continue;
+        }
+        if crate::types::send_directive_to_client(cid, frame) {
+            match key {
+                Some(k) => { lp.pushed_keys.insert(cid, k); }
+                None => { lp.pushed_keys.remove(&cid); }
+            }
+        }
     }
 }
 
@@ -233,12 +252,23 @@ pub(crate) fn dump_state(
         let _ = resp.send("NC".to_string());
         return Ok(());
     }
+    // A PERSISTENT reader is pushed this session's frames from now on, as
+    // run_server pushes to every frame receiver of its process.
+    if allow_nc {
+        lp.viewers.insert(dump_client_id);
+    }
     build_frame(app, &mut lp.frame, &mut lp.meta_dirty)?;
     lp.state_dirty = false;
     // The other clients of THIS session see the update too (run_server pushes
     // to every client of the process; here that would cross sessions).
-    push_to_session_clients(lp, &lp.frame.combined_buf, Some(dump_client_id));
-    let _ = resp.send(lp.frame.combined_buf.clone());
+    let frame = lp.frame.combined_buf.clone();
+    push_to_session_clients(lp, &frame, Some(dump_client_id));
+    // The requester has this frame now, in the reply.
+    match crate::types::frame_key(&frame) {
+        Some(k) => { lp.pushed_keys.insert(dump_client_id, k); }
+        None => { lp.pushed_keys.remove(&dump_client_id); }
+    }
+    let _ = resp.send(frame);
     lp.dump_state_seen_full.insert(dump_client_id);
     lp.last_push = std::time::Instant::now();
     Ok(())
@@ -265,7 +295,8 @@ pub(crate) fn push(app: &mut AppState, lp: &mut SessionLoop) -> io::Result<()> {
     }
     build_frame(app, &mut lp.frame, &mut lp.meta_dirty)?;
     lp.state_dirty = false;
-    push_to_session_clients(lp, &lp.frame.combined_buf, None);
+    let frame = lp.frame.combined_buf.clone();
+    push_to_session_clients(lp, &frame, None);
     lp.last_push = std::time::Instant::now();
     Ok(())
 }
