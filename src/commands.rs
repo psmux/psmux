@@ -3268,6 +3268,19 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
     // named the window `'TEST'`, quotes included, and `'a b'` became `'a`
     // (#789 follow up). Arms that hand `cmd` on whole are unaffected.
     let mut tokens = parse_command_line(cmd);
+    // A unique prefix of a tmux name (`set-op`) is renamed in the line as
+    // written, so the rest keeps the user's quoting: rebuilt from the parsed
+    // words, `set-op -gF @k "#{@a}"` lost the quotes and the `#{@a}` that
+    // config parsing then read as a comment.
+    if let Some(word) = tokens.first() {
+        let raw = cmd.trim_start();
+        let known = crate::server::connection::is_catalog_command(word);
+        if let Some(full) = crate::cli::canonical_command_word(word).filter(|_| !known) {
+            if let Some(rest) = raw.strip_prefix(word.as_str()).filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+                return execute_unaliased_command(app, &format!("{}{}", full, rest));
+            }
+        }
+    }
     // An attached target is the target: tmux's getopt reads `-t:0` as
     // `-t :0`, and the CLI splits it before it forwards (main.rs). The arms
     // below and the forward to another session match the `-t` token alone, so

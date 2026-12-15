@@ -99,8 +99,14 @@ fn every_tmux_alias_and_shortest_prefix_resolves_like_tmux() {
 fn normalize_command_words_rewrites_the_command_word() {
     let words: Vec<String> = ["list-w", "-tfoo"].iter().map(|s| s.to_string()).collect();
     assert_eq!(normalize_command_words(words, true), vec!["list-windows", "-t", "foo"]);
+    // A word the catalog names (a tmux alias psmux's arms take) stays as
+    // typed, so a line forwarded to another session's server keeps it.
     let words: Vec<String> = ["nextl"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(normalize_command_words(words, true), vec!["next-layout"]);
+    assert_eq!(normalize_command_words(words, true), vec!["nextl"]);
+    let words: Vec<String> = ["set", "-g", "@k", "v"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(normalize_command_words(words, true), vec!["set", "-g", "@k", "v"]);
+    let words: Vec<String> = ["set-op", "-g", "@k", "v"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(normalize_command_words(words, true), vec!["set-option", "-g", "@k", "v"]);
     let words: Vec<String> = ["list", "-a"].iter().map(|s| s.to_string()).collect();
     assert_eq!(normalize_command_words(words, true), vec!["list", "-a"]);
 }

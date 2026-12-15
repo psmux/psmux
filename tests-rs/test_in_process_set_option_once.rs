@@ -66,6 +66,15 @@ fn chained_set_is_visible_to_the_next_command() {
     );
 }
 
+// A unique prefix (`set-op`) is renamed in the line as written, so a quoted
+// `#{...}` keeps its quotes and is not read as a comment.
+#[test]
+fn chained_set_by_prefix_is_visible_to_the_next_command() {
+    let (mut app, _listener) = server_app();
+    execute_command_string(&mut app, "set-op -g @k v \\; set-op -gF @k2 \"#{@k}\"").unwrap();
+    assert_eq!(app.global_session_user_options.get("@k2").map(String::as_str), Some("v"));
+}
+
 #[test]
 fn without_a_server_nothing_is_recorded() {
     let mut app = AppState::new("noserver".to_string());

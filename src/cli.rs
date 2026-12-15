@@ -243,8 +243,15 @@ pub fn ambiguous_command_error(word: &str) -> Option<String> {
 
 /// Rewrite the command word of `words` to the tmux name it stands for
 /// (canonical_command_word). True when it changed.
+///
+/// A word psmux's catalog already names (a full name or a tmux alias such as
+/// `set`, `nextl`) stays as typed: every arm takes it, and a line forwarded
+/// to another session's server keeps the user's spelling, so that server
+/// applies its own command-aliases to it. Only a prefix the arms do not know
+/// (`list-w`, `set-op`) is renamed.
 pub fn canonicalize_command_word(words: &mut [String]) -> bool {
-    match words.first().and_then(|w| canonical_command_word(w)) {
+    let known = |w: &str| crate::server::connection::is_catalog_command(w);
+    match words.first().filter(|w| !known(w)).and_then(|w| canonical_command_word(w)) {
         Some(full) => {
             words[0] = full.to_string();
             true
