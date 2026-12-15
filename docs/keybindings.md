@@ -17,8 +17,15 @@ Key bindings are **case-sensitive**, matching tmux behavior:
 
 - `bind-key t` binds to lowercase `t` (just press `t`)
 - `bind-key T` binds to uppercase `T` (`Shift+t`)
+- `bind-key -n M-c` binds `Alt+c`, and `bind-key -n M-C` binds `Alt+Shift+c`: they are two keys,
+  as in tmux, and `M-S-c` names the same key as `M-C`
 
 This is essential for plugins like PPM (`Prefix+I`/`Prefix+U`) and psmux-sensible (`Prefix+R`).
+
+Quotes inside a key name are removed as tmux's config parser removes them, so in a config file,
+a `source-file` or at the command prompt `bind-key -n M-'!' ...` binds `M-!`, the same key as
+`bind-key -n 'M-!' ...`. A quote that is the key itself is written inside the other quotes
+(`bind-key -n "M-'" ...`) or with a backslash (`bind-key -n M-\" ...`).
 
 ## Key Tables
 
@@ -687,7 +694,7 @@ Key names for `bind-key` and `send-keys`:
 | Special keys | `Enter`, `Tab`, `Escape`, `Space`, `Backspace` |
 | Navigation | `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete` |
 | Ctrl modifier | `C-a` through `C-z`, `C-Space` |
-| Alt modifier | `M-a` through `M-z`, `M-Left`, `M-Right`, etc. |
+| Alt modifier | `M-a` through `M-z`, `M-A` through `M-Z` (`Alt+Shift`), `M-!` and other punctuation, `M-Left`, `M-Right`, etc. |
 | Shift+key | Use uppercase letter: `T` for `Shift+t` |
 | Shift+Enter | `S-Enter` (sends proper escape sequence) |
 | Shift+Tab | `BTab` (sends `ESC [ Z`) |
