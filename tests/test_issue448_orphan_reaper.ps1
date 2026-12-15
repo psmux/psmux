@@ -84,6 +84,12 @@ if (Test-Path $pidFile) {
 
 # === TEST 2: an aged, live, orphaned server is reaped at startup ===
 Write-Host "`n[Test 2] A live orphaned server (untracked) is terminated by the reaper" -ForegroundColor Yellow
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    # In shared mode reap_orphan is one more session of the namespace's single
+    # server, which reap_pidproof's registry files still track, so removing
+    # reap_orphan's files never makes that process an orphan.
+    Write-Host "  [SKIP] orphan reaper of a per session server: no per session server process exists to orphan (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+} else {
 & $PSMUX new-session -d -s reap_orphan
 Start-Sleep -Seconds 3
 $orphanPid  = (Get-Content "$psmuxDir\reap_orphan.pid" -Raw).Trim()
@@ -118,6 +124,7 @@ if ($reaped) { Write-Pass "reaper TERMINATED the orphaned server $orphanPid (sel
 else {
     Write-Fail "orphaned server $orphanPid survived the reaper with no registry file referencing it (self-heal races: $selfHealed)"
     Stop-Process -Id ([int](Parse-Pid $orphanPid)) -Force -EA SilentlyContinue
+}
 }
 
 # === TEST 3: a legitimate session is NEVER reaped ===

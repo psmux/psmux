@@ -76,7 +76,77 @@ function Wait-File($path, $ms = 15000) {
     $false
 }
 
+# Shared mode (#798): one server numbers panes and windows for the whole
+# namespace, as tmux does (window.c:437 w->id = next_window_id++, window.c:1312
+# wp->id = next_window_pane_id++), so no id is owned by two sessions and the
+# #1078 refusal has nothing to refuse. Pin the tmux behaviour: every bare id
+# resolves to its one owner from outside any pane, commands act there only,
+# and the agent teams idiom inside a pane still works.
+function Invoke-Shared1078 {
+    Write-Host "  [SKIP] ambiguous bare id refusal: ids are server wide (shared server, one server per namespace, #798)" -ForegroundColor DarkYellow
+    foreach ($s in 'a', 'b', 'c') {
+        Px @('new-session', '-d', '-s', $s) | Out-Null
+        Start-Sleep -Milliseconds 700
+    }
+    $rows = @(((Px @('list-panes', '-a', '-F', '#{session_name} #{window_id} #{pane_id}')).out -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    Write-Info "rig:`n$($rows -join "`n")"
+    $pids = @($rows | ForEach-Object { ($_ -split ' ')[2] }); $wids = @($rows | ForEach-Object { ($_ -split ' ')[1] })
+    if ($rows.Count -eq 3 -and ($pids | Sort-Object -Unique).Count -eq 3 -and ($wids | Sort-Object -Unique).Count -eq 3) {
+        Write-Pass "three sessions, three distinct pane ids and window ids"
+    } else { Write-Fail "rig ids not unique per server: $($rows -join ' | ')"; return }
+    Write-Section "1s. Outside any pane: each bare id resolves to its one owner"
+    foreach ($row in $rows) {
+        $s, $w, $p = $row -split ' '
+        foreach ($id in $p, $w, "$w.$p", "$w.0") {
+            $r = Px @('display-message', '-p', '-t', $id, '#{session_name}')
+            if ($r.rc -eq 0 -and $r.out -eq $s) { Write-Pass "display -t $id -> $s" } else { Write-Fail "display -t $id -> out='$($r.out)' err='$($r.err)' rc=$($r.rc), expected $s" }
+        }
+    }
+    $pb = ($rows | Where-Object { $_ -like 'b *' }) -split ' ' | Select-Object -Last 1
+    $r = Px @('send-keys', '-t', $pb, 'echo BARE_SEND_1078', 'Enter')
+    $ok = $r.rc -eq 0 -and (Wait-Capture "=b:" 'BARE_SEND_1078')
+    $hit = Marker-Sessions 'BARE_SEND_1078'
+    if ($ok -and $hit -eq 'b') { Write-Pass "send-keys -t $pb reached b only" } else { Write-Fail "send-keys -t $pb rc=$($r.rc) err='$($r.err)' reached '$hit'" }
+    Write-Section "2s. Qualified ids still resolve"
+    $wb = ($rows | Where-Object { $_ -like 'b *' }) -split ' ' | Select-Object -Index 1
+    foreach ($t in '=b:0.0', "b:$wb", '=b:') {
+        $r = Px @('display-message', '-p', '-t', $t, '#{session_name}')
+        if ($r.rc -eq 0 -and $r.out -eq 'b') { Write-Pass "qualified $t -> b" } else { Write-Fail "qualified $t -> '$($r.out)' '$($r.err)' rc=$($r.rc)" }
+    }
+    Write-Section "4s. Real pane in session b: TMUX_PANE and the agent teams idiom"
+    $inner = Join-Path $rig 'inner.ps1'
+    $res = Join-Path $rig 'inner.txt'
+    @"
+`$o = @()
+`$o += 'PANE=' + `$env:TMUX_PANE
+`$o += 'SELF=' + (& '$PSMUX' -L $NS display-message -p -t `$env:TMUX_PANE '#{session_name}' 2>&1)
+`$new = & '$PSMUX' -L $NS split-window -d -P -F '#{pane_id}'
+`$o += 'NEW=' + `$new
+& '$PSMUX' -L $NS send-keys -t `$new 'echo TEAMMATE_1078' Enter
+`$o += 'SENDRC=' + `$LASTEXITCODE
+`$o += 'NEWSESS=' + (& '$PSMUX' -L $NS display-message -p -t `$new '#{session_name}' 2>&1)
+`$o += 'DONE'
+Set-Content -LiteralPath '$res' -Value `$o -Encoding utf8
+"@ | Set-Content -LiteralPath $inner -Encoding utf8
+    Px @('send-keys', '-t', '=b:0.0', "& '$inner'", 'Enter') | Out-Null
+    if (Wait-File $res) {
+        $kv = @{}
+        foreach ($l in Get-Content $res) { $k, $v = $l -split '=', 2; $kv[$k] = "$v".Trim() }
+        Write-Info ((Get-Content $res) -join ' | ')
+        if ($kv.PANE -eq $pb -and $kv.SELF -eq 'b') { Write-Pass "TMUX_PANE $pb -> own session b" } else { Write-Fail "TMUX_PANE '$($kv.PANE)' -> '$($kv.SELF)'" }
+        if ($kv.NEW -match '^%\d+$' -and $pids -notcontains $kv.NEW -and $kv.SENDRC -eq '0' -and $kv.NEWSESS -eq 'b') {
+            Write-Pass "split-window -P gave a new id $($kv.NEW), send-keys/display on it stay in b"
+        } else { Write-Fail "agent idiom: NEW=$($kv.NEW) SENDRC=$($kv.SENDRC) NEWSESS=$($kv.NEWSESS)" }
+        $inB = Wait-Capture '=b:0.1' 'TEAMMATE_1078'
+        $hit = Marker-Sessions 'TEAMMATE_1078'
+        if ($inB -and $hit -eq 'b') { Write-Pass "teammate text landed in b only" } else { Write-Fail "teammate text: b has $inB, sessions with it '$hit'" }
+    } else {
+        Write-Fail "inner pane script did not finish"
+    }
+}
+
 try {
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') { Invoke-Shared1078 } else {
     foreach ($s in 'a', 'b', 'c') {
         Px @('new-session', '-d', '-s', $s) | Out-Null
         Start-Sleep -Milliseconds 700
@@ -204,6 +274,7 @@ Set-Content -LiteralPath '$res' -Value `$o -Encoding utf8
         if ($inB -and $capA -notmatch 'TEAMMATE_1078') { Write-Pass "teammate text landed in b's new pane only" } else { Write-Fail "teammate text: b has $inB a has $($capA -match 'TEAMMATE_1078')" }
     } else {
         Write-Fail "inner pane script did not finish"
+    }
     }
 } catch {
     Write-Fail "exception: $_"
