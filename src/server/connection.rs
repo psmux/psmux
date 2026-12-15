@@ -564,12 +564,13 @@ pub(crate) fn is_catalog_command(name: &str) -> bool {
 
 /// Whether the control mode parser accepts `name` as a command besides the
 /// [`TMUX_COMMANDS`] catalog: the psmux and iTerm2 names its dispatcher runs,
-/// and a prefix of a catalog name, which tmux resolves to the one command it
-/// abbreviates (cmd.c cmd_find_entry) and the dispatcher answers on its own.
+/// and a unique prefix of a tmux name, which tmux resolves to the one command
+/// it abbreviates (cmd.c cmd_find, crate::cli::canonical_command_word); an
+/// ambiguous prefix is tmux's "ambiguous command" parse error.
 pub(crate) fn is_control_extension_command(name: &str) -> bool {
     matches!(name, "dump" | "dump-state" | "new-pane" | "newp"
         | "zoom-pane" | "phony-command" | "run-command" | "runcmd")
-        || (!name.is_empty() && TMUX_COMMANDS.iter().any(|entry| entry.starts_with(name)))
+        || crate::cli::canonical_command_word(name).is_some()
 }
 
 /// Expand a `set-option -F` value as a format before it is stored.
@@ -3066,7 +3067,7 @@ if control_echo || control_quiet || control_noecho {
                 }
                 out.push_str(&control::format_begin(ts, cmd_counter));
                 out.push('\n');
-                out.push_str(&format!("parse error: unknown command: {}\n", name));
+                out.push_str(&format!("parse error: {}\n", crate::cli::command_lookup_error(&name)));
                 out.push_str(&control::format_error(ts, cmd_counter));
                 out.push('\n');
                 let mut ws = write_lock.lock().unwrap();
@@ -3121,12 +3122,18 @@ if control_echo || control_quiet || control_noecho {
             Some(rest) => (rest, true),
             None => (trimmed, false),
         };
-        let mut parsed = crate::cli::normalize_command_words(
-            crate::commands::parse_command_line_tmux(trimmed), true);
+        // The alias is looked up on the word as typed, before the word is
+        // read as a tmux name or prefix (normalize_command_words), as tmux
+        // expands an alias before cmd_find.
+        let mut parsed = crate::commands::parse_command_line_tmux(trimmed);
+        let expanded = if alias_output { None } else { crate::command_alias::read(&aliases_ctrl).expand(&parsed) };
+        if expanded.is_none() {
+            parsed = crate::cli::normalize_command_words(parsed, true);
+        }
         // `command-alias`: the alias's first command answers this block, the
         // rest are queued next, each with its own block.
-        if !alias_output {
-            if let Some(commands) = crate::command_alias::read(&aliases_ctrl).expand(&parsed) {
+        {
+            if let Some(commands) = expanded {
                 let mut commands = commands.into_iter();
                 let first = commands.next().unwrap_or_default();
                 let rest: Vec<Vec<String>> = commands.collect();
@@ -3828,13 +3835,20 @@ loop {
         Some(read) => read,
         None => effective_line,
     };
-    let mut parsed = crate::cli::normalize_command_words(parse_command_line(&effective_line), true);
+    // The alias is looked up on the word as typed, before the word is read as
+    // a tmux name or prefix (normalize_command_words), as tmux expands an
+    // alias before cmd_find.
+    let mut parsed = parse_command_line(&effective_line);
+    let expanded = if alias_output { None } else { crate::command_alias::read(&aliases).expand(&parsed) };
+    if expanded.is_none() {
+        parsed = crate::cli::normalize_command_words(parsed, true);
+    }
     // `command-alias` (tmux cmd_parse_expand_alias): the alias's first command
     // runs here and the rest go ahead of whatever is already queued. The old
     // whitespace split kept quotes in words (`rename-window "Q Q"` named the
     // window `"Q`) and panicked on an alias with no command.
-    if !alias_output {
-        if let Some(commands) = crate::command_alias::read(&aliases).expand(&parsed) {
+    {
+        if let Some(commands) = expanded {
             let mut commands = commands.into_iter();
             let Some(first) = commands.next() else {
                 // An alias with no command runs nothing, successfully.
@@ -7959,7 +7973,7 @@ match cmd {
         // the command prompt, and the error goes to the status line, as
         // cmd_find's "unknown command: %s" does in tmux (cmd.c:489).
         if (persistent || in_command_list) && !is_catalog_command(cmd) {
-            let _ = writeln!(write_stream, "ERROR: unknown command: {}", cmd);
+            let _ = writeln!(write_stream, "ERROR: {}", crate::cli::command_lookup_error(cmd));
             let _ = write_stream.flush();
         }
     }
@@ -9810,7 +9824,7 @@ fn dispatch_control_command(
                 let success = if_shell_condition(tx, &positional[0], true, target_failed, client);
                 let chosen = if success { positional.get(1) } else { positional.get(2) };
                 if let Some(name) = chosen.and_then(|text| unknown_in(text)) {
-                    let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}unknown command: {}", name));
+                    let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}{}", crate::cli::command_lookup_error(&name)));
                     return true;
                 }
                 let _ = resp_tx.send(branch_reply(chosen));
@@ -9829,7 +9843,7 @@ fn dispatch_control_command(
             let replies: Vec<String> = (1..=2)
                 .map(|i| match positional.get(i) {
                     Some(text) => match unknown_in(text) {
-                        Some(name) => format!("\u{0001}ERR\u{0001}unknown command: {}", name),
+                        Some(name) => format!("\u{0001}ERR\u{0001}{}", crate::cli::command_lookup_error(&name)),
                         None => branch_reply(Some(text)),
                     },
                     None => String::new(),
@@ -9986,7 +10000,7 @@ fn dispatch_control_command(
             // Unknown command — emit %error like tmux does, not %end.
             // The leading "\u{0001}ERR\u{0001}" sentinel tells the dispatch
             // wrapper to use format_error instead of format_end.
-            let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}unknown command: {}", cmd));
+            let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}{}", crate::cli::command_lookup_error(cmd)));
             true
         }
     }

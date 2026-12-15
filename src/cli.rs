@@ -185,7 +185,72 @@ fn args_entry(command: &str) -> Option<&'static (&'static str, &'static str, &'s
 /// The full name of `command`, resolving aliases (`display` is
 /// `display-message`), as tmux's cmd_find gives entry->name.
 pub fn full_command_name(command: &str) -> Option<&'static str> {
-    args_entry(command).map(|(name, _, _)| *name)
+    args_entry(command)
+        .map(|(name, _, _)| *name)
+        .or_else(|| canonical_command_word(command))
+}
+
+/// The tmux name a command word stands for, when it is not that name
+/// already: a tmux alias (`nextl` is `next-layout`) or a unique prefix of a
+/// tmux name (`list-w` is `list-windows`), found the way tmux 3.8's cmd_find
+/// finds it (cmd.c, `list_commands::find_command`). None for a full name, a
+/// word psmux keeps as it is, an ambiguous prefix and an unknown word; the
+/// caller's own unknown command path answers those, with
+/// [`command_lookup_error`] for the text.
+///
+/// psmux's own names come first, then tmux's lookup. An alias only psmux has
+/// (EXTRA_ALIASES: `resp`, `warmup`, ...) and a psmux only command
+/// (`send-paste`) are matched by their exact name only, before any prefix, so
+/// `resp` stays psmux's respawn-pane even though tmux finds it ambiguous.
+/// Prefixes are matched against tmux's table alone: a psmux only command never
+/// makes a tmux prefix ambiguous (`send-p` is send-prefix, as in tmux, though
+/// psmux also has send-paste), so every word tmux resolves resolves the same.
+/// No allocation; one pass over the table.
+pub fn canonical_command_word(word: &str) -> Option<&'static str> {
+    if word.is_empty() || !word.as_bytes()[0].is_ascii_lowercase() {
+        return None;
+    }
+    if EXTRA_ALIASES.iter().any(|(alias, _)| *alias == word)
+        || ARGS_TEMPLATES.iter().any(|(name, _, _)| *name == word)
+    {
+        return None;
+    }
+    match crate::list_commands::find_command(word) {
+        Ok((name, _, _)) if *name != word => Some(*name),
+        _ => None,
+    }
+}
+
+/// tmux's error for a command word no command answers: `ambiguous command:
+/// W, could be: a, b` or `unknown command: W` (cmd.c cmd_find).
+pub fn command_lookup_error(word: &str) -> String {
+    match crate::list_commands::find_command(word) {
+        Err(error) => error,
+        Ok(_) => format!("unknown command: {}", word),
+    }
+}
+
+/// tmux's "ambiguous command" error for `word` when it is a prefix of several
+/// tmux names and no name psmux knows (`resp` is psmux's respawn-pane).
+pub fn ambiguous_command_error(word: &str) -> Option<String> {
+    if word.is_empty() || full_command_name(word).is_some() {
+        return None;
+    }
+    crate::list_commands::find_command(word)
+        .err()
+        .filter(|error| error.starts_with("ambiguous command:"))
+}
+
+/// Rewrite the command word of `words` to the tmux name it stands for
+/// (canonical_command_word). True when it changed.
+pub fn canonicalize_command_word(words: &mut [String]) -> bool {
+    match words.first().and_then(|w| canonical_command_word(w)) {
+        Some(full) => {
+            words[0] = full.to_string();
+            true
+        }
+        None => false,
+    }
 }
 
 /// The tmux `.args` template for `command`, resolving aliases.
@@ -967,7 +1032,11 @@ pub fn normalize_attached_target_flag(args: Vec<String>) -> Vec<String> {
 /// are read: a word that ends in `;` here is data, the list was split before.
 /// A command the flag table does not know (an alias) is left as it is; its
 /// expansion is normalized when it runs.
-pub fn normalize_command_words(words: Vec<String>, equals: bool) -> Vec<String> {
+pub fn normalize_command_words(mut words: Vec<String>, equals: bool) -> Vec<String> {
+    // A tmux alias or a unique prefix of a tmux name is that name from here
+    // on (tmux's cmd_find), so every arm below and every server sees one
+    // spelling: `nextl`, `prevl`, `showphist` and `list-w` were refused.
+    canonicalize_command_word(&mut words);
     let Some(command) = words.first() else { return words };
     if args_template(command).is_none() {
         return words;
@@ -2615,3 +2684,7 @@ mod tests_empty_pane_target;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1151_display_print_raw.rs"]
 mod tests_issue1151_display_print_raw;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_command_name_prefix.rs"]
+mod tests_command_name_prefix;
