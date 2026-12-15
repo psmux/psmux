@@ -255,13 +255,30 @@ pub(crate) fn is_window_scoped_write(name: &str) -> bool {
 }
 
 /// Window options a window can override (`set -w`) that `show-options -w`
-/// does not list. `pane-base-index` is a window option in tmux
-/// (options-table.c:1552-1554) read from each window's own table
-/// (window.c:1124, :1162); the global value keeps living in
+/// lists only for a window that holds one. `pane-base-index` is a window
+/// option in tmux (options-table.c:1552-1554) read from each window's own
+/// table (window.c:1124, :1162); the global value keeps living in
 /// `AppState::pane_base_index`, and `AppState::pane_base_index_of` resolves
 /// a window's own value over it.
+const WINDOW_LOCAL_ONLY: &[&str] = &["pane-base-index"];
+
 pub(crate) fn is_window_local_only(name: &str) -> bool {
-    name == "pane-base-index"
+    WINDOW_LOCAL_ONLY.contains(&name)
+}
+
+/// The table options a window listing goes through: the window ones, and a
+/// [`WINDOW_LOCAL_ONLY`] one window `idx` holds. A named `show -w` looks for
+/// the window's own value in that listing, so it has to be there. The global
+/// table (`-wg`) lists the window ones alone.
+pub(crate) fn listed_window_options(
+    app: &AppState,
+    idx: usize,
+    global: bool,
+) -> impl Iterator<Item = &'static str> + '_ {
+    let held = WINDOW_LOCAL_ONLY
+        .iter()
+        .filter(move |name| !global && window_local_option(app, idx, name).is_some());
+    WINDOW_OPTION_NAMES.iter().chain(held).copied()
 }
 
 /// The `target` spelling [`apply_set_window_option`] and
@@ -1552,7 +1569,7 @@ pub(crate) fn render_window_options_for(
 ) -> String {
     let idx = target_window.unwrap_or(app.active_idx);
     let mut output = String::new();
-    for name in WINDOW_OPTION_NAMES {
+    for name in listed_window_options(app, idx, listing == WindowListing::Global) {
         if listing == WindowListing::Global {
             output.push_str(&format!("{} {}\n", name, get_option_value(app, name)));
             continue;

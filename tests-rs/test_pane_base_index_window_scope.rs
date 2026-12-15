@@ -85,3 +85,33 @@ fn out_of_range_window_falls_back_to_global() {
     app.pane_base_index = 3;
     assert_eq!(app.pane_base_index_of(99), 3);
 }
+
+// A named `show -w` looks for the window's own value in the window's listing
+// (connection.rs window_named_option), as tmux 3.8 prints it there too.
+#[test]
+fn a_window_that_holds_one_lists_it() {
+    use crate::server::options::{render_window_options_for, WindowListing};
+    let mut app = app2();
+    execute_command_string(&mut app, "set -g pane-base-index 3").unwrap();
+    execute_command_string(&mut app, "set -w -t :1 pane-base-index 1").unwrap();
+    let line = |window: usize, listing: WindowListing| {
+        render_window_options_for(&app, Some(window), listing)
+            .lines()
+            .filter(|line| line.starts_with("pane-base-index"))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    assert_eq!(line(1, WindowListing::Local), "pane-base-index 1");
+    assert_eq!(line(1, WindowListing::LocalAndInherited), "pane-base-index 1");
+    assert_eq!(line(0, WindowListing::Local), "", "window 0 holds none");
+    assert_eq!(line(1, WindowListing::Global), "", "the global window table lists the window options alone");
+}
+
+#[test]
+fn the_listing_drops_it_after_unset() {
+    use crate::server::options::{render_window_options_for, WindowListing};
+    let mut app = app2();
+    execute_command_string(&mut app, "set -w -t :1 pane-base-index 1").unwrap();
+    execute_command_string(&mut app, "set -w -t :1 -u pane-base-index").unwrap();
+    assert_eq!(render_window_options_for(&app, Some(1), WindowListing::Local), "");
+}
