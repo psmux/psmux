@@ -1413,26 +1413,7 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         }
     }
     crate::popup::settle_popup_waiters(app);
-    // copied from run_server (server/mod.rs, the status-interval timer after
-    // the push): the status-interval hooks, and a frame with the status
-    // formats expanded again, so a strftime clock keeps ticking.
-    if app.should_run_status_interval_timer()
-        && app.last_status_interval_fire.elapsed().as_secs() >= app.status_interval
-    {
-        app.last_status_interval_fire = Instant::now();
-        let cmds: Vec<String> = app.hooks.get("status-interval").cloned().unwrap_or_default();
-        let cmds: Vec<String> = cmds.iter().map(|c| crate::commands::ensure_background(c)).collect();
-        crate::commands::run_hook_commands(app, &cmds);
-        lp.state_dirty = true;
-    }
-    // copied from run_server (the PaneChooser timeout): display-panes closes
-    // after display-panes-time.
-    if let Mode::PaneChooser { opened_at } = &app.mode {
-        if opened_at.elapsed() > Duration::from_millis(app.display_panes_time_ms) {
-            app.mode = Mode::Passthrough;
-            lp.state_dirty = true;
-        }
-    }
+    session_timers(app, lp);
     // Reap exited floating panes (copied).
     for win in app.windows.iter_mut() {
         if win.floating.is_empty() { continue; }
@@ -1469,6 +1450,30 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
         super::frame::push(app, lp)?;
     }
     Ok(Flow::Continue)
+}
+
+/// The timed parts of run_server's loop that no request drives.
+fn session_timers(app: &mut AppState, lp: &mut SessionLoop) {
+    // copied from run_server (server/mod.rs, the status-interval timer after
+    // the push): the status-interval hooks, and a frame with the status
+    // formats expanded again, so a strftime clock keeps ticking.
+    if app.should_run_status_interval_timer()
+        && app.last_status_interval_fire.elapsed().as_secs() >= app.status_interval
+    {
+        app.last_status_interval_fire = Instant::now();
+        let cmds: Vec<String> = app.hooks.get("status-interval").cloned().unwrap_or_default();
+        let cmds: Vec<String> = cmds.iter().map(|c| crate::commands::ensure_background(c)).collect();
+        crate::commands::run_hook_commands(app, &cmds);
+        lp.state_dirty = true;
+    }
+    // copied from run_server (the PaneChooser timeout): display-panes closes
+    // after display-panes-time.
+    if let Mode::PaneChooser { opened_at } = &app.mode {
+        if opened_at.elapsed() > Duration::from_millis(app.display_panes_time_ms) {
+            app.mode = Mode::Passthrough;
+            lp.state_dirty = true;
+        }
+    }
 }
 
 /// The data-ready work at the top of run_server's loop (copied): mouse
@@ -3211,3 +3216,7 @@ mod tests_issue798_shared_group_inside;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue798_shared_hook_writes.rs"]
 mod tests_issue798_shared_hook_writes;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_shared_session_timers.rs"]
+mod test_shared_session_timers;
