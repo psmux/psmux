@@ -424,7 +424,7 @@ jobs:
         run: find . -type f \( -name "*.zip" -o -name "*-setup.exe" \)
 
       - name: Create Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5, reviewed 2026-12-03
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6, reviewed 2026-12-15
         with:
           tag_name: ${{ inputs.tag }}
           name: ${{ inputs.tag }}
