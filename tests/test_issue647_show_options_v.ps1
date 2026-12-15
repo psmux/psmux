@@ -97,9 +97,12 @@ if ($pane2 -notmatch '^%\d+$') {
 # --- Arm 3: every other scope stays value only ---
 Write-Host "[Arm 3] window, session, server and user scopes" -ForegroundColor Yellow
 & $PSMUX set-option -g '@i647' 'barvalue' 2>&1 | Out-Null
+# -A on the window lines: window zero does not set remain-on-exit, and a
+# named query prints an inherited value only with -A (tmux parity, #1175
+# follow up).
 $cases = @(
-    @{ Name = '-w -v  remain-on-exit'; Args = @('-w','-v','-t',"${SESSION}:zero",'remain-on-exit'); Expect = '^(on|off)$' }
-    @{ Name = '-wv    remain-on-exit'; Args = @('-wv','-t',"${SESSION}:zero",'remain-on-exit');     Expect = '^(on|off)$' }
+    @{ Name = '-w -v -A remain-on-exit'; Args = @('-w','-v','-A','-t',"${SESSION}:zero",'remain-on-exit'); Expect = '^(on|off)$' }
+    @{ Name = '-wvA   remain-on-exit'; Args = @('-wvA','-t',"${SESSION}:zero",'remain-on-exit');     Expect = '^(on|off)$' }
     @{ Name = '-g -v  remain-on-exit'; Args = @('-g','-v','remain-on-exit');                        Expect = '^(on|off)$' }
     @{ Name = '-gv    remain-on-exit'; Args = @('-gv','remain-on-exit');                            Expect = '^(on|off)$' }
     @{ Name = '-s -v  exit-empty';     Args = @('-s','-v','exit-empty');                            Expect = '^(on|off)$' }

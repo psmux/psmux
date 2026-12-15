@@ -77,7 +77,10 @@ if ($ec1 -eq 0 -and $shown -match 'remain-on-exit failed') {
 }
 
 # unsupported pane option: loud refusal, nonzero exit
-$err = & $PSMUX set-option -p -t $paneId pane-border-style fg=red 2>&1 | Out-String
+# synchronize-panes is a window and pane option in tmux (options-table.c:1740
+# in tmux 3.8) that psmux does not keep per pane. pane-border-style was the
+# example here until #1175 gave it a pane value.
+$err = & $PSMUX set-option -p -t $paneId synchronize-panes on 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0 -and $err -match 'not supported') {
     Write-Pass "unwired pane option refused loudly (exit 1)"
 } else {
