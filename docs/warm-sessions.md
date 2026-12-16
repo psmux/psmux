@@ -129,38 +129,36 @@ one shell startup between all of them instead of one each. Measured over ten
 back to back `new-window` calls, that is nine creations at 15 to 30 ms and one
 at about 500 ms, against every second one costing 400 to 600 ms before.
 
-The cap of 8 holds on machines with 16 or more logical processors. Below that
-the ceiling is half the processors (4 on an 8 processor machine, 2 on a 4
-processor one), and a machine whose ceiling is not above `warm-pool-size` does
-not surge at all, so its refills keep booting below normal priority. A surge
-boots its spares at normal priority, about a second of CPU each for pwsh 7, and
-on a 4 vCPU machine eight of them held every core for one to three seconds. The
-claimed pane was ready; what waited was the `psmux new-window` command the user
-had just run, which could not get the CPU to finish. Measured in the 4 vCPU
-farm VMs over ten interleaved reps per variant, with the same binary and
-`PSMUX_WARM_SURGE_MAX=8` as the old behaviour:
+The surge's spares are not all started at once. At most one fewer than the
+logical processors may be booting together (three on a 4 processor machine;
+16 or more processors take a whole surge at once, as before), and the rest are
+started as earlier ones become ready. A pwsh 7 spare costs about a second of
+CPU, and a surge boots at normal priority, so eight starting together on a 4
+vCPU machine held every core for one to three seconds. The claimed pane was
+ready; what waited was the `psmux new-window` command the user had just run,
+which could not get the CPU to finish. Measured in the 4 vCPU farm VMs,
+interleaved, the same binary with `PSMUX_WARM_BOOT_CAP=99` as the old
+behaviour:
 
-| 4 vCPU VM                          | ceiling 8 (old) | per machine |
-|------------------------------------|-----------------|-------------|
-| 2nd new-window of a run, calm, p50 | 978 ms          | 252 ms      |
-| new-window p90 after launch, calm  | 1052 ms         | 268 ms      |
-| new-window p90 after launch, loaded| 3012 ms         | 445 ms      |
-| new-window p90 at depth 5, loaded  | 1049 ms         | 138 ms      |
-| split p90 at depth 5, calm         | 258 ms          | 44 ms       |
+| 4 vCPU VM, calm                                   | all at once (old) | three at a time |
+|---------------------------------------------------|-------------------|-----------------|
+| 2nd new-window of a run, p50 (10 reps)            | 885 ms            | 429 ms          |
+| test_pane_startup_perf, runs passing              | 0 of 5            | 4 of 5          |
+| test_creation_latency_gate, runs passing          | 5 of 5            | 5 of 5          |
+| ten back to back new-window, creations over 150 ms| 1 (0.9 to 1.9 s)  | 2 (0.3 to 0.5 s)|
 
-"Loaded" is half the processors busy with normal priority loops.
+Under load (half the processors busy with normal priority loops) the second
+creation of a run still takes about 1.9 s either way: three shells at normal
+priority beside the load is still a full machine. Two other designs were
+measured and dropped. No surge at all on small machines kept the command fast
+under load too (second creation about 400 ms) but failed the back to back
+gate, 3 to 7 of 10 creations over 150 ms, because each creation after the
+third waited for part of one refill. Surges booting below normal priority did
+the same or worse.
 
-What a small machine gives up: a run of creations sent straight down the
-server's socket with no process started in between (ten `new-window` back to
-back over raw TCP in `tests/test_creation_latency_gate.ps1`). There the old
-surge paid one creation of 0.8 to 1.2 s and served the rest in about 30 ms;
-without it each creation after the third waits for part of one refill, 60 to
-350 ms (p50 78 to 204 ms over five runs). Two alternatives were measured and
-dropped: a surge as deep as the processor count (4 on the VM) and a full surge
-of eight booting below normal priority both kept the command fast, but the
-below normal surge made the back to back run slower still (p50 204 and 252
-ms) and the cold launch sequence worse (median 320 ms), and the shallower one
-changed nothing measurable.
+`PSMUX_WARM_BOOT_CAP=<n>` sets the cap and `PSMUX_WARM_SURGE_MAX=<n>` (0 to
+8) the surge ceiling, both read when the server starts; a ceiling no deeper
+than `warm-pool-size` turns the surge off.
 `PSMUX_WARM_SURGE_MAX=<n>` (0 to 8) sets the ceiling by hand, read when the
 server starts.
 

@@ -982,14 +982,14 @@ pub struct WarmPool {
     /// blank at that age; cleared when one boots faster. While set the pool
     /// never surges. See [`WarmPool::is_surging`].
     slow_shell: bool,
-    /// The most spares a surge may hold on THIS machine. A pool made with
-    /// [`WarmPool::new`] uses [`WARM_POOL_SURGE_MAX`]; a server sets it from
-    /// the processor count ([`machine_surge_max`]) when it starts.
+    /// The most spares a surge may hold. [`WARM_POOL_SURGE_MAX`] unless
+    /// `PSMUX_WARM_SURGE_MAX` says otherwise ([`machine_surge_max`]).
     pub surge_max: usize,
-    /// VARIANT F: most spares booting at once (in flight or pooled and not ready).
+    /// The most spares that may be booting at once, in flight or pooled and
+    /// not ready ([`WarmPool::booting`]). Unlimited in a pool made with
+    /// [`WarmPool::new`]; a server sets it from the processor count when it
+    /// starts ([`machine_boot_cap`]).
     pub boot_cap: usize,
-    /// VARIANT F: whether a surge boots at normal class.
-    pub surge_normal_class: bool,
 }
 
 /// Default depth of the spare shell pool (`warm-pool-size`).
@@ -1027,60 +1027,46 @@ pub const WARM_POOL_SIZE_MAX: usize = 8;
 pub const WARM_POOL_SURGE_MAX: usize = 8;
 pub const WARM_POOL_SURGE_FACTOR: usize = 4;
 
-/// The surge ceiling for a machine with `cpus` logical processors: half of
-/// them, at most [`WARM_POOL_SURGE_MAX`].
-///
-/// A surge boots its spares at normal class (`platform::spare_is_speculative`),
-/// about a second of CPU each for pwsh 7. Eight of them on a 4 vCPU machine
-/// held every core for one to three seconds, and what lost was not the claimed
-/// pane but the `psmux new-window` client the user had just started: measured
-/// in the farm VMs (r27-pool, 10 interleaved reps each, same binary with
-/// `PSMUX_WARM_SURGE_MAX=8` against this ceiling), the second creation of a
-/// run took 978 ms calm and 1845 ms loaded with the old ceiling, the command
-/// itself accounting for all of it, against 252 and 408 ms here; new-window
-/// p90 went from 1052 to 268 ms calm and 3012 to 445 ms loaded, and splits at
-/// depth five from 258 to 44 ms. Sixteen processors and more keep the full
-/// ceiling, so the machines #661 and #686 were tuned on behave as before.
-pub fn surge_max_for_cpus(_cpus: usize) -> usize {
-    WARM_POOL_SURGE_MAX // VARIANT F (A/B): the old ceiling, the boot cap limits concurrency
-}
-
-/// The surge ceiling for this machine: `PSMUX_WARM_SURGE_MAX` when set (an
-/// A/B and support knob, clamped to [`WARM_POOL_SURGE_MAX`]), else
-/// [`surge_max_for_cpus`] of the logical processor count.
+/// The surge ceiling: `PSMUX_WARM_SURGE_MAX` when set (a support and A/B
+/// knob, clamped to [`WARM_POOL_SURGE_MAX`]), else [`WARM_POOL_SURGE_MAX`].
+/// A ceiling no deeper than `warm-pool-size` turns the surge off
+/// ([`WarmPool::is_surging`]).
 pub fn machine_surge_max() -> usize {
-    if let Some(n) = std::env::var("PSMUX_WARM_SURGE_MAX").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
-        return n.min(WARM_POOL_SURGE_MAX);
-    }
-    surge_max_for_cpus(machine_cpus())
+    std::env::var("PSMUX_WARM_SURGE_MAX")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.min(WARM_POOL_SURGE_MAX))
+        .unwrap_or(WARM_POOL_SURGE_MAX)
 }
 
-fn machine_cpus() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(WARM_POOL_SURGE_MAX * 2)
-}
-
-/// VARIANT F (A/B): how many spares may be booting at once on a machine with
-/// `cpus` processors.
+/// How many spare shells may be booting at once on a machine with `cpus`
+/// logical processors: one fewer than the processors, at least one.
+///
+/// A surge used to start all its spares (up to eight pwsh 7, about a second
+/// of CPU each, at normal priority) the moment the second creation of a run
+/// arrived. On a 4 vCPU machine that held every core for one to three
+/// seconds, and what waited was not the claimed pane but the `psmux
+/// new-window` client the user had just started: in the farm VMs (r27-pool,
+/// sweep r27final1-0505) the second new-window of a run took 0.9 to 1.5 s,
+/// the command itself all of it, and test_pane_startup_perf failed every run.
+/// Capping concurrent boots at `processors - 1` keeps a core for the user and
+/// still lets the surge grow the pool to its full target, a few shells at a
+/// time, so back to back creations keep finding spares
+/// (test_creation_latency_gate). A cap of half the processors, no surge at
+/// all, and surges booting below normal priority were measured as well: each
+/// left that gate failing (3 to 7 of 10 creations over 150 ms). Sixteen
+/// processors and more allow a whole surge at once, as before.
 pub fn boot_cap_for_cpus(cpus: usize) -> usize {
     cpus.saturating_sub(1).max(1)
 }
 
-/// `PSMUX_WARM_BOOT_CAP` when set, else [`boot_cap_for_cpus`].
+/// `PSMUX_WARM_BOOT_CAP` when set (at least one), else [`boot_cap_for_cpus`]
+/// of the logical processor count.
 pub fn machine_boot_cap() -> usize {
     if let Some(n) = std::env::var("PSMUX_WARM_BOOT_CAP").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
         return n.max(1);
     }
-    boot_cap_for_cpus(machine_cpus())
-}
-
-/// VARIANT F (A/B): whether a surge boots at normal class.
-/// `PSMUX_WARM_SURGE_CLASS=normal|below`, else normal only on 16+ processors.
-pub fn machine_surge_normal_class() -> bool {
-    match std::env::var("PSMUX_WARM_SURGE_CLASS").ok().as_deref().map(str::trim) {
-        Some("normal") => true,
-        Some("below") => false,
-        _ => true,
-    }
+    boot_cap_for_cpus(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(WARM_POOL_SURGE_MAX * 2))
 }
 
 /// How long a surge allowance outlives the claim that triggered it. Long enough
@@ -1134,7 +1120,7 @@ pub fn default_warm_pool_size() -> usize {
 
 impl WarmPool {
     pub fn new(target: usize) -> Self {
-        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false, surge_max: WARM_POOL_SURGE_MAX, boot_cap: usize::MAX, surge_normal_class: true }
+        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false, surge_max: WARM_POOL_SURGE_MAX, boot_cap: usize::MAX }
     }
     /// Claim the oldest spare whatever its state. Used by the shrink and
     /// teardown paths, which only want the process handle back.
@@ -1310,10 +1296,6 @@ impl WarmPool {
         !self.slow_shell
             && self.surge_max > self.target
             && matches!(self.surge_until, Some(t) if std::time::Instant::now() < t)
-    }
-    /// Whether spares should boot at normal class now: a surge, where the machine affords it.
-    pub fn surge_wants_normal_class(&self) -> bool {
-        self.surge_normal_class && self.is_surging()
     }
     /// Spares still booting: in flight, or pooled and not ready.
     pub fn booting(&self) -> usize {

@@ -1486,7 +1486,7 @@ pub fn spawn_warm_pane(pty_system: &dyn portable_pty::PtySystem, app: &mut AppSt
 /// A surge means the pool's spares are wanted now, not maybe later: put the
 /// ones that booted below normal at the class of the panes they will become.
 fn raise_spares_if_surging(app: &AppState) {
-    if app.is_warm_server() || crate::platform::spare_is_speculative(app.warm_pane.surge_wants_normal_class()) {
+    if app.is_warm_server() || crate::platform::spare_is_speculative(app.warm_pane.is_surging()) {
         return;
     }
     for wp in app.warm_pane.iter() {
@@ -1536,7 +1536,7 @@ pub fn land_spare(app: &mut AppState, slot: Option<crate::types::WarmPane>) {
                 // Spawned before a surge opened: wanted now, see
                 // `raise_spares_if_surging`.
                 if let Some(p) = pid {
-                    if !app.is_warm_server() && !crate::platform::spare_is_speculative(app.warm_pane.surge_wants_normal_class()) {
+                    if !app.is_warm_server() && !crate::platform::spare_is_speculative(app.warm_pane.is_surging()) {
                         crate::platform::set_shell_priority(p, false);
                     }
                 }
@@ -1803,7 +1803,10 @@ pub fn schedule_warm_refill(app: &mut AppState) {
     let standby = app.is_warm_server();
     let target = app.warm_pane.effective_target(standby);
     let deficit = trickle_deficit(&mut app.pool_trickle, &app.warm_pane, app.warm_pane.deficit_for(target));
-    // VARIANT F: never more than boot_cap spares booting at once.
+    // Never more than `boot_cap` spares booting at once (processors - 1): a
+    // surge still grows the pool to its target, a few shells at a time, so it
+    // cannot take every core from the command the user just ran. See
+    // `types::boot_cap_for_cpus`.
     let deficit = deficit.min(app.warm_pane.boot_cap.saturating_sub(app.warm_pane.booting()));
     for _ in 0..deficit {
         let Some(params) = warm_spawn_params(app) else { break };
@@ -1909,7 +1912,7 @@ pub fn warm_spawn_params(app: &mut AppState) -> Option<WarmSpawnParams> {
         return None;
     }
     let mut p = boot_spawn_params(app, BootCommand::DefaultShell);
-    p.speculative = crate::platform::spare_is_speculative(app.warm_pane.surge_wants_normal_class());
+    p.speculative = crate::platform::spare_is_speculative(app.warm_pane.is_surging());
     Some(p)
 }
 

@@ -9,7 +9,7 @@
 // `processors - 1` spares boot at once; the rest are scheduled as earlier ones
 // become ready.
 
-use crate::types::{boot_cap_for_cpus, surge_max_for_cpus, WarmPool, WARM_POOL_SURGE_MAX};
+use crate::types::{boot_cap_for_cpus, WarmPool, WARM_POOL_SURGE_MAX};
 
 fn run_of_two(pool: &mut WarmPool) {
     pool.note_claim(true);
@@ -27,11 +27,7 @@ fn r27_pool_boot_cap_leaves_one_processor_free() {
 
 #[test]
 fn r27_pool_the_surge_target_is_unchanged() {
-    for cpus in [1, 2, 4, 8, 32] {
-        assert_eq!(surge_max_for_cpus(cpus), WARM_POOL_SURGE_MAX);
-    }
     let mut pool = WarmPool::new(3);
-    pool.surge_max = surge_max_for_cpus(4);
     pool.boot_cap = boot_cap_for_cpus(4);
     run_of_two(&mut pool);
     assert!(pool.is_surging());
