@@ -72,32 +72,25 @@ if ($msg -match "0") {
     Write-Fail "Expected 0, got: $msg"
 }
 
-Write-Test "Set base-index back to 1"
-& $PSMUX set-option -t $SESSION_NAME base-index 1 2>&1
-if (Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index 1") {
-    $msg = (& $PSMUX display-message -t $SESSION_NAME -p "#I" 2>&1) -join " "
-    Write-Info "display-message result: $msg"
-    if ($msg -match "1") {
-        Write-Pass "display-message shows 1 with base-index 1"
+# As tmux (checked on tmux 3.4, #1164): changing base-index at runtime never
+# renumbers an existing window; it only sets where a NEW window's index starts
+# (the first free index from base-index up).
+foreach ($bi in 1, 2) {
+    Write-Test "Set base-index to $bi: the existing window keeps index 0, a new window gets $bi"
+    & $PSMUX set-option -t $SESSION_NAME base-index $bi 2>&1
+    if (Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index $bi") {
+        $msg = ((& $PSMUX display-message -t $SESSION_NAME -p "#I" 2>&1) -join " ").Trim()
+        $nw = ((& $PSMUX new-window -d -t $SESSION_NAME -P -F "#I" 2>&1) -join " ").Trim()
+        Write-Info "existing window #I: $msg, new window index: $nw"
+        if ($msg -eq "0" -and $nw -eq "$bi") {
+            Write-Pass "base-index $bi keeps the existing window at 0 and numbers a new window $bi"
+        } else {
+            Write-Fail "Expected existing 0 and new $bi, got existing '$msg', new '$nw'"
+        }
+        if ($nw -match '^\d+$') { & $PSMUX kill-window -t "${SESSION_NAME}:$nw" 2>&1 | Out-Null }
     } else {
-        Write-Fail "Expected 1 in output, got: $msg"
+        Write-Fail "Timed out waiting for base-index $bi"
     }
-} else {
-    Write-Fail "Timed out waiting for base-index to change to 1"
-}
-
-Write-Test "Set base-index to 2"
-& $PSMUX set-option -t $SESSION_NAME base-index 2 2>&1
-if (Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index 2") {
-    $msg = (& $PSMUX display-message -t $SESSION_NAME -p "#I" 2>&1) -join " "
-    Write-Info "display-message result: $msg"
-    if ($msg -match "2") {
-        Write-Pass "display-message shows 2 with base-index 2"
-    } else {
-        Write-Fail "Expected 2, got: $msg"
-    }
-} else {
-    Write-Fail "Timed out waiting for base-index 2"
 }
 # Reset to 1
 & $PSMUX set-option -t $SESSION_NAME base-index 1 2>&1
@@ -213,13 +206,16 @@ Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index 1" | O
 & $PSMUX rename-window -t $SESSION_NAME "testwin" 2>&1
 Start-Sleep -Milliseconds 500
 
-Write-Test "find-window uses base-index offsets"
+Write-Test "find-window shows the window's real index"
+# The window keeps the index it was given (tmux never renumbers on a
+# base-index change), so find-window must report that index.
+$cur = ((& $PSMUX display-message -t $SESSION_NAME -p "#I" 2>&1) -join " ").Trim()
 $found = (& $PSMUX find-window -t $SESSION_NAME "testwin" 2>&1) -join "`n"
-Write-Info "find-window: $found"
-if ($found -match "1:.*testwin") {
-    Write-Pass "find-window shows index 1 with base-index 1"
-} elseif ($found -match "0:.*testwin") {
-    Write-Fail "find-window shows 0-based index, should be 1 with base-index 1"
+Write-Info "find-window: $found (window index $cur)"
+if ($found -match "$([regex]::Escape($cur)):.*testwin") {
+    Write-Pass "find-window shows index $cur for testwin"
+} elseif ($found -match "testwin") {
+    Write-Fail "find-window lists testwin under another index than $cur : $found"
 } else {
     Write-Pass "find-window command works (format may vary)"
 }
@@ -269,10 +265,11 @@ if (Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index 0"
 Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index 1" | Out-Null
 $msg2 = (& $PSMUX display-message -t $SESSION_NAME -p "#I" 2>&1) -join " "
 Write-Info "display-message after base 1: $msg2"
-if ($msg2 -match "2") {
-    Write-Pass "Second window shows index 2 with base-index 1"
+# tmux: a base-index change does not renumber the windows that exist.
+if ($msg2.Trim() -eq "1") {
+    Write-Pass "Second window keeps index 1 after base-index 1 (no renumber, as tmux)"
 } else {
-    Write-Fail "Expected 2 for second window with base-index 1, got: $msg2"
+    Write-Fail "Expected the second window to keep index 1, got: $msg2"
 }
 
 # ─── copy-mode related tests ─────────────────────────────────
