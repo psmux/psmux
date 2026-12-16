@@ -135,6 +135,7 @@ fn resize_to_same_size_is_noop() {
         shows_text: false,
         text_after: None,
         measures_boot: false,
+        trimmed: false,
         spawn_cwd: None,
         host_colors: None,
     });
@@ -184,6 +185,7 @@ fn push_spare_with_palette(app: &mut AppState, planted: Option<crate::types::Hos
         shows_text: false,
         text_after: None,
         measures_boot: false,
+        trimmed: false,
         spawn_cwd: None,
         host_colors: planted,
     });

@@ -1324,7 +1324,7 @@ pub fn create_window_with_env(pty_system: &dyn portable_pty::PtySystem, app: &mu
             let epoch = std::time::Instant::now() - Duration::from_secs(2);
             let configured_shell = if app.default_shell.is_empty() { None } else { Some(app.default_shell.as_str()) };
             let mut pane = Pane { master: wp.master, writer: wp.writer, child: wp.child, term: wp.term, last_rows: rows, last_cols: cols, id: wp.pane_id, title: hostname_cached(), title_locked: false, child_pid: wp.child_pid, data_version: wp.data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, dead_info: None, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, win32_input_latched: false, input_off: false, scroll_fg_cache: None, mouse_proto_owner: None, wheel_auth: None, cursor_shape: wp.cursor_shape, bell_pending: wp.bell_pending, cpr_pending: wp.cpr_pending, color_query_pending: wp.color_query_pending, copy_state: None, live_term: None, pane_style: None, pane_options: Default::default(), squelch_until: None, output_ring: wp.output_ring, spawned_at: Some(std::time::Instant::now()), start_command: String::new(), cwd_hint: None };
-            foreground_shell(app, pane.child_pid);
+            foreground_claimed(app, &pane, was_ready);
             // A warm-pool spare is only claimed for a DEFAULT-SHELL pane
             // (`command.is_none()` gates this whole branch), so its
             // `#{pane_start_command}` is the empty string — the wrapper the
@@ -1494,6 +1494,23 @@ fn raise_spares_if_surging(app: &AppState) {
             crate::platform::set_shell_priority(pid, false);
         }
     }
+}
+
+/// A spare handed to a creation. One that was ready is the user's pane at
+/// once. One still booting is raised at once too when it is the only claimed
+/// shell still on its way to a prompt; any further one keeps the speculative
+/// class until its prompt shows (or `spare_boot::claim_raise_delay` at most),
+/// so a run of commands does not put a batch of normal class boots beside
+/// the next command. See `spare_boot::raise_when_booted`.
+fn foreground_claimed(app: &AppState, pane: &Pane, was_ready: bool) {
+    if !was_ready && !app.is_warm_server() {
+        if let (Some(wait), Some(pid)) = (crate::spare_boot::claim_raise_delay(), pane.child_pid) {
+            if !crate::spare_boot::raise_when_booted(pid, pane.term.clone(), pane.data_version.clone(), std::time::Instant::now() + wait) {
+                return;
+            }
+        }
+    }
+    foreground_shell(app, pane.child_pid)
 }
 
 fn foreground_shell(app: &AppState, child_pid: Option<u32>) {
@@ -2164,7 +2181,7 @@ pub fn spawn_warm_pane_from(pty_system: &dyn portable_pty::PtySystem, p: &WarmSp
         console_wait as f64 / 1000.0,
         os_create as f64 / 1000.0
     );
-    Ok(crate::types::WarmPane { master: pair.master, writer: pty_writer, child, term, data_version, cursor_shape, bell_pending, cpr_pending, color_query_pending, child_pid, pane_id, rows, cols, output_ring, spawned_at: now, ready: false, last_dv: 0, last_change: now, trace_settled: false, ready_via_backstop: false, shows_text: false, text_after: None, measures_boot: p.speculative, spawn_cwd, host_colors: p.host_colors.clone() })
+    Ok(crate::types::WarmPane { master: pair.master, writer: pty_writer, child, term, data_version, cursor_shape, bell_pending, cpr_pending, color_query_pending, child_pid, pane_id, rows, cols, output_ring, spawned_at: now, ready: false, last_dv: 0, last_change: now, trace_settled: false, ready_via_backstop: false, shows_text: false, text_after: None, measures_boot: p.speculative, trimmed: false, spawn_cwd, host_colors: p.host_colors.clone() })
 }
 
 pub fn split_active(app: &mut AppState, kind: LayoutKind) -> io::Result<()> {
@@ -2515,7 +2532,7 @@ pub fn split_active_placed(app: &mut AppState, kind: LayoutKind, command: Option
             let epoch = std::time::Instant::now() - Duration::from_secs(2);
             let new_pane_id = wp.pane_id;
             let mut new_pane = Pane { master: wp.master, writer: wp.writer, child: wp.child, term: wp.term, last_rows: rows, last_cols: cols, id: new_pane_id, title: hostname_cached(), title_locked: false, child_pid: wp.child_pid, data_version: wp.data_version, last_title_check: epoch, last_infer_title: epoch, dead: false, dead_info: None, last_text_input: None, last_special_key: None, vt_bridge_cache: None, vti_mode_cache: None, mouse_input_cache: None, win32_input_latched: false, input_off: false, scroll_fg_cache: None, mouse_proto_owner: None, wheel_auth: None, cursor_shape: wp.cursor_shape, bell_pending: wp.bell_pending, cpr_pending: wp.cpr_pending, color_query_pending: wp.color_query_pending, copy_state: None, live_term: None, pane_style: None, pane_options: Default::default(), squelch_until: None, output_ring: wp.output_ring, spawned_at: Some(std::time::Instant::now()), start_command: String::new(), cwd_hint: None };
-            foreground_shell(app, new_pane.child_pid);
+            foreground_claimed(app, &new_pane, was_ready);
             // Honour `-c <dir>`: silently re-home the transplanted warm shell,
             // in the dialect that shell speaks (#600), unless it was started in
             // that directory (spare_needs_rehome).

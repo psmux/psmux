@@ -6804,15 +6804,25 @@ pub fn shell_is_speculative(is_spare: bool, server_is_standby: bool) -> bool {
     is_spare || server_is_standby
 }
 
-/// Whether a pool spare is still speculative. While the pool surges the user
-/// is creating panes in a run (`WarmPool::note_claim`), so the next spare is
-/// wanted within a few hundred milliseconds: it must boot at the class of the
-/// panes it is racing for. Below normal, the surge's spares lost the CPU to
-/// the very panes being created, every split of a run claimed a spare that
-/// had not booted yet and paid a whole shell startup (#661 went from about
-/// 50 ms to about 500 ms per split).
+/// Whether a pool spare is still speculative: outside a surge always, and
+/// inside one when psmux commands are creating the panes
+/// (`spare_boot::surge_below`).
+///
+/// While the pool surges somebody is creating panes in a run, so the next
+/// spare is wanted within a few hundred milliseconds. For an attached
+/// client's key bindings the surge boots at the class of the panes it is
+/// racing for, as it always did (#661). For a script running `psmux
+/// new-window` that class took every processor of a small machine from the
+/// command it had just run, so there the surge boots below normal and a
+/// spare claimed while booting keeps the class until its prompt shows. See
+/// `crate::spare_boot` for the measurements.
 pub fn spare_is_speculative(pool_is_surging: bool) -> bool {
-    !pool_is_surging
+    spare_class_is_speculative(pool_is_surging, crate::spare_boot::surge_below())
+}
+
+/// [`spare_is_speculative`] for a given surge class.
+pub fn spare_class_is_speculative(pool_is_surging: bool, surge_below: bool) -> bool {
+    !pool_is_surging || surge_below
 }
 
 /// The class a pane's shell runs at.

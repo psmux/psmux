@@ -715,6 +715,10 @@ pub struct WarmPane {
     /// profile at all, which would read as a slow shell and turn off the very
     /// surge that made them slow.
     pub measures_boot: bool,
+    /// Whether this spare's working set has been handed back
+    /// (`spare_boot::trim_now`): once, after it has sat at its prompt for
+    /// `spare_boot::trim_after`.
+    pub trimmed: bool,
     /// The directory this spare's shell was STARTED in: the `cwd` handed to
     /// `CreateProcessW`, read back off the command it was built with.
     ///
@@ -797,7 +801,7 @@ struct HeldShell {
 }
 
 /// Whether a pane's screen shows any visible character.
-fn screen_has_text(term: &std::sync::Mutex<vt100::Parser>) -> bool {
+pub(crate) fn screen_has_text(term: &std::sync::Mutex<vt100::Parser>) -> bool {
     match term.lock() {
         Ok(p) => p.screen().contents().chars().any(|c| !c.is_whitespace()),
         Err(_) => true,
@@ -1207,6 +1211,18 @@ impl WarmPool {
         for wp in self.spares.iter_mut() {
             if !wp.ready && wp.refresh_ready(now) {
                 flipped += 1;
+            }
+            // An idle spare at its prompt holds ~94 MB of working set it
+            // touched once while starting; hand it back (`crate::spare_boot`).
+            if wp.ready && wp.shows_text && !wp.trimmed {
+                if let Some(after) = crate::spare_boot::trim_after() {
+                    if now.saturating_duration_since(wp.last_change) >= after {
+                        wp.trimmed = true;
+                        if let Some(pid) = wp.child_pid {
+                            crate::spare_boot::trim_now(pid);
+                        }
+                    }
+                }
             }
             if !wp.measures_boot {
                 continue;

@@ -216,6 +216,7 @@ fn fake_spare661(pane_id: usize) -> crate::types::WarmPane {
         shows_text: false,
         text_after: None,
         measures_boot: false,
+        trimmed: false,
         spawn_cwd: None,
         host_colors: None,
     }

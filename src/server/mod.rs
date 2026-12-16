@@ -3487,6 +3487,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
         // handing out the difference is indistinguishable from a cold spawn.
         {
             let now = Instant::now();
+            // Spares claimed while booting are raised at their prompt.
+            crate::spare_boot::tick(now);
             let flipped = app.warm_pane.refresh_all(now);
             if flipped > 0 && crate::warm_trace::enabled() {
                 for wp in app.warm_pane.iter_mut() {

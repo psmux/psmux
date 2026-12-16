@@ -4307,6 +4307,12 @@ let targeted_tx = TargetedSender::new(&tx, command_target).in_file(source_job_fi
 let tx = &targeted_tx;
 match cmd {
     "new-window" | "neww" => {
+        // Who is creating panes decides how the pool's surge boots (`crate::spare_boot`).
+        if !persistent {
+            if let (Ok(peer), Ok(ours)) = (r.get_ref().peer_addr(), r.get_ref().local_addr()) {
+                crate::spare_boot::note_oneshot_creation(peer.port(), ours.port());
+            }
+        }
         // Flags are read from the options only (#1051); see below for the
         // command the operands make.
         let (args, cmd_str) = split_spawn_operands(cmd, &args);
@@ -4363,6 +4369,12 @@ match cmd {
         }
     }
     "split-window" | "splitw" => {
+        // Who is creating panes decides how the pool's surge boots (`crate::spare_boot`).
+        if !persistent {
+            if let (Ok(peer), Ok(ours)) = (r.get_ref().peer_addr(), r.get_ref().local_addr()) {
+                crate::spare_boot::note_oneshot_creation(peer.port(), ours.port());
+            }
+        }
         // Flags are read from the options only, and every operand is the
         // command (#1051, the same as new-window).
         let (args, cmd_str) = split_spawn_operands(cmd, &args);

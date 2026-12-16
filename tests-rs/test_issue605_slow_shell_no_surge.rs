@@ -49,6 +49,7 @@ fn spare605(pane_id: usize, age: Duration) -> crate::types::WarmPane {
         shows_text: false,
         text_after: None,
         measures_boot: true,
+        trimmed: false,
         spawn_cwd: None,
         host_colors: None,
     }
