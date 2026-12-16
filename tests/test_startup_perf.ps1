@@ -126,6 +126,56 @@ set -g @plugin 'psmux-plugins/psmux-theme-gruvbox'
 set -g automatic-rename off
 "@ -Encoding UTF8
 
+# `set -g @plugin` only names a plugin; psmux sources its plugin.conf from
+# ~/.psmux/plugins (as tpm in tmux only runs what is installed under
+# ~/.tmux/plugins). On a machine without the two plugins (a fresh farm VM, CI)
+# nothing is sourced and the options stay at their defaults (status-style
+# bg=green,fg=black, history-limit 2000, the tmux defaults too), so sections 2
+# and 3 measured and checked nothing there. Install a fixture copy of each
+# missing plugin, with the options section 3 checks, and remove only those
+# copies at the end. Installed plugins are used as they are.
+$script:FixturePlugins = @()
+$fixtureConfs = [ordered]@{
+    'psmux-sensible' = @"
+# test_startup_perf fixture of psmux-sensible
+set -g escape-time 10
+set -g history-limit 50000
+set -g mouse on
+set -g mode-keys vi
+set -g focus-events on
+set -g display-time 2000
+set -g status-interval 5
+set -g renumber-windows on
+set -g automatic-rename on
+"@
+    'psmux-theme-gruvbox' = @"
+# test_startup_perf fixture of psmux-theme-gruvbox
+set -g status-style "bg=#282828,fg=#ebdbb2"
+set -g status-left "#[bg=#fabd2f,fg=#282828,bold] #S #[fg=#fabd2f,bg=#3c3836] "
+set -g window-status-format "#[bg=#3c3836,fg=#928374] #I #W "
+set -g window-status-current-format "#[bg=#b8bb26,fg=#282828,bold] #I #W "
+set -g pane-active-border-style "fg=#8ec07c"
+set -g pane-border-style "fg=#3c3836"
+set -g message-style "bg=#504945,fg=#ebdbb2"
+"@
+}
+foreach ($name in $fixtureConfs.Keys) {
+    $xdg = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { "$HOME_DIR\.config" }
+    $installed = @(
+        "$PLUGINS_DIR\psmux-plugins\$name\plugin.conf",
+        "$PLUGINS_DIR\$name\plugin.conf",
+        "$xdg\psmux\plugins\psmux-plugins\$name\plugin.conf",
+        "$xdg\psmux\plugins\$name\plugin.conf"
+    ) | Where-Object { Test-Path $_ }
+    if ($installed) { Write-Info "Plugin $name installed: $($installed[0])"; continue }
+    $dir = "$PLUGINS_DIR\$name"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Set-Content -Path "$dir\plugin.conf" -Value $fixtureConfs[$name] -Encoding UTF8
+    Set-Content -Path "$dir\.test_startup_perf_fixture" -Value "created by tests\test_startup_perf.ps1"
+    $script:FixturePlugins += $dir
+    Write-Info "Plugin $name not installed: using a fixture at $dir"
+}
+
 $pluginTimes = @()
 for ($i = 0; $i -lt 5; $i++) {
     Reset-Psmux
@@ -450,6 +500,9 @@ if ($jsonPath) { Write-Info "metrics: $jsonPath" }
 # ===========================================================================
 Reset-Psmux
 Remove-Item "$env:TEMP\psmux_perf_*.conf" -Force -ErrorAction SilentlyContinue
+foreach ($dir in $script:FixturePlugins) {
+    if (Test-Path "$dir\.test_startup_perf_fixture") { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
 
 Write-Host ("=" * 76)
 $total = $script:TestsPassed + $script:TestsFailed + $script:TestsSkipped
