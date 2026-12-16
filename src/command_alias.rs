@@ -136,11 +136,15 @@ impl CommandAliases {
     }
 }
 
-/// One command's words as a line that parses back to the same words.
+/// One command's words as a line that parses back to the same words, and
+/// stays ONE command: a word the line splitter would cut at (a lone `;`, as
+/// a hook's `set -qt B: @probe x ';' set @other v` carries) is quoted, so the
+/// server route that rebuilds a line after splitting `-qt` into `-q -t` does
+/// not hand B two commands (quote_arg_for_handler, as the forward does).
 pub fn command_line(words: &[String]) -> String {
     words
         .iter()
-        .map(|word| crate::util::quote_arg_if_needed(word))
+        .map(|word| crate::util::quote_arg_for_handler(word))
         .collect::<Vec<_>>()
         .join(" ")
 }

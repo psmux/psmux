@@ -1,5 +1,7 @@
 param(
-    [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\psmux.exe')
+    [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\psmux.exe'),
+    # '' for the default per session servers, 'shared' for PSMUX_SERVER_MODE=shared.
+    [ValidateSet('', 'shared')] [string]$ServerMode = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +12,7 @@ $TempBase = [IO.Path]::GetTempPath()
 $Root = Join-Path $TempBase "psmux-forward-split-$PID"
 Write-Output "temp=$TempBase"
 Write-Output "root=$Root"
+Write-Output "mode=$(if ($ServerMode) { $ServerMode } else { 'default' })"
 if (Test-Path -LiteralPath $Root) { Write-Output "root already exists, refusing: $Root"; exit 2 }
 
 $FixedNames = 'USERPROFILE', 'HOME', 'TEMP', 'TMP', 'TMUX', 'TMUX_PANE', 'XDG_CONFIG_HOME', 'PSMUX_DATA_DIR', 'PSMUX_CONFIG_FILE', 'PSMUX_SERVER_MODE', 'PSMUX_PSREADLINE_HISTORY', 'PSMUX_NO_WARM'
@@ -155,11 +158,12 @@ try {
     $env:PSMUX_CONFIG_FILE = $EmptyConfig
     $env:PSMUX_PSREADLINE_HISTORY = Join-Path $Root 'history.txt'
     $env:PSMUX_NO_WARM = '1'
+    if ($ServerMode) { $env:PSMUX_SERVER_MODE = $ServerMode }
     $env:USERPROFILE = Join-Path $Root 'home'
     $env:HOME = Join-Path $Root 'home'
     $env:TEMP = Join-Path $Root 'tmp'
     $env:TMP = Join-Path $Root 'tmp'
-    $leftover = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -notin 'PSMUX_DATA_DIR', 'PSMUX_CONFIG_FILE', 'PSMUX_PSREADLINE_HISTORY', 'PSMUX_NO_WARM' })
+    $leftover = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -notin 'PSMUX_DATA_DIR', 'PSMUX_CONFIG_FILE', 'PSMUX_PSREADLINE_HISTORY', 'PSMUX_NO_WARM', 'PSMUX_SERVER_MODE' })
     if ($leftover.Count -or -not (Test-Path -LiteralPath $env:PSMUX_DATA_DIR)) { throw "isolation is incomplete: $($leftover.Name -join ', ')" }
     $script:Isolated = $true
 
