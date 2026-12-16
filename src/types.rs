@@ -1261,8 +1261,14 @@ impl WarmPool {
         self.last_claim = None;
         self.surge_until = None;
     }
+    /// A surge needs room to grow: on a machine whose ceiling
+    /// ([`WarmPool::surge_max`]) is no deeper than the configured depth there
+    /// is nothing to add, and calling it a surge anyway would only boot the
+    /// ordinary refills at normal class, beside the panes being created.
     pub fn is_surging(&self) -> bool {
-        !self.slow_shell && matches!(self.surge_until, Some(t) if std::time::Instant::now() < t)
+        !self.slow_shell
+            && self.surge_max > self.target
+            && matches!(self.surge_until, Some(t) if std::time::Instant::now() < t)
     }
     /// Whether the pool has learned that its shell boots slower than
     /// [`WARM_SLOW_BOOT`]. A slow shell never surges, and its refills keep
