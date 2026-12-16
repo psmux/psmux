@@ -139,6 +139,18 @@ if ($ctxItems) {
 foreach ($vm in $VMNames) {
     if (-not (Get-VMSnapshot -VMName $vm -Name 'clean' -ErrorAction SilentlyContinue)) { throw "$vm has no 'clean' checkpoint" }
 }
+# Lease every VM the sweep uses (the shards and the perf VM) for the whole
+# run, with the same Global\psmux-farm-vm-<name> mutex Invoke-InVM takes. The
+# sweep used to restore and use them without it, so an agent's Invoke-InVM job
+# could lease a sweep VM mid run and restore its checkpoint: r27final2 lost
+# shard 1 and shard 2 that way. A VM an agent holds now makes the sweep wait
+# for it, and an agent's job waits for the sweep. A sweep that dies leaves
+# abandoned mutexes, which the next caller simply takes.
+$sweepLeases = @()
+foreach ($vm in (@($VMNames) + @($PerfVM) | Where-Object { $_ } | Select-Object -Unique)) {
+    Say "leasing $vm for the sweep"
+    $sweepLeases += Enter-FarmVM -Name $vm -Job "sweep-$RunId" -TimeoutSec 7200
+}
 $VMNames | ForEach-Object -Parallel {
     Restore-VMSnapshot -VMName $_ -Name 'clean' -Confirm:$false
     if ((Get-VM -Name $_).State -ne 'Running') { Start-VM -Name $_ }
@@ -481,4 +493,5 @@ if (-not $KeepRunning) {
         } catch { Say "$vm could not be restored: $($_.Exception.Message)" }
     }
 }
+foreach ($l in $sweepLeases) { Exit-FarmVM $l }
 if ($failed.Count -or $missing.Count) { exit 1 } else { exit 0 }
