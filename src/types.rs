@@ -1023,10 +1023,20 @@ pub const WARM_POOL_SIZE_MAX: usize = 8;
 pub const WARM_POOL_SURGE_MAX: usize = 8;
 pub const WARM_POOL_SURGE_FACTOR: usize = 4;
 
-/// The surge ceiling for a machine with `cpus` logical processors.
+/// The surge ceiling for a machine with `cpus` logical processors: half of
+/// them, at most [`WARM_POOL_SURGE_MAX`].
 ///
-/// PROVISIONAL (r27-pool A/B in progress): half the processors, at most
-/// [`WARM_POOL_SURGE_MAX`].
+/// A surge boots its spares at normal class (`platform::spare_is_speculative`),
+/// about a second of CPU each for pwsh 7. Eight of them on a 4 vCPU machine
+/// held every core for one to three seconds, and what lost was not the claimed
+/// pane but the `psmux new-window` client the user had just started: measured
+/// in the farm VMs (r27-pool, 10 interleaved reps each, same binary with
+/// `PSMUX_WARM_SURGE_MAX=8` against this ceiling), the second creation of a
+/// run took 978 ms calm and 1845 ms loaded with the old ceiling, the command
+/// itself accounting for all of it, against 252 and 408 ms here; new-window
+/// p90 went from 1052 to 268 ms calm and 3012 to 445 ms loaded, and splits at
+/// depth five from 258 to 44 ms. Sixteen processors and more keep the full
+/// ceiling, so the machines #661 and #686 were tuned on behave as before.
 pub fn surge_max_for_cpus(cpus: usize) -> usize {
     (cpus / 2).min(WARM_POOL_SURGE_MAX)
 }

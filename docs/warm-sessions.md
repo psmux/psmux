@@ -129,6 +129,29 @@ one shell startup between all of them instead of one each. Measured over ten
 back to back `new-window` calls, that is nine creations at 15 to 30 ms and one
 at about 500 ms, against every second one costing 400 to 600 ms before.
 
+The cap of 8 holds on machines with 16 or more logical processors. Below that
+the ceiling is half the processors (4 on an 8 processor machine, 2 on a 4
+processor one), and a machine whose ceiling is not above `warm-pool-size` does
+not surge at all, so its refills keep booting below normal priority. A surge
+boots its spares at normal priority, about a second of CPU each for pwsh 7, and
+on a 4 vCPU machine eight of them held every core for one to three seconds. The
+claimed pane was ready; what waited was the `psmux new-window` command the user
+had just run, which could not get the CPU to finish. Measured in the 4 vCPU
+farm VMs over ten interleaved reps per variant, with the same binary and
+`PSMUX_WARM_SURGE_MAX=8` as the old behaviour:
+
+| 4 vCPU VM                          | ceiling 8 (old) | per machine |
+|------------------------------------|-----------------|-------------|
+| 2nd new-window of a run, calm, p50 | 978 ms          | 252 ms      |
+| new-window p90 after launch, calm  | 1052 ms         | 268 ms      |
+| new-window p90 after launch, loaded| 3012 ms         | 445 ms      |
+| new-window p90 at depth 5, loaded  | 1049 ms         | 138 ms      |
+| split p90 at depth 5, calm         | 258 ms          | 44 ms       |
+
+"Loaded" is half the processors busy with normal priority loops.
+`PSMUX_WARM_SURGE_MAX=<n>` (0 to 8) sets the ceiling by hand, read when the
+server starts.
+
 Concurrently, and genuinely so since
 [#686](https://github.com/psmux/psmux/issues/686). Every ConPTY spawn has to
 park the process's std handle slots for the length of its `CreateProcessW`, and
