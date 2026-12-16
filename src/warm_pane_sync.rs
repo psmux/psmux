@@ -636,6 +636,9 @@ mod test_warm_pool_depth;
 #[path = "../tests-rs/test_issue661_warm_pool_depth.rs"]
 mod test_issue661_warm_pool_depth;
 #[cfg(test)]
+#[path = "../tests-rs/test_r27_pool_surge_ceiling.rs"]
+mod test_r27_pool_surge_ceiling;
+#[cfg(test)]
 #[path = "../tests-rs/test_issue605_slow_shell_no_surge.rs"]
 mod test_issue605_slow_shell_no_surge;
 

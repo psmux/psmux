@@ -156,6 +156,17 @@ $TraceFile = Join-Path ([IO.Path]::GetTempPath()) "psmux_i686_$PID.log"
 if (Test-Path $TraceFile) { Remove-Item $TraceFile -Force -EA SilentlyContinue }
 $env:PSMUX_WARM_TRACE = "1"
 $env:PSMUX_WARM_TRACE_FILE = $TraceFile
+# This suite is about the surge's concurrent spawns and their reaping, so it
+# asks for the full ceiling of eight. Since r27-pool a machine with fewer than
+# 16 logical processors gets a smaller ceiling (half its processors) and, at
+# the default depth on 4, no surge at all: in the 4 vCPU farm VMs this check
+# then failed with "no four spare spawns ever started together" because there
+# was nothing left to test, not because the mechanism broke.
+$env:PSMUX_WARM_SURGE_MAX = "8"
+# and the full concurrency: a machine caps concurrent spare boots at one
+# below its processor count, which on 4 vCPU is three, so "four spawns
+# together" needs the cap lifted for this suite.
+$env:PSMUX_WARM_BOOT_CAP = "8"
 
 & $Binary -L $Ns new-session -d -s burst 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1500

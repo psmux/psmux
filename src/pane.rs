@@ -1803,6 +1803,11 @@ pub fn schedule_warm_refill(app: &mut AppState) {
     let standby = app.is_warm_server();
     let target = app.warm_pane.effective_target(standby);
     let deficit = trickle_deficit(&mut app.pool_trickle, &app.warm_pane, app.warm_pane.deficit_for(target));
+    // Never more than `boot_cap` spares booting at once (processors - 1): a
+    // surge still grows the pool to its target, a few shells at a time, so it
+    // cannot take every core from the command the user just ran. See
+    // `types::boot_cap_for_cpus`.
+    let deficit = deficit.min(app.warm_pane.boot_cap.saturating_sub(app.warm_pane.booting()));
     for _ in 0..deficit {
         let Some(params) = warm_spawn_params(app) else { break };
         let spawn_pane_id = params.pane_id;

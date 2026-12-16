@@ -129,6 +129,39 @@ one shell startup between all of them instead of one each. Measured over ten
 back to back `new-window` calls, that is nine creations at 15 to 30 ms and one
 at about 500 ms, against every second one costing 400 to 600 ms before.
 
+The surge's spares are not all started at once. At most one fewer than the
+logical processors may be booting together (three on a 4 processor machine;
+16 or more processors take a whole surge at once, as before), and the rest are
+started as earlier ones become ready. A pwsh 7 spare costs about a second of
+CPU, and a surge boots at normal priority, so eight starting together on a 4
+vCPU machine held every core for one to three seconds. The claimed pane was
+ready; what waited was the `psmux new-window` command the user had just run,
+which could not get the CPU to finish. Measured in the 4 vCPU farm VMs,
+interleaved, the same binary with `PSMUX_WARM_BOOT_CAP=99` as the old
+behaviour:
+
+| 4 vCPU VM, calm                                   | all at once (old) | three at a time |
+|---------------------------------------------------|-------------------|-----------------|
+| 2nd new-window of a run, p50 (10 reps)            | 885 ms            | 429 ms          |
+| test_pane_startup_perf, runs passing              | 0 of 5            | 4 of 5          |
+| test_creation_latency_gate, runs passing          | 5 of 5            | 5 of 5          |
+| ten back to back new-window, creations over 150 ms| 1 (0.9 to 1.9 s)  | 2 (0.3 to 0.5 s)|
+
+Under load (half the processors busy with normal priority loops) the second
+creation of a run still takes about 1.9 s either way: three shells at normal
+priority beside the load is still a full machine. Two other designs were
+measured and dropped. No surge at all on small machines kept the command fast
+under load too (second creation about 400 ms) but failed the back to back
+gate, 3 to 7 of 10 creations over 150 ms, because each creation after the
+third waited for part of one refill. Surges booting below normal priority did
+the same or worse.
+
+`PSMUX_WARM_BOOT_CAP=<n>` sets the cap and `PSMUX_WARM_SURGE_MAX=<n>` (0 to
+8) the surge ceiling, both read when the server starts; a ceiling no deeper
+than `warm-pool-size` turns the surge off.
+`PSMUX_WARM_SURGE_MAX=<n>` (0 to 8) sets the ceiling by hand, read when the
+server starts.
+
 Concurrently, and genuinely so since
 [#686](https://github.com/psmux/psmux/issues/686). Every ConPTY spawn has to
 park the process's std handle slots for the length of its `CreateProcessW`, and

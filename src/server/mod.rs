@@ -2781,6 +2781,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
 
     let mut app = AppState::new(session_name);
     app.config_made_session = config_made_session;
+    app.warm_pane.surge_max = crate::types::machine_surge_max();
+    app.warm_pane.boot_cap = crate::types::machine_boot_cap();
+    crate::warm_trace!("pool: surge ceiling {} boot cap {}", app.warm_pane.surge_max, app.warm_pane.boot_cap);
     crate::startup_trace::mark("srv.appstate");
     // Adopt the palette the last attached client reported in this data root, so
     // the spares this server is about to pre spawn are born holding it.
