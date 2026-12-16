@@ -163,6 +163,10 @@ $env:PSMUX_WARM_TRACE_FILE = $TraceFile
 # then failed with "no four spare spawns ever started together" because there
 # was nothing left to test, not because the mechanism broke.
 $env:PSMUX_WARM_SURGE_MAX = "8"
+# and the full concurrency: a machine caps concurrent spare boots at one
+# below its processor count, which on 4 vCPU is three, so "four spawns
+# together" needs the cap lifted for this suite.
+$env:PSMUX_WARM_BOOT_CAP = "8"
 
 & $Binary -L $Ns new-session -d -s burst 2>&1 | Out-Null
 Start-Sleep -Milliseconds 1500

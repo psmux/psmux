@@ -1062,7 +1062,7 @@ fn machine_cpus() -> usize {
 /// VARIANT F (A/B): how many spares may be booting at once on a machine with
 /// `cpus` processors.
 pub fn boot_cap_for_cpus(cpus: usize) -> usize {
-    (cpus / 2).max(1)
+    cpus.saturating_sub(1).max(1)
 }
 
 /// `PSMUX_WARM_BOOT_CAP` when set, else [`boot_cap_for_cpus`].
@@ -1079,7 +1079,7 @@ pub fn machine_surge_normal_class() -> bool {
     match std::env::var("PSMUX_WARM_SURGE_CLASS").ok().as_deref().map(str::trim) {
         Some("normal") => true,
         Some("below") => false,
-        _ => machine_cpus() >= 2 * WARM_POOL_SURGE_MAX,
+        _ => true,
     }
 }
 
