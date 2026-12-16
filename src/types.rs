@@ -982,6 +982,10 @@ pub struct WarmPool {
     /// blank at that age; cleared when one boots faster. While set the pool
     /// never surges. See [`WarmPool::is_surging`].
     slow_shell: bool,
+    /// The most spares a surge may hold on THIS machine. A pool made with
+    /// [`WarmPool::new`] uses [`WARM_POOL_SURGE_MAX`]; a server sets it from
+    /// the processor count ([`machine_surge_max`]) when it starts.
+    pub surge_max: usize,
 }
 
 /// Default depth of the spare shell pool (`warm-pool-size`).
@@ -1018,6 +1022,25 @@ pub const WARM_POOL_SIZE_MAX: usize = 8;
 /// memory reasons from being handed eight shells.
 pub const WARM_POOL_SURGE_MAX: usize = 8;
 pub const WARM_POOL_SURGE_FACTOR: usize = 4;
+
+/// The surge ceiling for a machine with `cpus` logical processors.
+///
+/// PROVISIONAL (r27-pool A/B in progress): half the processors, at most
+/// [`WARM_POOL_SURGE_MAX`].
+pub fn surge_max_for_cpus(cpus: usize) -> usize {
+    (cpus / 2).min(WARM_POOL_SURGE_MAX)
+}
+
+/// The surge ceiling for this machine: `PSMUX_WARM_SURGE_MAX` when set (an
+/// A/B and support knob, clamped to [`WARM_POOL_SURGE_MAX`]), else
+/// [`surge_max_for_cpus`] of the logical processor count.
+pub fn machine_surge_max() -> usize {
+    if let Some(n) = std::env::var("PSMUX_WARM_SURGE_MAX").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        return n.min(WARM_POOL_SURGE_MAX);
+    }
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(WARM_POOL_SURGE_MAX * 2);
+    surge_max_for_cpus(cpus)
+}
 
 /// How long a surge allowance outlives the claim that triggered it. Long enough
 /// to cover a human run of window opening, short enough that the memory comes
@@ -1070,7 +1093,7 @@ pub fn default_warm_pool_size() -> usize {
 
 impl WarmPool {
     pub fn new(target: usize) -> Self {
-        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false }
+        Self { spares: VecDeque::new(), target, inflight: 0, surge_until: None, last_claim: None, issued_floor: 0, slow_shell: false, surge_max: WARM_POOL_SURGE_MAX }
     }
     /// Claim the oldest spare whatever its state. Used by the shrink and
     /// teardown paths, which only want the process handle back.
@@ -1291,7 +1314,7 @@ impl WarmPool {
             return self
                 .target
                 .saturating_mul(WARM_POOL_SURGE_FACTOR)
-                .min(WARM_POOL_SURGE_MAX)
+                .min(self.surge_max.min(WARM_POOL_SURGE_MAX))
                 .max(self.target);
         }
         self.target
