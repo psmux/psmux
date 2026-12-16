@@ -25,6 +25,7 @@ mod pane;
 mod pipe_pane;
 mod warm_pane_sync;
 mod warm_trace;
+mod spare_boot;
 mod popup;
 mod pane_border;
 mod clipboard;

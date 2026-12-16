@@ -16,11 +16,19 @@ fn a_pane_of_a_real_session_is_not_speculative() {
 }
 
 #[test]
-fn a_spare_is_speculative_only_while_the_pool_is_not_surging() {
+fn a_spare_is_speculative_whether_or_not_the_pool_surges() {
     // A lone creation's refill may wait seconds for its claim.
-    assert!(spare_is_speculative(false));
-    // In a run of creations the next split takes it in a few hundred ms.
-    assert!(!spare_is_speculative(true));
+    assert!(spare_class_is_speculative(false, true));
+    // A surge spare boots below normal too (r27-perf): at normal class a
+    // surge took every processor from the command the user had just run.
+    assert!(spare_class_is_speculative(true, true));
+}
+
+#[test]
+fn the_old_surge_class_boots_surge_spares_at_the_pane_class() {
+    // PSMUX_WARM_SURGE_CLASS=normal
+    assert!(spare_class_is_speculative(false, false));
+    assert!(!spare_class_is_speculative(true, false));
 }
 
 #[test]
