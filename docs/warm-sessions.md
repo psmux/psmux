@@ -183,6 +183,113 @@ spawning, which covers the slowest spawn at that concurrency. Over the ten call
 burst the two together took the p50 from 57 ms to about 25 ms and removed the
 450 to 550 ms outliers entirely.
 
+### Who creates the panes decides how a surge boots
+
+A surge's spares used to boot at normal priority whoever asked for the panes.
+A booting pwsh 7 is three or four busy threads, not one, so a surge puts about
+thirty runnable threads on a 4 processor machine, and a short process started
+meanwhile waits a whole round of that queue every time it wakes. Measured in a
+4 vCPU farm VM, a short `psmux` command run beside seven booting shells:
+
+| seven pwsh booting beside the command | calm   | loaded (2 busy loops) |
+|---------------------------------------|--------|-----------------------|
+| none (baseline)                       | 43 ms  | 48 ms                 |
+| at normal priority                    | 408 ms | 599 ms                |
+| below normal priority                 | 36 ms  | 46 ms                 |
+
+That short process is the `psmux new-window` a script has just run, and the
+script's own shell. An attached client is not affected the same way: it runs
+above normal already, and the user who pressed a key binding is looking at
+the new pane and waiting for its prompt.
+
+Below normal is not free either. A batch of spares then boots about a third
+slower on a quiet machine, because whatever runs at normal priority goes first
+(the antivirus scan of those very boots included), and four times slower
+beside a load. So the class of a surge can follow who is creating the panes. It is opt in:
+by default a surge boots at normal priority for every creator, as before.
+With `PSMUX_WARM_SURGE_CLASS=auto` in the server's environment:
+
+- `new-window` or `split-window` sent by a `psmux` (`tmux`, `pmux`) command:
+  the surge boots **below normal**, for 10 seconds after the last such
+  command. A spare claimed while it is still booting becomes a normal
+  priority pane at once when it is the only claimed shell still on its way to
+  a prompt; a further one keeps the lower priority until its prompt shows,
+  1.5 s at most. Every one raised at its claim put a batch of normal priority
+  boots beside the next command again (eight commands 944 ms against 385 ms);
+  none raised left the pane being waited on behind the caller's own commands
+  (prompt p90 956 ms against 464 ms).
+- a key binding of an attached client, control mode, or another program
+  speaking the socket protocol: the surge boots at normal priority, as before.
+
+Spares outside a surge boot below normal either way, as before, and every
+pane ends at normal priority: no pane keeps the lower class.
+
+Measured in the 4 vCPU farm VMs, one binary, the default against
+`PSMUX_WARM_SURGE_CLASS=auto`, interleaved, 6 runs each:
+
+| panes created by `psmux new-window` commands   | normal (default) | auto          |
+|------------------------------------------------|------------------|---------------|
+| the command, right after launch, p50 / p90     | 213 / 620 ms     | 86 / 194 ms   |
+| the command, settled pool, p50 / p90           | 63 / 348 ms      | 50 / 93 ms    |
+| eight commands back to back, total             | 1541 ms          | 519 ms        |
+| new pane to its prompt, settled, p50 / p90     | 71 / 1226 ms     | 97 / 405 ms   |
+| all eight prompts of that burst                | 1555 ms          | 2259 ms       |
+| the command under load, settled, p50 / p90     | 325 / 2051 ms    | 136 / 427 ms  |
+| eight commands back to back under load, total  | 4323 ms          | 1099 ms       |
+| new pane to its prompt under load, p50 / p90   | 328 / 2054 ms    | 420 / 656 ms  |
+
+Dropped after measuring: running the command itself above normal (30% at
+most, its parent shell still queues), holding each booting spare on one
+processor (the waits spread over more creations), and a below normal surge
+for every client (ten back to back creations over the raw socket: three
+waits over 150 ms where the normal surge has two, and 1.7 times the total
+under load).
+
+What it costs, and why it is not the default: in those command driven runs
+a pane's prompt p50 with a settled pool went from 71 to 97 ms (328 to 420 ms
+under load) and the eight prompts of the burst were all up after 2259 ms
+instead of 1555 ms, because their batch boots below normal. The p90 of the
+same prompts improved (1226 to 405 ms), and so did everything about the
+commands themselves. On a small machine driven by scripts or agents `auto` is
+usually the better trade; a user who mostly waits for prompts keeps the
+default.
+
+`PSMUX_WARM_SURGE_CLASS` takes `normal` (the default), `auto`, or `below`
+(below normal for every creator, key bindings included: ten back to back
+creations over the socket then show three waits over 150 ms where the normal
+surge has two). `PSMUX_WARM_CLAIM_RAISE_MS=<n>` sets how long a spare claimed
+while booting behind another waits for its prompt (0 raises it at the claim).
+Both are read when the server starts.
+
+### Idle spares can give their memory back (opt in)
+
+A pwsh that has reached its prompt holds about 94 MB of working set, nearly
+all of it pages its startup touched once. With `PSMUX_WARM_TRIM_MS=2000` in
+the server's environment, the pool hands that working set back to Windows
+(`EmptyWorkingSet`) two seconds after a spare shows its prompt, once. The
+pages stay on the standby list, so whatever the shell touches again is a soft
+fault. Only spares are trimmed, never a pane: with a session's own first pane
+trimmed as well, the first keys typed after the trim paid its soft faults
+(keystroke p99 over 40 keys 8 to 11.6 ms in 4 of 18 runs, against 1 of 18
+untrimmed).
+
+It is off by default (unset or `0`), which leaves every spare as it was.
+Measured in the 4 vCPU farm VMs:
+
+| measured                                               | default   | `PSMUX_WARM_TRIM_MS=2000` |
+|--------------------------------------------------------|-----------|---------------------------|
+| one session's whole tree, settled, working set         | 621 MB    | 344 to 353 MB             |
+| per extra window / pane, working set                   | 214 / 94 MB | 50 / 25 MB              |
+| three idle spares, working set                         | 260 MB    | 7 MB                      |
+| the claimed pane's shell afterwards                    | 90 MB     | 34 MB                     |
+| a creation served by a ready spare, raw socket, p50    | 27 ms     | 30 ms                     |
+| first command typed after claiming one, p50            | 151 ms    | 152 ms                    |
+| typing, per character p50                              | 16 to 19 ms | 16 to 19 ms             |
+
+Private bytes do not change (about 35 MB per shell); what comes back is
+resident memory. So it saves about 270 MB per session for about 3 ms on a
+creation that takes a trimmed spare.
+
 ### The third quick creation at depth two
 
 Five `new-window` calls in a row, each waiting for its prompt (TEST 2 of
