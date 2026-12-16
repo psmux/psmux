@@ -4250,6 +4250,17 @@ fn parse_caret_key(name: &str) -> Option<(KeyCode, KeyModifiers)> {
     Some((KeyCode::Char(map_key_case(c, false)), KeyModifiers::CONTROL))
 }
 
+/// A send-keys token in the two character caret form as the `C-` name the
+/// send-keys arms read: `^A` and `^a` are `C-a`. tmux's send-keys looks every
+/// token up with key_string_lookup_string first, so `send-keys ^A` writes
+/// 0x01 (cmd-send-keys.c:133), not the text `^A`.
+pub fn caret_key_name(token: &str) -> Option<String> {
+    match parse_caret_key(token)? {
+        (KeyCode::Char(c), _) => Some(format!("C-{}", c)),
+        _ => None,
+    }
+}
+
 /// A key name given to bind-key, unbind-key, list-keys or a key option
 /// (`prefix`, `prefix2`) on the command route: [`parse_key_string`], plus the
 /// spellings the config route has always read the same way, so a key means

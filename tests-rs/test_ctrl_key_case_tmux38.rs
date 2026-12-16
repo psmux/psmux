@@ -135,3 +135,14 @@ fn prefix_matching() {
     assert_eq!(prefix_raw_control_char(pa), None);
     assert_eq!(prefix_raw_control_char(ch('b', C)), Some('\u{2}'));
 }
+
+#[test]
+fn send_keys_reads_the_caret_form_as_a_key() {
+    assert_eq!(caret_key_name("^A").as_deref(), Some("C-a"));
+    assert_eq!(caret_key_name("^a").as_deref(), Some("C-a"));
+    assert_eq!(caret_key_name("^^").as_deref(), Some("C-^"));
+    // Anything else stays text (or another key name).
+    for t in ["^", "^AB", "C-A", "a^", "x"] {
+        assert_eq!(caret_key_name(t), None, "{t}");
+    }
+}

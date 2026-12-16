@@ -3951,7 +3951,10 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             } else {
                 // Local: write key text directly to active pane
                 let literal = parts.iter().any(|p| *p == "-l");
-                let key_parts: Vec<&str> = parts[1..].iter().filter(|p| !p.starts_with('-')).copied().collect();
+                let caret_names: Vec<String> = parts[1..].iter().filter(|p| !p.starts_with('-'))
+                    .map(|p| if literal { p.to_string() } else { crate::config::caret_key_name(p).unwrap_or_else(|| p.to_string()) })
+                    .collect();
+                let key_parts: Vec<&str> = caret_names.iter().map(|s| s.as_str()).collect();
                 if !key_parts.is_empty() {
                     if literal {
                         let text = key_parts.join(" ");
