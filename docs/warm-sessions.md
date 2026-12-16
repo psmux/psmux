@@ -149,6 +149,18 @@ farm VMs over ten interleaved reps per variant, with the same binary and
 | split p90 at depth 5, calm         | 258 ms          | 44 ms       |
 
 "Loaded" is half the processors busy with normal priority loops.
+
+What a small machine gives up: a run of creations sent straight down the
+server's socket with no process started in between (ten `new-window` back to
+back over raw TCP in `tests/test_creation_latency_gate.ps1`). There the old
+surge paid one creation of 0.8 to 1.2 s and served the rest in about 30 ms;
+without it each creation after the third waits for part of one refill, 60 to
+350 ms (p50 78 to 204 ms over five runs). Two alternatives were measured and
+dropped: a surge as deep as the processor count (4 on the VM) and a full surge
+of eight booting below normal priority both kept the command fast, but the
+below normal surge made the back to back run slower still (p50 204 and 252
+ms) and the cold launch sequence worse (median 320 ms), and the shallower one
+changed nothing measurable.
 `PSMUX_WARM_SURGE_MAX=<n>` (0 to 8) sets the ceiling by hand, read when the
 server starts.
 
