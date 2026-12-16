@@ -3304,10 +3304,13 @@ pub fn normalize_key_for_binding(key: (KeyCode, KeyModifiers)) -> (KeyCode, KeyM
             // On Windows, AltGr is reported as Ctrl+Alt.  Non-lowercase-letter
             // chars with both Ctrl and Alt are AltGr-produced — strip the fake
             // Ctrl+Alt so they match plain bindings like `[`, `]`, `@`, etc.
+            // An ASCII letter is not one of them: no layout types `X` with
+            // AltGr, and C-M-X is a key of its own now that C-X and C-x are
+            // two (tmux 3.8), typed as Ctrl+Alt+Shift+x.
             #[cfg(windows)]
             if mods.contains(KeyModifiers::CONTROL)
                 && mods.contains(KeyModifiers::ALT)
-                && !c.is_ascii_lowercase()
+                && !c.is_ascii_alphabetic()
             {
                 mods = mods.difference(KeyModifiers::CONTROL);
                 mods = mods.difference(KeyModifiers::ALT);
@@ -3466,6 +3469,10 @@ fn parse_key_name_unquoted(name: &str) -> Option<(KeyCode, KeyModifiers)> {
         return Some(key);
     }
 
+    if let Some(key) = parse_caret_key(name) {
+        return Some(key);
+    }
+
     // ── Extract all modifier prefixes (C-, M-, S-) then resolve the base key ──
     // This supports arbitrary combinations: C-Tab, C-S-Tab, C-M-S-Up, etc.
     let mut rest = name;
@@ -3497,16 +3504,12 @@ fn parse_key_name_unquoted(name: &str) -> Option<(KeyCode, KeyModifiers)> {
                 if mods.contains(KeyModifiers::SHIFT) {
                     return Some((KeyCode::Char(map_key_case(c, true)), mods.difference(KeyModifiers::SHIFT)));
                 }
-                // Only Ctrl folds the case: a terminal sends the same control
-                // character for Ctrl+a and Ctrl+Shift+a, so C-A has always
-                // meant C-a here. Alt has no such fold. tmux keeps the case of
-                // the key after the modifiers (key_string_lookup_string), and
-                // Alt+Shift+C arrives as ESC C, so M-C and M-c are two keys
-                // (issue #1178). Lowercasing M-C bound it to Alt+c and let a
-                // later M-c replace it.
-                if mods.contains(KeyModifiers::CONTROL) {
-                    return Some((KeyCode::Char(map_key_case(c, false)), mods));
-                }
+                // The case of the key after the modifiers is kept, as tmux
+                // 3.5 and later keep it (key_string_lookup_string stores
+                // `C-A` as 'A'|CTRL): M-C and M-c (issue #1178), and C-A and
+                // C-a, are two keys each. Only the two character caret form
+                // folds (`^A` is C-a), see parse_caret_key. Ctrl+a types C-a
+                // and Ctrl+Shift+a types C-A on Windows.
                 return Some((KeyCode::Char(c), mods));
             }
         }
@@ -4230,6 +4233,87 @@ pub fn replay_deferred_line(
     crate::types::SourceReplayResult { warnings, deferred: kept.lines }
 }
 
+/// The short Ctrl form `^X`, exactly two characters: Ctrl and the LOWERCASE
+/// key, so `^A` and `^a` are both C-a. tmux 3.8 key_string_lookup_string
+/// returns `tolower(string[1])|KEYC_CTRL` for it (key-string.c:283), the one
+/// place it folds the case; `C-A` keeps it. Longer caret forms (`^M-a`,
+/// `^Space`) are a Ctrl modifier on the rest and go through the modifier loop.
+fn parse_caret_key(name: &str) -> Option<(KeyCode, KeyModifiers)> {
+    let mut chars = name.chars();
+    if chars.next()? != '^' {
+        return None;
+    }
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some((KeyCode::Char(map_key_case(c, false)), KeyModifiers::CONTROL))
+}
+
+/// A key name given to bind-key, unbind-key, list-keys or a key option
+/// (`prefix`, `prefix2`) on the command route: [`parse_key_string`], plus the
+/// spellings the config route has always read the same way, so a key means
+/// one thing whichever route names it. `^A` is C-a ([`parse_caret_key`]) and
+/// a Shift on a character is that character shifted (`C-S-a` and `M-S-z` are
+/// C-A and M-Z, as the config route reads them, and as Windows reports
+/// Ctrl+Shift+a). Not for send-keys: tmux sends `S-a` as `a`.
+pub fn parse_bind_key_string(key: &str) -> Option<(KeyCode, KeyModifiers)> {
+    let key = key.trim();
+    if let Some(caret) = parse_caret_key(key) {
+        return Some(caret);
+    }
+    match parse_key_string(key) {
+        Some((KeyCode::Char(c), mods))
+            if mods.contains(KeyModifiers::SHIFT)
+                && !crate::mouse_keys::is_mouse_char(c)
+                && !crate::user_keys::is_user_char(c) =>
+        {
+            Some((KeyCode::Char(map_key_case(c, true)), mods.difference(KeyModifiers::SHIFT)))
+        }
+        Some(k) => Some(k),
+        None => parse_key_name(key),
+    }
+}
+
+/// The case of a typed Ctrl+letter comes from Shift alone. The console
+/// reports Ctrl+b with Caps Lock on as `B` with Ctrl (no Shift), which psmux
+/// read as C-B: the C-b prefix did nothing while Caps Lock was on, and with C-A
+/// and C-a now two keys it would fire `bind C-A`. A terminal sends 0x02 for
+/// Ctrl+b whatever Caps Lock says, and tmux reads that as C-b. So an ASCII
+/// letter with Ctrl is lowercase unless Shift is held, and uppercase when it
+/// is (Ctrl+Shift+a is C-A, whatever Caps Lock says).
+pub fn fold_ctrl_letter_case(key: (KeyCode, KeyModifiers)) -> (KeyCode, KeyModifiers) {
+    match key {
+        (KeyCode::Char(c), m) if m.contains(KeyModifiers::CONTROL) && c.is_ascii_alphabetic() => {
+            let c = if m.contains(KeyModifiers::SHIFT) { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+            (KeyCode::Char(c), m)
+        }
+        _ => key,
+    }
+}
+
+/// True when the typed `key` is the prefix key `prefix`. Both sides are
+/// compared the way a binding lookup compares them
+/// ([`normalize_key_for_binding`]), so a `C-A` prefix fires on Ctrl+Shift+a,
+/// which Windows reports as `A` with Ctrl and Shift, and not on Ctrl+a, as
+/// `bind C-A` does (tmux 3.8 keeps C-A and C-a apart).
+pub fn key_is_prefix(key: (KeyCode, KeyModifiers), prefix: (KeyCode, KeyModifiers)) -> bool {
+    key == prefix || normalize_key_for_binding(key) == normalize_key_for_binding(prefix)
+}
+
+/// The raw control character a legacy terminal sends for a Ctrl+letter
+/// prefix, matched as a second spelling of it. tmux reads that byte as the
+/// LOWERCASE key (tty-keys.c turns 0x01 into C-a), so a `C-A` prefix has
+/// none: 0x01 is Ctrl+a, not Ctrl+Shift+a.
+pub fn prefix_raw_control_char(prefix: (KeyCode, KeyModifiers)) -> Option<char> {
+    match prefix {
+        (KeyCode::Char(c), m) if m.contains(KeyModifiers::CONTROL) && c.is_ascii() && !c.is_ascii_uppercase() => {
+            Some((c as u8 & 0x1f) as char)
+        }
+        _ => None,
+    }
+}
+
 /// Parse a key string like "C-a", "M-x", "F1", "Space" into (KeyCode, KeyModifiers)
 pub fn parse_key_string(key: &str) -> Option<(KeyCode, KeyModifiers)> {
     let key = key.trim();
@@ -4333,7 +4417,7 @@ pub fn parse_option_key(value: &str, config_route: bool) -> Result<Option<(KeyCo
     let parsed = if config_route {
         parse_key_name(trimmed).or_else(|| parse_key_string(trimmed))
     } else {
-        parse_key_string(trimmed).or_else(|| parse_key_name(trimmed))
+        parse_bind_key_string(trimmed)
     };
     parsed.map(Some).ok_or_else(|| format!("bad key: {}", value))
 }
@@ -5285,6 +5369,10 @@ mod test_issue1014_user_keys_lines;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1178_alt_key_case.rs"]
 mod tests_issue1178_alt_key_case;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_ctrl_key_case_tmux38.rs"]
+mod tests_ctrl_key_case_tmux38;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1179_key_word_quotes.rs"]

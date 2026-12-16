@@ -44,7 +44,7 @@ use crate::window_ops::{toggle_zoom, remote_mouse_down, remote_mouse_drag, remot
     swap_pane, swap_pane_with_path, unzoom_if_zoomed, resize_pane_vertical,
     resize_pane_horizontal, resize_pane_absolute, rotate_panes, respawn_active_pane,
     copy_drag_begin, handle_split_set_sizes, handle_split_resize_done};
-use crate::config::{load_config, parse_key_string, format_key_binding, normalize_key_for_binding};
+use crate::config::{load_config, format_key_binding, normalize_key_for_binding};
 use crate::commands::{parse_command_to_action, parse_menu_definition, execute_command_string};
 use crate::util::{list_windows_json, list_tree_json, list_windows_tmux};
 use crate::control;
@@ -1423,7 +1423,7 @@ fn drain_plugin_req(
             ));
         }
         CtrlReq::BindKey(table_name, key, command, repeat, note) => {
-            if let Some(kc) = parse_key_string(&key) {
+            if let Some(kc) = crate::config::parse_bind_key_string(&key) {
                 let kc = normalize_key_for_binding(kc);
                 let sub_cmds = crate::config::bind_commands(&app.command_aliases, &command);
                 let action = if sub_cmds.len() > 1 {
@@ -6948,7 +6948,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                 }
                 CtrlReq::BindKey(table_name, key, command, repeat, note) => {
-                    if let Some(kc) = parse_key_string(&key) {
+                    if let Some(kc) = crate::config::parse_bind_key_string(&key) {
                         let kc = normalize_key_for_binding(kc);
                         // Support `\;` chaining in server-side bind-key
                         let sub_cmds = crate::config::bind_commands(&app.command_aliases, &command);

@@ -3,7 +3,7 @@
 // Alt+Shift+C never fired and a later `M-c` (or `M-h` after `M-H`) replaced
 // the earlier binding. tmux keeps the case after the modifiers
 // (key-string.c key_string_lookup_string): M-C is Alt+Shift+C (ESC C) and M-c
-// is Alt+c (ESC c). Only Ctrl folds, as it always has here: C-A is C-a.
+// is Alt+c (ESC c). Ctrl keeps the case too, as tmux 3.8 does: C-A is not C-a.
 
 use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -47,11 +47,13 @@ fn alt_shift_spellings_name_the_same_key() {
 }
 
 #[test]
-fn ctrl_still_folds_case() {
+fn ctrl_keeps_case_as_tmux_38() {
+    // tmux 3.5 and later: C-A is 'A'|CTRL, a key of its own; only the two
+    // character caret form folds (key-string.c:283).
     let ctrl = KeyModifiers::CONTROL;
-    assert_eq!(parse_key_name("C-A"), Some((KeyCode::Char('a'), ctrl)));
+    assert_eq!(parse_key_name("C-A"), Some((KeyCode::Char('A'), ctrl)));
     assert_eq!(parse_key_name("C-a"), Some((KeyCode::Char('a'), ctrl)));
-    assert_eq!(parse_key_name("C-M-X"), Some((KeyCode::Char('x'), ctrl | ALT)));
+    assert_eq!(parse_key_name("C-M-X"), Some((KeyCode::Char('X'), ctrl | ALT)));
     assert_eq!(parse_key_name("^A"), Some((KeyCode::Char('a'), ctrl)));
     // S- still names the shifted character.
     assert_eq!(parse_key_name("S-a"), Some((KeyCode::Char('A'), KeyModifiers::NONE)));

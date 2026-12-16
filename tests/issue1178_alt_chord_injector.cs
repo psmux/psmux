@@ -10,6 +10,10 @@
 //                      A:! is Alt+Shift+1 on US)
 //           P:<char>   a plain key (Shift added when the layout needs it)
 //           ^<char>    Ctrl + letter
+//           ^S<char>   Ctrl + Shift + letter (the record a real keyboard
+//                      gives: the letter's virtual key, the same C0 control
+//                      character as Ctrl + letter, SHIFT_PRESSED set)
+//           ^L<char>   Ctrl + letter with Caps Lock on (CAPSLOCK_ON set)
 //           ENTER      Enter
 //           S:<ms>     sleep
 // Exit code 0 when every record was written; the log goes to stdout.
@@ -28,7 +32,7 @@ class AltChordInjector
     [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint mapType);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScanW(char ch);
 
-    const uint LEFT_CTRL_PRESSED = 0x0008, SHIFT_PRESSED = 0x0010, LEFT_ALT_PRESSED = 0x0002;
+    const uint LEFT_CTRL_PRESSED = 0x0008, SHIFT_PRESSED = 0x0010, LEFT_ALT_PRESSED = 0x0002, CAPSLOCK_ON = 0x0080;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct KEY_EVENT_RECORD
@@ -84,6 +88,27 @@ class AltChordInjector
                     K(true, (ushort)u, cc, LEFT_CTRL_PRESSED), K(false, (ushort)u, cc, LEFT_CTRL_PRESSED),
                     K(false, 0x11, '\0', 0) };
             }
+            else if ((a.StartsWith("^S") || a.StartsWith("^L")) && a.Length == 3)
+            {
+                char u = char.ToUpper(a[2]);
+                char cc = (char)(u - 'A' + 1);
+                if (a[1] == 'L')
+                {
+                    uint cl = LEFT_CTRL_PRESSED | CAPSLOCK_ON;
+                    recs = new[] {
+                        K(true, 0x11, '\0', cl),
+                        K(true, (ushort)u, cc, cl), K(false, (ushort)u, cc, cl),
+                        K(false, 0x11, '\0', CAPSLOCK_ON) };
+                    goto write;
+                }
+                uint cs = LEFT_CTRL_PRESSED | SHIFT_PRESSED;
+                recs = new[] {
+                    K(true, 0x11, '\0', LEFT_CTRL_PRESSED),
+                    K(true, 0x10, '\0', cs),
+                    K(true, (ushort)u, cc, cs), K(false, (ushort)u, cc, cs),
+                    K(false, 0x10, '\0', LEFT_CTRL_PRESSED),
+                    K(false, 0x11, '\0', 0) };
+            }
             else if ((a.StartsWith("A:") || a.StartsWith("P:")) && a.Length == 3)
             {
                 bool alt = a[0] == 'A';
@@ -103,6 +128,7 @@ class AltChordInjector
                 recs = l.ToArray();
             }
             else { log.AppendLine("bad chord " + a); bad++; continue; }
+        write:
             uint w;
             bool ok = WriteConsoleInputW(h, recs, (uint)recs.Length, out w);
             log.AppendLine(string.Format("{0} records={1} written={2} ok={3}", a, recs.Length, w, ok));

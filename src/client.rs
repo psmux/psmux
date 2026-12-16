@@ -5728,6 +5728,17 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         }
                     }
                 }
+                // Ctrl+letter takes its case from Shift, not Caps Lock, before
+                // anything (prefix, bindings, the Ctrl+V paste watch, the byte
+                // sent to the pane) looks at it: see fold_ctrl_letter_case.
+                let _cur_evt = match _cur_evt {
+                    Event::Key(mut k) => {
+                        let folded = crate::config::fold_ctrl_letter_case((k.code, k.modifiers));
+                        k.code = folded.0;
+                        Event::Key(k)
+                    }
+                    other => other,
+                };
                 // Real input from a real client is what tmux counts as session
                 // activity (server-client.c `server_client_handle_key` restamps
                 // `activity_time` before dispatching, and mouse arrives on the
@@ -5850,9 +5861,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         crate::platform::augment_enter_shift(&mut key);
                         modified_enter_press_handled = true;
                         // Skip paste buffering — forward directly like a Press.
-                        let is_prefix = prefix_key == Some((key.code, key.modifiers))
+                        let is_prefix = prefix_key.map_or(false, |p| crate::config::key_is_prefix((key.code, key.modifiers), p))
                             || prefix_raw_char.map_or(false, |c| matches!(key.code, KeyCode::Char(ch) if ch == c))
-                            || prefix2_key.map_or(false, |p2| (key.code, key.modifiers) == p2)
+                            || prefix2_key.map_or(false, |p2| crate::config::key_is_prefix((key.code, key.modifiers), p2))
                             || prefix2_raw_char.map_or(false, |c| matches!(key.code, KeyCode::Char(ch) if ch == c));
                         if !is_prefix {
                             if let Some(encoded) = crate::input::encode_key_event(&key) {
@@ -6061,9 +6072,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             }
                         }
                         // Dynamic prefix key check (default: Ctrl+B, configurable via .psmux.conf)
-                        let is_prefix = prefix_key == Some((key.code, key.modifiers))
+                        let is_prefix = prefix_key.map_or(false, |p| crate::config::key_is_prefix((key.code, key.modifiers), p))
                             || prefix_raw_char.map_or(false, |c| matches!(key.code, KeyCode::Char(ch) if ch == c))
-                            || prefix2_key.map_or(false, |p2| (key.code, key.modifiers) == p2)
+                            || prefix2_key.map_or(false, |p2| crate::config::key_is_prefix((key.code, key.modifiers), p2))
                             || prefix2_raw_char.map_or(false, |c| matches!(key.code, KeyCode::Char(ch) if ch == c));
 
                         // Expire repeat-mode prefix if repeat-time has elapsed.
@@ -10076,11 +10087,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 if Some((kc, km)) != prefix_key {
                     prefix_key = Some((kc, km));
                     // Compute raw control character for Ctrl+<letter> prefix
-                    prefix_raw_char = if km.contains(KeyModifiers::CONTROL) {
-                        if let KeyCode::Char(c) = kc {
-                            Some((c as u8 & 0x1f) as char)
-                        } else { None }
-                    } else { None };
+                    prefix_raw_char = crate::config::prefix_raw_control_char((kc, km));
                 }
             }
         }
@@ -10090,11 +10097,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             if !prefix2_str.is_empty() {
                 if let Some((kc, km)) = parse_key_string(prefix2_str) {
                     prefix2_key = Some((kc, km));
-                    prefix2_raw_char = if km.contains(KeyModifiers::CONTROL) {
-                        if let KeyCode::Char(c) = kc {
-                            Some((c as u8 & 0x1f) as char)
-                        } else { None }
-                    } else { None };
+                    prefix2_raw_char = crate::config::prefix_raw_control_char((kc, km));
                 }
             } else {
                 prefix2_key = None;
