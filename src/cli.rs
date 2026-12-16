@@ -907,15 +907,32 @@ fn normalize_command_flags(
                 continue;
             }
         }
-        if attached_t
-            && tok.len() > 2
-            && tok.starts_with("-t")
-            && !tok.starts_with("--")
-            && kind_of('t') != FlagValue::None
-        {
-            out.push("-t".to_string());
-            out.push(tok[2..].to_string());
-            continue;
+        // A `-t` inside a cluster is split out as well: `show -wt s` is
+        // `show -w -t s` and `display -pt s` is `display -p -t s`, as tmux's
+        // getopt reads them. Routing looks for a `-t` word, so a cluster used
+        // to send the command to the namespace's latest session instead of
+        // `s`: `show -wt s` listed another session's window options.
+        if attached_t && !tok.starts_with("--") {
+            let letters = &tok[1..];
+            let first_value = letters.char_indices().find(|(_, flag)| kind_of(*flag) != FlagValue::None);
+            if let Some((pos, 't')) = first_value {
+                let attached = &letters[pos + 1..];
+                if pos > 0 || !attached.is_empty() {
+                    if pos > 0 {
+                        out.push(format!("-{}", &letters[..pos]));
+                    }
+                    out.push("-t".to_string());
+                    if !attached.is_empty() {
+                        out.push(attached.to_string());
+                    } else if let Some(next) = args.get(i) {
+                        if !(kind_of('t') == FlagValue::Optional && looks_like_another_flag(next)) {
+                            out.push(next.clone());
+                            i += 1;
+                        }
+                    }
+                    continue;
+                }
+            }
         }
         out.push(tok.to_string());
         // Walk the cluster: a value-taking letter ends it and takes the rest
@@ -2659,6 +2676,10 @@ mod tests_issue558_eq_prefix;
 #[cfg(test)]
 #[path = "../tests-rs/test_discussion571_attached_global_args.rs"]
 mod tests_discussion571_attached_global_args;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_cluster_target_routing.rs"]
+mod tests_cluster_target_routing;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue692_select_window_targets.rs"]

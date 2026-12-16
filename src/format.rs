@@ -2770,6 +2770,18 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
         _ if crate::pane_colours::is_name(var) => {
             crate::pane_colours::format_value(app, Some(win), target_pane(), var)
         }
+        // A window or pane option resolves for THIS pane and window first:
+        // tmux's format_find reads an option name through the pane's chain
+        // (pane, window, global window), so `#{monitor-silence}` is the
+        // window's own value, not the global one.
+        _ if crate::server::options::is_window_option(var)
+            || crate::server::options::is_window_local_only(var) =>
+        {
+            target_pane()
+                .filter(|_| crate::server::options::PANE_OPTION_NAMES.contains(&var))
+                .and_then(|pane| pane.pane_options.get(var).cloned())
+                .unwrap_or_else(|| crate::server::options::get_window_option_value_for(app, var, Some(win_idx)))
+        }
         // Anything else: try as option, then report "not a variable at all".
         _ => {
             if let Some(val) = lookup_option(var, app) { val }
@@ -2986,6 +2998,10 @@ mod tests_pane_copy_formats;
 #[cfg(test)]
 #[path = "../tests-rs/test_format.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_window_option_format_lookup.rs"]
+mod tests_window_option_format_lookup;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue662_mouse_flag_formats.rs"]
