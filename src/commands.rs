@@ -4700,6 +4700,9 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                                 app.shuffle_window_indices_up(*i);
                             }
                         }
+                        if didx.is_none() {
+                            didx = Some(app.next_window_index());
+                        }
                         let occupied = didx.and_then(|i| app.win_pos(i));
                         if occupied.is_some() && !has("-k") {
                             app.status_message = Some((format!("link-window: index in use: {}", didx.unwrap_or(0)), Instant::now(), None));

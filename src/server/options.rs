@@ -1857,8 +1857,7 @@ pub(crate) fn apply_set_option(
         }
         "base-index" => {
             if let Ok(idx) = value.parse::<usize>() {
-                app.rebase_window_indices(idx);
-                app.window_base_index = idx;
+                app.set_window_base_index(idx);
             }
         }
         "pane-base-index" => {

@@ -178,7 +178,9 @@ fn select_existing_needs_a_name_and_no_index() {
     let p6 = NewWindowPlacement { select_existing: true, ..place("sa:6") };
     assert_eq!(app.plan_new_window(&p6, Some("w5"), true).unwrap_err(), "create window failed: index 6 in use");
     run(&mut app, NewWindowPlacement { select_existing: true, ..place("sa") }, "fresh").unwrap();
-    assert_eq!(layout(&app), "0=w0 6=w5 7=fresh");
+    // No index: the first free one from base-index, tmux 3.4 gives
+    // `0=bash 1=fresh 6=w5` (winlink_next_index, #1164).
+    assert_eq!(layout(&app), "0=w0 1=fresh 6=w5");
     app.windows[0].name = "w5".to_string();
     assert_eq!(app.plan_new_window(&p, Some("w5"), true).unwrap_err(), "multiple windows named w5");
 }

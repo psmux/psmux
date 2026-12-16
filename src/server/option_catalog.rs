@@ -24,7 +24,10 @@ pub enum NumberKind {
     I64,
     U64,
     Usize,
+    /// base-index: tmux options-table.c, 0 to INT_MAX.
     Index,
+    /// pane-base-index: tmux options-table.c, 0 to USHRT_MAX.
+    PaneIndex,
     RepeatTime,
     InputBufferSize,
     /// status-left-length and status-right-length.
@@ -38,7 +41,8 @@ impl NumberKind {
             Self::I64 => (i64::MIN as i128, i64::MAX as i128),
             Self::U64 => (0, u64::MAX as i128),
             Self::Usize => (0, usize::MAX as i128),
-            Self::Index => (0, isize::MAX as i128),
+            Self::Index => (0, i32::MAX as i128),
+            Self::PaneIndex => (0, u16::MAX as i128),
             Self::RepeatTime => (0, crate::server::options::REPEAT_TIME_MAX_MS as i128),
             // tmux options-table.c:437: INPUT_BUF_DEFAULT_SIZE to UINT_MAX.
             Self::InputBufferSize => (vt100::DEFAULT_INPUT_BUFFER_SIZE as i128, u32::MAX as i128),
@@ -318,7 +322,7 @@ impl ValidationOnlyOptionDef {
 }
 
 use ChoiceKind::{GetClipboard, Priority, StatusJustify, StatusPosition, Unvalidated, WindowSize};
-use NumberKind::{I64, Index, InputBufferSize, RepeatTime, StatusLength, U64, Usize};
+use NumberKind::{I64, Index, InputBufferSize, PaneIndex, RepeatTime, StatusLength, U64, Usize};
 use OptionScope::{Pane, Server, Session, Window};
 use OptionType::{Boolean, Choice, Number};
 
@@ -372,7 +376,7 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     OptionDef { name: "prefix", scope: Session, option_type: OptionType::Key, default: "C-b", description: "Primary prefix key" },
     OptionDef { name: "prefix2", scope: Session, option_type: OptionType::Key, default: "None", description: "Secondary prefix key" },
     OptionDef { name: "base-index", scope: Session, option_type: Number(Index), default: "0", description: "Starting index for windows" },
-    OptionDef { name: "pane-base-index", scope: Session, option_type: Number(Index), default: "0", description: "Starting index for panes" },
+    OptionDef { name: "pane-base-index", scope: Session, option_type: Number(PaneIndex), default: "0", description: "Starting index for panes" },
     OptionDef { name: "display-time", scope: Session, option_type: Number(U64), default: "750", description: "Duration of messages in ms" },
     OptionDef { name: "display-panes-time", scope: Session, option_type: Number(U64), default: "1000", description: "Duration of pane numbers display in ms" },
     OptionDef { name: "repeat-time", scope: Session, option_type: Number(RepeatTime), default: "500", description: "Repeat timeout for prefix keys in ms" },

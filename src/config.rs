@@ -1420,13 +1420,14 @@ fn startup_option_applies_early(l: &str) -> bool {
 ///
 /// base-index and pane-base-index count too: the first frame shows them as
 /// the first window's and pane's numbers (`0:pwsh` then `1:pwsh` was the
-/// follow up on #1164). They are safe early because psmux numbers windows
-/// relative to base-index: the first window is made at the base in effect and
-/// a later `set base-index` shifts every window by the difference
-/// (rebase_window_indices), so whether the line applies before or after the
-/// first window, or before or after a kept `new-window`, the job running it
-/// again in its turn leaves the same numbers, those of tmux, where the
-/// whole config runs before the first window is made. Pane numbers are
+/// follow up on #1164). They are safe early because, while the startup
+/// config runs (`startup_numbering`), a `set base-index` moves the windows
+/// psmux made so far by the difference (AppState::set_window_base_index), so
+/// whether the line applies before or after the first window, or before or
+/// after a kept `new-window`, the job running it again in its turn leaves the
+/// same numbers, those of tmux, where the whole config runs before the first
+/// window is made. Once the config is done a change renumbers nothing, as in
+/// tmux. Pane numbers are
 /// pane-base-index plus the pane's position, drawn and resolved from the
 /// current value.
 fn draw_only_option(name: &str) -> bool {
@@ -2500,8 +2501,7 @@ pub(crate) fn parse_option_value(app: &mut AppState, key: &str, value: &str, use
         "status-justify" => { app.status_justify = value.to_string(); }
         "base-index" => {
             if let Ok(idx) = value.parse::<usize>() {
-                app.rebase_window_indices(idx);
-                app.window_base_index = idx;
+                app.set_window_base_index(idx);
             }
         }
         "pane-base-index" => {

@@ -3714,6 +3714,7 @@ pub(crate) fn dispatch(
                 // copied from run_server (the SourceJobDone arm).
                 CtrlReq::SourceJobDone { warnings, new_from, outcome, waiter } => {
                     crate::config::finish_source_job_warnings(&mut app, &warnings, new_from);
+                    if app.source_jobs_running == 0 { app.startup_numbering = false; }
                     write_config_warnings_log(&app.config_warnings);
                     state_dirty = true;
                     meta_dirty = true;

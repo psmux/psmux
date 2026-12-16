@@ -4773,6 +4773,12 @@ fn break_pane_inner(app: &mut AppState, req: &BreakPaneRequest) -> Result<Broken
         app.shuffle_window_indices_up(at);
         idx = Some(at);
     }
+    // No index: the first free one from the current base-index up, tmux's
+    // `-1 - base-index` (session_attach), taken while the source window
+    // still holds its own index as tmux links before it unlinks.
+    if idx.is_none() {
+        idx = Some(app.next_window_index());
+    }
     // An index already held by another window is tmux's "index in use: N", and
     // it is checked BEFORE the pane is detached so a refusal changes nothing.
     if let Some(want) = idx {

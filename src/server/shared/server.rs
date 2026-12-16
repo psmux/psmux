@@ -67,12 +67,16 @@ pub(crate) fn startup_config_pending() -> bool {
 fn start_startup_config_job(app: &mut AppState) {
     STARTUP_CONFIG_RAN.store(true, Ordering::Release);
     let lines = std::mem::take(&mut app.startup_source_lines);
+    // As the per session server: base-index moves the windows made so far
+    // only while the startup config still runs (#1164).
+    app.startup_numbering = false;
     if lines.is_empty() {
         return;
     }
     if let (Some(port), Some(tx)) = (app.control_port, app.control_tx.clone()) {
         if super::source::spawn_startup_job(port, app.session_key.clone(), tx, lines) {
             app.source_jobs_running += 1;
+            app.startup_numbering = true;
         }
     }
 }
@@ -2115,6 +2119,7 @@ fn set_up_session(
     // The first session of the server keeps the config's commands for a
     // source job (tmux runs the config once, at server start).
     let runs_startup_config = startup_config_pending();
+    app.startup_numbering = runs_startup_config;
     load_config(app);
     if runs_startup_config {
         // The record a user can look at, as the per session server writes
