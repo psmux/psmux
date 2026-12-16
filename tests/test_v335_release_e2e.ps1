@@ -172,9 +172,20 @@ Test-Case "if-shell with true condition runs true branch" {
 # ────────────────────────────────────────────────
 Write-Host "--- #321: show-options -w fallback ---" -ForegroundColor Yellow
 Test-Case "show-options -w returns window options" {
-    $r = & $PSMUX show-options -wt rc2 2>&1
-    # Should not error, and should return some options
-    $r -notmatch "error" -and ($r | Measure-Object).Count -ge 1
+    # As tmux (checked on tmux 3.4): -w without -g lists only the window's own
+    # options, so a fresh window prints nothing at exit 0 (#1180, #1182); -wA
+    # adds the inherited ones, and an option set with -w shows up under -w.
+    $own = & $PSMUX show-options -wt rc2 2>&1
+    $ownOk = ($LASTEXITCODE -eq 0) -and ("$own" -notmatch "error")
+    $all = & $PSMUX show-options -wAt rc2 2>&1
+    $allOk = ($LASTEXITCODE -eq 0) -and (($all | Measure-Object).Count -ge 1)
+    & $PSMUX set-option -w -t rc2 monitor-silence 7 2>&1 | Out-Null
+    $set = & $PSMUX show-options -wt rc2 2>&1
+    $setOk = "$set" -match 'monitor-silence 7'
+    if (-not ($ownOk -and $allOk -and $setOk)) {
+        Write-Host "    own=[$own] all lines=$(($all | Measure-Object).Count) set=[$set] ownOk=$ownOk allOk=$allOk setOk=$setOk" -ForegroundColor DarkYellow
+    }
+    $ownOk -and $allOk -and $setOk
 }
 
 # ────────────────────────────────────────────────
