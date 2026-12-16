@@ -1246,6 +1246,14 @@ fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Res
                 // the literal character so SendKeys forwards the right
                 // byte to the PTY instead of the string "0xd".
                 let s = *a;
+                // `^A` is C-a to send-keys as to bind-key (tmux reads both
+                // with key_string_lookup_string); it used to be typed as the
+                // two characters ^ and A.
+                if !literal {
+                    if let Some(name) = crate::config::caret_key_name(s) {
+                        return name;
+                    }
+                }
                 if let Some(rest) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
                     if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit()) {
                         if let Ok(n) = u32::from_str_radix(rest, 16) {

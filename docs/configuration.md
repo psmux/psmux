@@ -172,7 +172,7 @@ As in tmux, a name that is neither in this table, nor in tmux's own options tabl
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `prefix` | Key | `C-b` | Prefix key |
+| `prefix` | Key | `C-b` | Prefix key. The case of a Ctrl letter counts as in tmux 3.8: `C-a` is `Ctrl+a`, `C-A` is `Ctrl+Shift+a`, `^A` is `C-a` (see [Ctrl and the case of a letter](keybindings.md#ctrl-and-the-case-of-a-letter)) |
 | `prefix2` | Key | `none` | Secondary prefix key (optional) |
 | `base-index` | Int | `0` | First window number |
 | `pane-base-index` | Int | `0` | First pane number |

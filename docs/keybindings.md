@@ -19,6 +19,35 @@ Key bindings are **case-sensitive**, matching tmux behavior:
 - `bind-key T` binds to uppercase `T` (`Shift+t`)
 - `bind-key -n M-c` binds `Alt+c`, and `bind-key -n M-C` binds `Alt+Shift+c`: they are two keys,
   as in tmux, and `M-S-c` names the same key as `M-C`
+- `bind-key C-a` binds `Ctrl+a`, and `bind-key C-A` binds `Ctrl+Shift+a`: two keys, as in tmux 3.5
+  and later, and `C-S-a` names the same key as `C-A`. Only the short caret form folds the case:
+  `^A` and `^a` both name `C-a`
+
+### Ctrl and the case of a letter
+
+tmux 3.8 keeps the case of the letter after `C-` (`C-A` is not `C-a`) on every route, and psmux
+does the same in a config file, `source-file`, `bind-key` and `unbind-key` from the command line,
+the command prompt, `set -g prefix` / `prefix2` and `list-keys`, in both server modes. On
+Windows the keys you press map to them like this:
+
+| You press | psmux reads | Fires |
+|-----------|-------------|-------|
+| `Ctrl+a` | `C-a` | `bind C-a`, `bind ^A`, prefix `C-a` |
+| `Ctrl+a` with Caps Lock on | `C-a` | the same: Caps Lock never changes a Ctrl key |
+| `Ctrl+Shift+a` | `C-A` | `bind C-A`, `bind C-S-a`, prefix `C-A` |
+
+A terminal on Linux or macOS sends the same byte (0x01) for `Ctrl+a` and `Ctrl+Shift+a`, so in
+tmux there `bind C-A` usually never fires; with extended keys on, tmux sees `Ctrl+Shift+a` as
+`C-S-A` or `C-S-a`, depending on the terminal. The Windows console always reports Shift, so psmux
+gives that key the `C-A` name instead of leaving it unbound.
+
+`send-keys C-A`, `send-keys C-a` and `send-keys ^A` all write 0x01 to the pane, as in tmux.
+`send-keys ^A` used to type the two characters `^` and `A`; use `send-keys -l ^A` for that text.
+
+**Changed in this release.** psmux used to read `C-A` in a config file as `C-a`, as tmux 3.4 and
+older did. A config written for that, such as `set -g prefix C-A` or `bind C-A send-prefix`,
+now names `Ctrl+Shift+a`, and `list-keys` prints it as `C-A`. Write `C-a` (or `^A`) to keep the
+old meaning.
 
 This is essential for plugins like PPM (`Prefix+I`/`Prefix+U`) and psmux-sensible (`Prefix+R`).
 
@@ -705,7 +734,7 @@ Key names for `bind-key` and `send-keys`:
 | Function keys | `F1` through `F12` |
 | Special keys | `Enter`, `Tab`, `Escape`, `Space`, `Backspace` |
 | Navigation | `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Delete` |
-| Ctrl modifier | `C-a` through `C-z`, `C-Space` |
+| Ctrl modifier | `C-a` through `C-z`, `C-Space`; `C-A` through `C-Z` are `Ctrl+Shift` (see [Ctrl and the case of a letter](#ctrl-and-the-case-of-a-letter)); `^a` or `^A` is `C-a` |
 | Alt modifier | `M-a` through `M-z`, `M-A` through `M-Z` (`Alt+Shift`), `M-!` and other punctuation, `M-Left`, `M-Right`, etc. |
 | Shift+key | Use uppercase letter: `T` for `Shift+t` |
 | Shift+Enter | `S-Enter` (sends proper escape sequence) |

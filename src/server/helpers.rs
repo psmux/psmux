@@ -232,7 +232,7 @@ pub(crate) fn unbind_key_request(app: &mut AppState, key: &str, table: Option<St
     if !key_table_exists(app, &target) {
         return Err(format!("table {} doesn't exist", target));
     }
-    if let Some(kc) = crate::config::parse_key_string(key) {
+    if let Some(kc) = crate::config::parse_bind_key_string(key) {
         crate::config::unbind_key_in_table(app, &target, kc);
     }
     Ok(())

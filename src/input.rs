@@ -267,7 +267,8 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
     // loop: the raw `is_prefix` tuple comparisons below must see C-Space when
     // the terminal delivered a NUL (issue #504).
     let key = {
-        let folded = crate::config::fold_nul_to_ctrl_space((key.code, key.modifiers));
+        let folded = crate::config::fold_ctrl_letter_case(
+            crate::config::fold_nul_to_ctrl_space((key.code, key.modifiers)));
         KeyEvent { code: folded.0, modifiers: folded.1, ..key }
     };
     match app.mode {
@@ -285,10 +286,10 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             }
             // The raw 0x02 alias belongs to C-b, so it must not survive
             // `set prefix C-a` or `set prefix None` (#802).
-            let is_prefix = app.prefix_key.map_or(false, |p| (key.code, key.modifiers) == p
+            let is_prefix = app.prefix_key.map_or(false, |p| crate::config::key_is_prefix((key.code, key.modifiers), p)
                     || (p == (KeyCode::Char('b'), KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char(c) if c == '\u{0002}')))
-                || app.prefix2_key.map_or(false, |p2| (key.code, key.modifiers) == p2);
+                || app.prefix2_key.map_or(false, |p2| crate::config::key_is_prefix((key.code, key.modifiers), p2));
             if is_prefix {
                 app.mode = Mode::Prefix { armed_at: Instant::now() };
                 app.prefix_repeating = false;

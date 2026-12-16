@@ -2330,7 +2330,7 @@ pub(crate) fn dispatch(
                 }
                 // copied from server/mod.rs run_server (line 6054 at 86a78100)
                 CtrlReq::BindKey(table_name, key, command, repeat, note) => {
-                    if let Some(kc) = parse_key_string(&key) {
+                    if let Some(kc) = crate::config::parse_bind_key_string(&key) {
                         let kc = normalize_key_for_binding(kc);
                         // Support `\;` chaining in server-side bind-key
                         let sub_cmds = crate::config::bind_commands(&app.command_aliases, &command);
