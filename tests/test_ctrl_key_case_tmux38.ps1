@@ -160,16 +160,22 @@ function Check-Options($label, $ns) {
 function Check-SendKeys($label, $ns) {
     $codes = Join-Path $work "codes_$label.txt"
     $reader = Join-Path $work "reader_$label.ps1"
+    $ready = Join-Path $work "ready_$label.txt"
     Set-Content -Path $reader -Encoding utf8 -Value @"
+Set-Content -Path '$ready' -Value ready
 `$o = @()
 for (`$i = 0; `$i -lt 5; `$i++) { `$k = [Console]::ReadKey(`$true); `$o += [int]`$k.KeyChar }
 Set-Content -Path '$codes' -Value (`$o -join ' ')
 "@
     Psm $ns new-window -d -n rd "pwsh -NoProfile -File `"$reader`"" | Out-Null
-    Start-Sleep -Seconds 3
+    # A cold pwsh in a fresh VM takes longer than a fixed sleep: wait for
+    # the reader to say it is reading, then a moment for ReadKey to start.
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path $ready) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Start-Sleep -Milliseconds 700
     Psm $ns send-keys -t ':rd' C-A C-a '^A' | Out-Null
     Psm $ns send-keys -t ':rd' -l '^A' | Out-Null
-    $deadline = (Get-Date).AddSeconds(8)
+    $deadline = (Get-Date).AddSeconds(15)
     while (-not (Test-Path $codes) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     $c5 = if (Test-Path $codes) { (Get-Content $codes -Raw).Trim() } else { '(no output)' }
     if ($c5 -ceq '1 1 1 94 65') { P "$label send-keys C-A, C-a and ^A each reached the pane as 0x01, -l ^A as the text ^A" } else { F "$label send-keys C-A C-a ^A then -l ^A codes: $c5 (want 1 1 1 94 65)" }
