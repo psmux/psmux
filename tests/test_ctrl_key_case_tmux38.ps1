@@ -157,6 +157,24 @@ function Check-Options($label, $ns) {
     Psm $ns set -gu prefix2 | Out-Null
 }
 
+function Check-SendKeys($label, $ns) {
+    $codes = Join-Path $work "codes_$label.txt"
+    $reader = Join-Path $work "reader_$label.ps1"
+    Set-Content -Path $reader -Encoding utf8 -Value @"
+`$o = @()
+for (`$i = 0; `$i -lt 5; `$i++) { `$k = [Console]::ReadKey(`$true); `$o += [int]`$k.KeyChar }
+Set-Content -Path '$codes' -Value (`$o -join ' ')
+"@
+    Psm $ns new-window -d -n rd "pwsh -NoProfile -File `"$reader`"" | Out-Null
+    Start-Sleep -Seconds 3
+    Psm $ns send-keys -t ':rd' C-A C-a '^A' | Out-Null
+    Psm $ns send-keys -t ':rd' -l '^A' | Out-Null
+    $deadline = (Get-Date).AddSeconds(8)
+    while (-not (Test-Path $codes) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    $c5 = if (Test-Path $codes) { (Get-Content $codes -Raw).Trim() } else { '(no output)' }
+    if ($c5 -ceq '1 1 1 94 65') { P "$label send-keys C-A, C-a and ^A each reached the pane as 0x01, -l ^A as the text ^A" } else { F "$label send-keys C-A C-a ^A then -l ^A codes: $c5 (want 1 1 1 94 65)" }
+}
+
 try {
     # ---------------------------------------------------------------- 1-4
     Write-Host "`n--- Layers 1 to 4: config, source-file, CLI, options ---" -ForegroundColor Yellow
@@ -177,20 +195,7 @@ try {
 
     # ---------------------------------------------------------------- 5
     Write-Host "`n--- Layer 5: send-keys C-A and C-a write 0x01 ---" -ForegroundColor Yellow
-    $codes = Join-Path $work 'codes.txt'
-    $reader = Join-Path $work 'reader.ps1'
-    Set-Content -Path $reader -Encoding utf8 -Value @"
-`$o = @()
-for (`$i = 0; `$i -lt 3; `$i++) { `$k = [Console]::ReadKey(`$true); `$o += [int]`$k.KeyChar }
-Set-Content -Path '$codes' -Value (`$o -join ' ')
-"@
-    Psm $ns1 new-window -d -n rd "pwsh -NoProfile -File `"$reader`"" | Out-Null
-    Start-Sleep -Seconds 3
-    Psm $ns1 send-keys -t ':rd' C-A C-a '^A' | Out-Null
-    $deadline = (Get-Date).AddSeconds(8)
-    while (-not (Test-Path $codes) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-    $c5 = if (Test-Path $codes) { (Get-Content $codes -Raw).Trim() } else { '(no output)' }
-    if ($c5 -ceq '1 1 1') { P "L5 send-keys C-A, C-a and ^A each reached the pane as 0x01" } else { F "L5 send-keys C-A C-a ^A codes: $c5 (want 1 1 1)" }
+    Check-SendKeys 'L5' $ns1
 
     # ---------------------------------------------------------------- 6
     Write-Host "`n--- Layer 6: TUI, real Ctrl, Ctrl+Shift and Caps Lock chords ---" -ForegroundColor Yellow
@@ -270,6 +275,7 @@ Set-Content -Path '$codes' -Value (`$o -join ' ')
         Check-Source 'L8' $ns8
         Check-Cli 'L8' $ns8
         Check-Options 'L8' $ns8
+        Check-SendKeys 'L8' $ns8
     } else { F "L8 shared session did not start" }
     $env:PSMUX_SERVER_MODE = $null
 }
