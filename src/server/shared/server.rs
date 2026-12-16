@@ -1956,6 +1956,8 @@ fn create_session_opts(
 
     let mut app = AppState::new(name.clone());
     app.warm_pane.surge_max = crate::types::machine_surge_max();
+    app.warm_pane.boot_cap = crate::types::machine_boot_cap();
+    app.warm_pane.surge_normal_class = crate::types::machine_surge_normal_class();
     // r27 (#608): the session's `priority` is the class the server runs at,
     // as run_server sets it before its config (server/mod.rs "Claim a
     // scheduling class"): PSMUX_PRIORITY in the server's environment, else
