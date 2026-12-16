@@ -229,7 +229,12 @@ $defaultFilesAfter = @(Get-ChildItem $defaultDir -File -EA SilentlyContinue | Wh
 if ($keepData) { $env:PSMUX_DATA_DIR = $keepData }
 if ($keepMode) { $env:PSMUX_SERVER_MODE = $keepMode }
 Check ($defaultAfter -eq $defaultBefore) "the default namespace ls is unchanged" "'$defaultBefore' -> '$defaultAfter'"
-Check ($defaultFilesAfter -eq $defaultFilesBefore) "no file appeared in the default data directory" "'$defaultFilesBefore' -> '$defaultFilesAfter'"
+# Only a NEW file would be this suite's doing. In a sweep an earlier suite's
+# default __warm__ standby can end on its own grace timer during this run
+# (r27final3: '__warm__.pid' -> ''), which is not a leak of this suite.
+$beforeSet = @($defaultFilesBefore -split ',' | Where-Object { $_ })
+$appeared = @($defaultFilesAfter -split ',' | Where-Object { $_ -and $beforeSet -notcontains $_ })
+Check ($appeared.Count -eq 0) "no file appeared in the default data directory" "'$defaultFilesBefore' -> '$defaultFilesAfter' (new: $($appeared -join ','))"
 
 Write-Host "`n=== Results ===" -ForegroundColor Cyan
 Write-Host "  Passed: $($script:Passed)"
