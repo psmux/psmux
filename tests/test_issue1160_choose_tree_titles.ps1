@@ -68,7 +68,7 @@ foreach ($pair in @(@("injector.cs", $injectorExe), @("conread.cs", $conreadExe)
 }
 if (-not ((Test-Path $injectorExe) -and (Test-Path $conreadExe))) { Add-Result "tools compiled" $false ""; exit 1 }
 # The screen is read as UTF-8 on both sides, so the right border is U+2502 on
-# every machine. Without -u conread writes in the OEM code page, and 932 has two
+# every machine. Without -u conread writes in the ANSI code page, and 932 has two
 # bytes for the border (0x84 0xA0): in a console set to UTF-8 they came back as
 # two characters, and no row matched.
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
