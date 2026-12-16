@@ -2128,6 +2128,13 @@ pub struct AppState {
     pub status_left: String,
     pub status_right: String,
     pub window_base_index: usize,
+    /// True from the moment the server (or a warm claim) starts loading its
+    /// startup config until the commands it kept have run. tmux runs the whole
+    /// config before it makes the first window, so a `base-index` the config
+    /// sets (a plugin's run-shell included) numbers that window. psmux makes
+    /// the window first, so while this is set a base-index change moves the
+    /// windows made so far with it (see `set_window_base_index`).
+    pub startup_numbering: bool,
     /// Stable per-window display indices, parallel to `windows` and kept sorted
     /// ascending. `window_indices[i]` is the tmux-style number of `windows[i]`.
     /// Decoupling the display number from the Vec position lets `renumber-windows
@@ -3365,6 +3372,11 @@ impl AppState {
                 if let Some(i) = self.shuffle_up_at(p, placement.before) { idx = Some(i); }
             }
         }
+        // No index: tmux's `-1 - base-index`, the first free index from the
+        // current base-index up (spawn.c), not one past the highest window.
+        if idx.is_none() && !self.windows.is_empty() {
+            idx = Some(self.next_window_index());
+        }
         let mut kill_pos = None;
         if let Some(i) = idx {
             if let Some(p) = self.win_pos(i) {
@@ -3419,7 +3431,7 @@ impl AppState {
                 WindowTarget::Pos(p) => self.win_display_index(p),
                 WindowTarget::FreeIndex(i) => i,
             },
-            None => self.alloc_window_index(),
+            None => self.next_window_index(),
         };
         // -a / -b push the destination and everything above it up by one so the
         // moved window lands after / before the target (winlink_shuffle_up).
@@ -3643,29 +3655,47 @@ impl AppState {
             .unwrap_or(self.window_base_index)
     }
 
+    /// Where tmux puts a window that was given no index: the first index from
+    /// the CURRENT `base-index` up that no window holds, wrapping past the
+    /// largest index to 0 (spawn.c / session_attach pass `-1 - base-index`,
+    /// winlink_next_index in window.c). Existing windows keep their numbers
+    /// when base-index changes; only this lookup reads it.
+    pub fn next_window_index(&self) -> usize {
+        const MAX: usize = i32::MAX as usize;
+        let start = self.window_base_index.min(MAX);
+        let mut i = start;
+        loop {
+            if self.win_pos(i).is_none() { return i; }
+            i = if i >= MAX { 0 } else { i + 1 };
+            if i == start { return self.alloc_window_index(); }
+        }
+    }
+
+    /// `set base-index N`. tmux reads base-index only when it gives a window
+    /// an index (new-window, move-window, break-pane, link-window, a new
+    /// session) and when it renumbers (renumber-windows, move-window -r), so a
+    /// change leaves every existing window's number alone (#1164).
+    ///
+    /// The one exception is psmux's own: while the startup config is still
+    /// running (`startup_numbering`), the windows psmux already made stand in
+    /// for the ones tmux would only make after the config, so they move with
+    /// the base, keeping their gaps.
+    pub fn set_window_base_index(&mut self, new_base: usize) {
+        let old_base = self.window_base_index;
+        if self.startup_numbering && new_base != old_base && self.window_indices_valid() {
+            let delta = new_base as isize - old_base as isize;
+            for wi in self.window_indices.iter_mut() {
+                *wi = (*wi as isize + delta).max(0) as usize;
+            }
+        }
+        self.window_base_index = new_base;
+    }
+
     /// Rewrite indices to contiguous base, base+1, ... in Vec order.
     /// tmux does this only when `renumber-windows` is on.
     fn renumber_windows_contiguous(&mut self) {
         for i in 0..self.window_indices.len() {
             self.window_indices[i] = i + self.window_base_index;
-        }
-    }
-
-    /// Shift every existing window's display index by the delta between the
-    /// old and new `base-index` value. Without this, `window_indices` (baked
-    /// in at window-creation time) keeps showing the base-index that was in
-    /// effect when each window was created, so `set-option base-index` after
-    /// session start silently had no visible effect on #I / find-window
-    /// (task #7 batch A bug 3). Real tmux applies base-index the same way:
-    /// existing gaps between window numbers are preserved, only the origin
-    /// moves.
-    pub fn rebase_window_indices(&mut self, new_base: usize) {
-        let old_base = self.window_base_index;
-        if !self.window_indices_valid() || new_base == old_base { return; }
-        let delta = new_base as isize - old_base as isize;
-        for wi in self.window_indices.iter_mut() {
-            let shifted = *wi as isize + delta;
-            *wi = shifted.max(0) as usize;
         }
     }
 
@@ -3811,6 +3841,7 @@ impl AppState {
             status_left: "[#S] ".to_string(),
             status_right: "#{?window_bigger,[#{window_offset_x}#,#{window_offset_y}] ,}\"#{=21:pane_title}\" %H:%M %d-%b-%y".to_string(),
             window_base_index: 0,
+            startup_numbering: false,
             window_indices: Vec::new(),
             copy_anchor: None,
             copy_anchor_scroll_offset: 0,

@@ -1,20 +1,21 @@
-// Task #7 batch A bug 3: `set-option base-index N` after session start had no
-// visible effect on #I / find-window for windows that already existed.
+// #1164 (owner ruling: behave exactly as tmux). tmux reads `base-index` only
+// when it gives a window an index (spawn.c and session_attach pass
+// `-1 - base-index`, winlink_next_index in window.c picks the first free
+// index from there) and when it renumbers (session_renumber_windows, for
+// renumber-windows and move-window -r). A `set base-index N` leaves every
+// existing window's number alone. Checked on tmux 3.4:
 //
-// Root cause: `window_indices` (the parallel array holding each window's
-// tmux-style display index, baked in at window-creation time) was never
-// updated when `window_base_index` changed at runtime. `win_display_index`
-// and `win_pos` read straight from `window_indices` whenever it is "valid"
-// (populated, matching `windows` in length), so the stale baked value kept
-// winning over the new base-index -- both `display-message -p "#I"` and
-// `find-window` go through `win_display_index`, which is why both symptoms
-// (batch A bug 3's two failures) shared one fix.
+//   windows 0 1 2, set -g base-index 1   -> 0 1 2
+//   new-window                           -> 0 1 2 3
+//   kill 1, new-window                   -> 0 1 2 3 (the gap is filled)
+//   set -g base-index 5, new-window      -> 1 2 3 5
+//   move-window -r                       -> 5 6 7 8
 //
-// Fix: `AppState::rebase_window_indices(new_base)` shifts every entry of
-// `window_indices` by `new_base - window_base_index`, preserving gaps
-// (windows created by `move-window`/kills keep their relative spacing --
-// only the numbering origin moves), matching how real tmux does not
-// renumber contiguous but does shift the effective origin.
+// psmux used to shift every window by the difference
+// (rebase_window_indices) and to append new windows past the highest index.
+// The shift survives only while the startup config still runs
+// (`startup_numbering`): tmux makes the first window after the whole config,
+// psmux before it, so there the windows made so far follow the base.
 
 use super::*;
 
@@ -44,80 +45,118 @@ fn make_window(name: &str, id: usize) -> Window {
 
 fn app_with_windows(indices: &[usize]) -> AppState {
     let mut app = AppState::new("test_session".to_string());
-    for (i, name) in ["one", "two", "three"].iter().take(indices.len()).enumerate() {
-        app.windows.push(make_window(name, i));
+    for (i, _) in indices.iter().enumerate() {
+        app.windows.push(make_window(&format!("w{i}"), i));
     }
     app.window_indices = indices.to_vec();
     app
 }
 
 #[test]
-fn rebase_shifts_single_window_index_up() {
-    // Reproduces the exact bug-3 CLI repro: one window baked at index 0
-    // (base-index 0 at creation time), then `set-option base-index 1`.
-    let mut app = app_with_windows(&[0]);
-    app.window_base_index = 0;
-    app.rebase_window_indices(1);
-    assert_eq!(app.window_indices, vec![1], "existing window must move to the new base");
-    assert_eq!(app.win_display_index(0), 1);
+fn set_base_index_keeps_existing_window_numbers() {
+    let mut app = app_with_windows(&[0, 1, 2]);
+    app.set_window_base_index(1);
+    assert_eq!(app.window_indices, vec![0, 1, 2], "tmux renumbers nothing on set base-index");
+    assert_eq!(app.window_base_index, 1);
+    app.set_window_base_index(0);
+    assert_eq!(app.window_indices, vec![0, 1, 2]);
 }
 
 #[test]
-fn rebase_shifts_back_down() {
-    let mut app = app_with_windows(&[1]);
+fn set_base_index_keeps_gaps_and_high_numbers() {
+    let mut app = app_with_windows(&[3, 4, 5]);
+    app.window_base_index = 3;
+    app.set_window_base_index(0);
+    assert_eq!(app.window_indices, vec![3, 4, 5]);
+}
+
+#[test]
+fn next_index_is_first_free_from_current_base() {
+    // tmux: windows 0 1 2 with base-index 1, new-window takes 3.
+    let mut app = app_with_windows(&[0, 1, 2]);
+    app.set_window_base_index(1);
+    assert_eq!(app.next_window_index(), 3);
+    // A gap at or above the base is filled first.
+    let mut app = app_with_windows(&[0, 2, 3]);
+    app.set_window_base_index(1);
+    assert_eq!(app.next_window_index(), 1);
+    // A gap below the base is not.
+    let mut app = app_with_windows(&[1, 2]);
+    app.set_window_base_index(5);
+    assert_eq!(app.next_window_index(), 5);
+    let mut app = app_with_windows(&[3, 4, 5]);
+    app.window_base_index = 3;
+    app.set_window_base_index(0);
+    assert_eq!(app.next_window_index(), 0, "base-index 0 under windows 3 4 5 gives 0");
+}
+
+#[test]
+fn next_index_wraps_to_zero_past_int_max() {
+    // winlink_next_index wraps from INT_MAX to 0.
+    let max = i32::MAX as usize;
+    let mut app = app_with_windows(&[0, max]);
+    app.set_window_base_index(max);
+    assert_eq!(app.next_window_index(), 1);
+}
+
+#[test]
+fn renumber_uses_the_base_in_effect_now() {
+    let mut app = app_with_windows(&[1, 2, 3, 5]);
     app.window_base_index = 1;
-    app.rebase_window_indices(0);
-    assert_eq!(app.window_indices, vec![0]);
+    app.set_window_base_index(5);
+    app.renumber_windows();
+    assert_eq!(app.window_indices, vec![5, 6, 7, 8]);
 }
 
 #[test]
-fn rebase_preserves_gaps_between_windows() {
-    // A window was killed leaving a gap (0, 2 survive out of 0,1,2).
-    let mut app = app_with_windows(&[0, 2]);
-    app.window_base_index = 0;
-    app.rebase_window_indices(1);
-    // Gap of 2 between the two windows must survive the origin shift.
-    assert_eq!(app.window_indices, vec![1, 3]);
+fn move_window_without_index_takes_next_free_from_base() {
+    let mut app = app_with_windows(&[0, 1, 2]);
+    app.set_window_base_index(1);
+    // move-window -s :0 with no -t: tmux puts it at the first free index
+    // from base-index (3), not one past the highest.
+    app.move_window(Some(":0"), None, true, false, false, false).unwrap();
+    assert_eq!(app.window_indices, vec![1, 2, 3]);
 }
 
 #[test]
-fn rebase_is_noop_when_base_unchanged() {
-    let mut app = app_with_windows(&[0, 1]);
-    app.window_base_index = 0;
-    app.rebase_window_indices(0);
-    assert_eq!(app.window_indices, vec![0, 1]);
+fn startup_config_moves_windows_made_before_it() {
+    // While the startup config runs, the window psmux already made stands in
+    // for the one tmux makes after the config: it follows the base.
+    let mut app = app_with_windows(&[0]);
+    app.startup_numbering = true;
+    app.set_window_base_index(1);
+    assert_eq!(app.window_indices, vec![1]);
+    app.set_window_base_index(1);
+    assert_eq!(app.window_indices, vec![1], "the job replaying the line changes nothing");
+    app.startup_numbering = false;
+    app.set_window_base_index(0);
+    assert_eq!(app.window_indices, vec![1], "after the config, a change renumbers nothing");
 }
 
 #[test]
-fn rebase_is_noop_when_window_indices_not_valid() {
-    // No windows at all: window_indices_valid() is false, so a bare
-    // AppState (e.g. a config-file base-index line parsed before any window
-    // exists) must not panic or fabricate entries.
-    let mut app = AppState::new("test_session".to_string());
-    app.window_base_index = 0;
-    app.rebase_window_indices(1);
-    assert!(app.window_indices.is_empty());
-}
-
-#[test]
-fn rebase_clamps_at_zero_instead_of_underflowing() {
-    // Defensive: base-index moving down further than an index would allow
-    // must clamp rather than wrap/panic via usize underflow.
+fn startup_shift_clamps_at_zero() {
     let mut app = app_with_windows(&[0]);
     app.window_base_index = 5;
-    app.rebase_window_indices(0);
+    app.startup_numbering = true;
+    app.set_window_base_index(0);
     assert_eq!(app.window_indices, vec![0]);
 }
 
 #[test]
-fn find_window_display_uses_rebased_index() {
-    // find-window (server/mod.rs CtrlReq::FindWindow) formats with
-    // `app.win_display_index(i)` -- same helper display-message's #I uses --
-    // so this single check covers both reported symptoms of bug 3.
-    let mut app = app_with_windows(&[0]);
-    app.window_base_index = 0;
-    app.rebase_window_indices(1);
-    app.window_base_index = 1;
-    let displayed: Vec<usize> = (0..app.windows.len()).map(|i| app.win_display_index(i)).collect();
-    assert_eq!(displayed, vec![1]);
+fn set_base_index_without_windows_does_not_fabricate_entries() {
+    let mut app = AppState::new("test_session".to_string());
+    app.startup_numbering = true;
+    app.set_window_base_index(1);
+    assert!(app.window_indices.is_empty());
+    assert_eq!(app.next_window_index(), 1);
+}
+
+#[test]
+fn base_index_bounds_match_tmux() {
+    use crate::server::option_catalog::validate_option_value;
+    assert!(validate_option_value("base-index", "2147483647").is_ok());
+    assert_eq!(validate_option_value("base-index", "2147483648").unwrap_err(), "value is too large: 2147483648");
+    assert_eq!(validate_option_value("base-index", "-1").unwrap_err(), "value is too small: -1");
+    assert!(validate_option_value("pane-base-index", "65535").is_ok());
+    assert_eq!(validate_option_value("pane-base-index", "65536").unwrap_err(), "value is too large: 65536");
 }

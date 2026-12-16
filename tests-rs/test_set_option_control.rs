@@ -169,8 +169,9 @@ fn numeric_options_use_catalog_destination_ranges() {
     let cases = [
         ("escape-time", NumberKind::U64, u64::MAX as u128),
         ("history-limit", NumberKind::Usize, usize::MAX as u128),
-        ("base-index", NumberKind::Index, isize::MAX as u128),
-        ("pane-base-index", NumberKind::Index, isize::MAX as u128),
+        // tmux options-table.c: base-index 0 to INT_MAX, pane-base-index 0 to USHRT_MAX.
+        ("base-index", NumberKind::Index, i32::MAX as u128),
+        ("pane-base-index", NumberKind::PaneIndex, u16::MAX as u128),
     ];
 
     for (name, expected_kind, maximum) in cases {

@@ -383,6 +383,9 @@ fn boot_hold_watch_panes(app: &mut AppState) {
 /// some of the commands (config::made_session_runs).
 fn start_startup_config_job(app: &mut AppState) {
     let lines = std::mem::take(&mut app.startup_source_lines);
+    // Nothing left to run: the config is done, so base-index stops moving
+    // the windows already made (AppState::set_window_base_index, #1164).
+    app.startup_numbering = false;
     if lines.is_empty() {
         return;
     }
@@ -394,6 +397,7 @@ fn start_startup_config_job(app: &mut AppState) {
     if let (Some(port), Some(tx)) = (app.control_port, app.control_tx.clone()) {
         if source_job::spawn_source_job(port, app.session_key.clone(), tx, lines, Vec::new(), Vec::new(), None, kind) {
             app.source_jobs_running += 1;
+            app.startup_numbering = true;
         }
     }
 }
@@ -481,6 +485,9 @@ fn claim_adopt_env_and_load_config(app: &mut AppState, env_bytes: Option<&[u8]>,
     // Its window 0 pane and every spare in its pool are already
     // running with them.
     let spawn_at_boot = pool_spawn_inputs(app);
+    // The standby's window was made before this config ran: tmux would make
+    // it after, at the base-index this config sets (#1164).
+    app.startup_numbering = true;
     load_config(app);
     (spawn_at_boot, env_adopted, path_changed)
 }
@@ -3070,6 +3077,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
 
     crate::startup_trace::mark("srv.prewarm");
     crate::config::populate_default_bindings(&mut app);
+    app.startup_numbering = true;
     load_config(&mut app);
     // update-environment at new-session (tmux cmd-new-session.c environ_update
     // from the creating client, #775): this server's start environment IS that
@@ -7429,6 +7437,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // finished while this one ran, from config-warnings.log
                     // and the status line (#853).
                     crate::config::finish_source_job_warnings(&mut app, &warnings, new_from);
+                    if app.source_jobs_running == 0 { app.startup_numbering = false; }
                     write_config_warnings_log(&app.config_warnings);
                     state_dirty = true;
                     meta_dirty = true;
@@ -7580,6 +7589,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                     if after { *i += 1; }
                                     app.shuffle_window_indices_up(*i);
                                 }
+                            }
+                            // No -t index: the first free one from the current
+                            // base-index up (tmux's `-1 - base-index`, #1164).
+                            if didx.is_none() {
+                                didx = Some(app.next_window_index());
                             }
                             // -k kills whatever already holds the destination,
                             // otherwise an occupied index is tmux's

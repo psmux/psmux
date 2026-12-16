@@ -50,14 +50,15 @@ if ($after -eq "0 2 3") { Write-Pass "kill :1 -> $after (gap at 1)" }
 else { Write-Fail "expected 0 2 3, got [$after]" }
 & $PSMUX kill-session -t $S 2>&1 | Out-Null
 
-# --- Test 3: new-window appends past the highest index ---
-Write-Host "`n[Test 3] new-window appends (highest+1)" -ForegroundColor Yellow
+# --- Test 3: new-window takes the first free index from base-index ---
+Write-Host "`n[Test 3] new-window fills the first free index (tmux winlink_next_index, #1164)" -ForegroundColor Yellow
 $S = "wis_app"; Fresh $S; AddWindows $S 3   # 0 1 2 3
 & $PSMUX kill-window -t "$S`:1" 2>&1 | Out-Null; Start-Sleep -Milliseconds 700   # 0 2 3
 & $PSMUX new-window -t $S 2>&1 | Out-Null; Start-Sleep -Milliseconds 700
 $after = Indices $S
-if ($after -eq "0 2 3 4") { Write-Pass "new-window -> $after (appended index 4)" }
-else { Write-Fail "expected 0 2 3 4, got [$after]" }
+# tmux 3.4 gives 0 1 2 3 here: a window given no index takes the first free one.
+if ($after -eq "0 1 2 3") { Write-Pass "new-window -> $after (filled index 1)" }
+else { Write-Fail "expected 0 1 2 3, got [$after]" }
 & $PSMUX kill-session -t $S 2>&1 | Out-Null
 
 # --- Test 4: renumber-windows ON renumbers survivors on close ---

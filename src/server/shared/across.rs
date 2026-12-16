@@ -161,11 +161,7 @@ fn bare_id(spec: &str) -> Option<(route::IdKind, usize)> {
 /// The first index from `base-index` up that no window holds: where tmux puts
 /// a window moved with no index (`-1 - base-index`, session_attach).
 pub(crate) fn first_free_index(app: &AppState) -> usize {
-    let mut idx = app.window_base_index;
-    while app.win_pos(idx).is_some() {
-        idx += 1;
-    }
-    idx
+    app.next_window_index()
 }
 
 /// Where `take` took a window from, to put one back or settle the loss.
