@@ -5173,9 +5173,13 @@ pub mod process_info {
     /// tmux has no equivalent staleness: it reads the tty's foreground process
     /// group at query time, so the answer is current by construction. This
     /// matches that by bounding the age at `RENDER_PATH_TTL` and walking
-    /// INLINE when the entry has expired.
-    pub fn get_deepest_foreground_process_name_fresh(pid: u32) -> Option<String> {
-        resolve_deepest_foreground(pid, process_table_bounded(RENDER_PATH_TTL)?)
+    /// INLINE when the entry has expired, or when the pane has printed since
+    /// it was taken (`printed_since`, see `process_table_bounded`).
+    pub fn get_deepest_foreground_process_name_fresh(
+        pid: u32,
+        printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> Option<String> {
+        resolve_deepest_foreground(pid, process_table_bounded(RENDER_PATH_TTL, printed_since)?)
     }
 
     /// Shared tail of both `get_deepest_foreground_process_name` variants.
@@ -5242,9 +5246,25 @@ pub mod process_info {
         tree_has_vt_bridge(&entries, root_pid, &mut |p| entries.creation_of(p))
     }
 
-    /// The walk both bridge questions share (`tree_has_vt_bridge_cached` on
-    /// the render path, `has_vt_bridge_descendant` for Ctrl+C and mouse
-    /// transport): breadth first over the pane's GENUINE descendants only.
+    /// `tree_has_vt_bridge_cached` for a one-shot query, with the freshness
+    /// `get_foreground_cwd_fresh` has. Asked right after a shell inside `wsl`
+    /// announced its folder, the render path's table did not hold the
+    /// `wsl.exe` yet, so the announcement was ignored and the answer was the
+    /// folder `wsl` was started from.
+    pub fn tree_has_vt_bridge_fresh(
+        root_pid: u32,
+        printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> bool {
+        let Some(entries) = process_table_bounded(RENDER_PATH_TTL, printed_since) else {
+            return false;
+        };
+        tree_has_vt_bridge(&entries, root_pid, &mut |p| entries.creation_of(p))
+    }
+
+    /// The walk the bridge questions share (`tree_has_vt_bridge_cached` on
+    /// the render path, `tree_has_vt_bridge_fresh` for a one-shot query,
+    /// `has_vt_bridge_descendant` for Ctrl+C and mouse transport): breadth
+    /// first over the pane's GENUINE descendants only.
     ///
     /// A stale edge here is not a cosmetic error.  `explorer.exe` always
     /// carries the pid of the long dead userinit as its parent; a pane shell
@@ -5281,9 +5301,12 @@ pub mod process_info {
     /// wrapper's directory, so the reply was the folder the user had just left
     /// until a background refresh landed.  The same split
     /// `get_deepest_foreground_process_name_fresh` makes for
-    /// `#{pane_current_command}`.
-    pub fn get_foreground_cwd_fresh(pid: u32) -> Option<String> {
-        let target = process_table_bounded(RENDER_PATH_TTL)
+    /// `#{pane_current_command}`, with the same `printed_since`.
+    pub fn get_foreground_cwd_fresh(
+        pid: u32,
+        printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> Option<String> {
+        let target = process_table_bounded(RENDER_PATH_TTL, printed_since)
             .and_then(|entries| foreground_child_in(&entries, pid, &mut |p| entries.creation_of(p)));
         foreground_cwd_from(pid, target)
     }
@@ -5710,12 +5733,25 @@ pub mod process_info {
     /// - `process_table_bounded` — an explicit QUERY. A command reply
     ///   (`display-message -p`, `list-panes -F`, `if-shell`, `run-shell`, a
     ///   hook, control mode) is the only answer its caller will ever see, so it
-    ///   must not be stale. It still reuses an entry younger than `max_age`, so
-    ///   the worst case is one inline walk per TTL however often it is asked.
+    ///   must not be stale. It still reuses an entry younger than `max_age` as
+    ///   long as the pane has printed nothing since that entry was taken, so a
+    ///   pane that is quiet costs one inline walk per TTL at most, however
+    ///   often it is asked, and one command never walks twice (`query_scope`).
     /// - `process_table(Duration::ZERO)` — Ctrl+C routing and mouse transport
     ///   selection. Always a live walk; a stale process tree there misroutes a
     ///   real keypress or click.
-    fn process_table_bounded(max_age: std::time::Duration) -> Option<ProcTable> {
+    ///
+    /// The age alone is not enough. An entry can be 100 ms old and still
+    /// predate the program whose prompt is on the screen: automatic-rename
+    /// asks for a table as soon as a shell prints (#1162), which is just
+    /// before the program it starts exists, and the query that follows the
+    /// program's prompt was then answered from that table. `printed_since`
+    /// says whether the pane printed after a given moment; if it did, the
+    /// entry may be missing what printed, and the query walks.
+    fn process_table_bounded(
+        max_age: std::time::Duration,
+        printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> Option<ProcTable> {
         if !max_age.is_zero() {
             let cached = {
                 let guard = PROC_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -5724,12 +5760,38 @@ pub mod process_info {
                     .map(|(at, table)| (*at, std::sync::Arc::clone(table)))
             };
             if let Some((at, table)) = cached {
-                if at.elapsed() < max_age {
+                let this_command = QUERY_FROM.with(|q| q.get()).is_some_and(|from| at >= from);
+                if this_command || (at.elapsed() < max_age && !printed_since(at)) {
                     return Some(table);
                 }
             }
         }
         walk_process_table()
+    }
+
+    thread_local! {
+        /// When the command this thread is serving began (`query_scope`).
+        static QUERY_FROM: std::cell::Cell<Option<std::time::Instant>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Puts the previous start back when dropped.
+    pub struct QueryScope {
+        prev: Option<std::time::Instant>,
+    }
+
+    impl Drop for QueryScope {
+        fn drop(&mut self) {
+            QUERY_FROM.with(|q| q.set(self.prev));
+        }
+    }
+
+    /// One command is being served until the guard drops. A process table
+    /// taken since then answers all of it, so `list-panes -a -F` over many
+    /// busy panes walks once and not once per pane. Takes no walk itself.
+    pub fn query_scope() -> QueryScope {
+        let prev = QUERY_FROM.with(|q| q.replace(Some(std::time::Instant::now())));
+        QueryScope { prev }
     }
 
     /// True while the background refresh thread is inside a walk, so at most
@@ -5746,6 +5808,9 @@ pub mod process_info {
         // do this" is a number worth being able to read off a trace instead of
         // inferring. Off by default; one relaxed atomic load when unset.
         crate::pty_trace::mark_plain("W", 0);
+        // Dated before the snapshot: a process that starts while the rows are
+        // being read may be missing, so the table must not claim to be newer.
+        let taken = std::time::Instant::now();
         let entries = unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snap == INVALID_HANDLE || snap == 0 {
@@ -5771,7 +5836,7 @@ pub mod process_info {
         // the cache permanently unpopulated.
         {
             let mut guard = PROC_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some((std::time::Instant::now(), std::sync::Arc::clone(&table)));
+            *guard = Some((taken, std::sync::Arc::clone(&table)));
         }
         Some(table)
     }
@@ -6454,15 +6519,27 @@ pub mod process_info {
     pub fn get_foreground_process_name(_pid: u32) -> Option<String> { None }
     pub fn process_table_stamp() -> Option<std::time::Instant> { None }
     pub fn get_deepest_foreground_process_name(_pid: u32) -> Option<String> { None }
-    pub fn get_deepest_foreground_process_name_fresh(_pid: u32) -> Option<String> { None }
+    pub fn get_deepest_foreground_process_name_fresh(
+        _pid: u32,
+        _printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> Option<String> { None }
     pub fn get_foreground_cwd(_pid: u32) -> Option<String> { None }
-    pub fn get_foreground_cwd_fresh(_pid: u32) -> Option<String> { None }
+    pub fn get_foreground_cwd_fresh(
+        _pid: u32,
+        _printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> Option<String> { None }
+    pub struct QueryScope;
+    pub fn query_scope() -> QueryScope { QueryScope }
     pub fn has_vt_bridge_descendant(_root_pid: u32) -> bool { false }
     pub fn vt_bridge_on_pane_console(
         _root_pid: u32,
         _console_pids: impl FnOnce() -> Option<Vec<u32>>,
     ) -> bool { false }
     pub fn tree_has_vt_bridge_cached(_root_pid: u32) -> bool { false }
+    pub fn tree_has_vt_bridge_fresh(
+        _root_pid: u32,
+        _printed_since: &dyn Fn(std::time::Instant) -> bool,
+    ) -> bool { false }
     pub fn foreground_is_shell(_root_pid: u32) -> Option<bool> { None }
     pub fn foreground_is_vt_bridge(_root_pid: u32) -> bool { false }
     pub fn foreground_leaf_pid(_root_pid: u32) -> Option<u32> { None }

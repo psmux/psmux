@@ -386,7 +386,7 @@ fn an_explicit_query_walks_inline_when_the_entry_expired() {
         *g = Some((ancient, table));
     }
     let before = walks();
-    let served = process_table_bounded(RENDER_PATH_TTL)
+    let served = process_table_bounded(RENDER_PATH_TTL, &|_| false)
         .expect("an explicit query must still get a table");
     assert_eq!(
         walks() - before,
@@ -412,7 +412,7 @@ fn an_explicit_query_reuses_an_entry_inside_the_ttl() {
     let _g = lock();
     let _ = process_table(Duration::ZERO); // seed a known-fresh entry
     let before = walks();
-    let _ = process_table_bounded(RENDER_PATH_TTL).expect("a fresh entry is served");
+    let _ = process_table_bounded(RENDER_PATH_TTL, &|_| false).expect("a fresh entry is served");
     assert_eq!(
         walks() - before,
         0,
@@ -488,7 +488,7 @@ fn pane_current_command_query_route_sees_a_process_the_cache_does_not() {
         *g = Some((ancient, table));
     }
     let stale = get_deepest_foreground_process_name(root_pid);
-    let fresh = get_deepest_foreground_process_name_fresh(root_pid);
+    let fresh = get_deepest_foreground_process_name_fresh(root_pid, &|_| false);
 
     let _ = root.kill();
     let _ = root.wait();
@@ -506,6 +506,113 @@ fn pane_current_command_query_route_sees_a_process_the_cache_does_not() {
         fresh.to_ascii_lowercase().starts_with("ping"),
         "the query route must name the live descendant; got {fresh:?}"
     );
+}
+
+/// Put a table in the cache that was taken `age` ago and holds `rows`.
+fn seed(age: Duration, rows: Vec<(u32, u32, String)>) {
+    let mut g = PROC_TABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = std::time::Instant::now().checked_sub(age).expect("monotonic clock far enough from boot");
+    *g = Some((at, std::sync::Arc::new(ProcSnapshot::from(rows))));
+}
+
+#[test]
+fn an_explicit_query_walks_when_the_pane_printed_after_a_young_entry() {
+    // Since #1162 automatic-rename asks for a table when a shell prints, which
+    // is just before the program it starts exists. That table is young, so the
+    // age alone let the query answer from it.
+    let _g = lock();
+    seed(Duration::from_millis(20), vec![(1u32, 0u32, "young.exe".to_string())]);
+    let before = walks();
+    let served = process_table_bounded(Duration::from_secs(60), &|_| true).expect("snapshot");
+    assert_eq!(walks() - before, 1, "the pane printed after the entry was taken");
+    assert!(served.len() > 10, "served the entry from before the output");
+}
+
+#[test]
+fn one_command_walks_once_however_many_panes_have_printed() {
+    let _g = lock();
+    seed(Duration::from_millis(20), vec![(1u32, 0u32, "young.exe".to_string())]);
+    let before = walks();
+    {
+        let _query = query_scope();
+        for _ in 0..20 {
+            let t = process_table_bounded(RENDER_PATH_TTL, &|_| true).expect("snapshot");
+            assert!(t.len() > 10, "a table from before the command must not answer it");
+        }
+    }
+    assert_eq!(walks() - before, 1, "list-panes over busy panes must not walk per pane");
+    // The next command does not inherit the first one's start.
+    let _ = process_table_bounded(RENDER_PATH_TTL, &|_| true).expect("snapshot");
+    assert_eq!(walks() - before, 2);
+}
+
+#[test]
+fn a_nested_query_scope_puts_the_outer_start_back() {
+    let _g = lock();
+    let _outer = query_scope();
+    let from = QUERY_FROM.with(|q| q.get());
+    assert!(from.is_some());
+    {
+        let _inner = query_scope();
+        assert!(QUERY_FROM.with(|q| q.get()) >= from);
+    }
+    assert_eq!(QUERY_FROM.with(|q| q.get()), from);
+}
+
+#[test]
+fn both_formats_asked_once_see_the_program_a_young_table_misses() {
+    // The whole route: `display-message -p` of the two formats for a pane
+    // whose shell has just started a program.
+    use std::process::{Command, Stdio};
+
+    let _g = lock();
+    let mut root = Command::new("cmd.exe")
+        .args(["/c", "ping.exe", "-n", "60", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn cmd");
+    let root_pid = root.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut have_child = false;
+    while std::time::Instant::now() < deadline && !have_child {
+        let t = process_table(Duration::ZERO).expect("snapshot");
+        have_child = t.iter().any(|(_, ppid, name)| *ppid == root_pid && name.starts_with("ping"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut app = crate::copy_mode::test_copy_mode_snapshot::app_with_pane();
+    {
+        let win = &mut app.windows[0];
+        // Later than every table seeded below, however slow the machine is.
+        win.last_output_time = std::time::Instant::now() + Duration::from_secs(60);
+        let p = crate::tree::active_pane_mut(&mut win.root, &win.active_path).expect("pane");
+        p.child_pid = Some(root_pid);
+    }
+    let root_only = || vec![(root_pid, 0u32, "cmd.exe".to_string())];
+    seed(Duration::from_millis(50), root_only());
+    let command = crate::format::expand_format("#{pane_current_command}", &app);
+    let before = walks();
+    seed(Duration::from_millis(50), root_only());
+    let _ = crate::format::expand_format("#{pane_current_path}", &app);
+    let path_walks = walks() - before;
+    // A pane whose shell announced a folder asks first whether wsl or ssh runs
+    // in it; that question must not answer from the old table either.
+    let before = walks();
+    seed(Duration::from_millis(50), root_only());
+    let _ = tree_has_vt_bridge_fresh(root_pid, &|_| true);
+    let bridge_walks = walks() - before;
+
+    // The tree, while the root is still there to find it by.
+    let _ = Command::new("taskkill").args(["/PID", &root_pid.to_string(), "/T", "/F"]).output();
+    let _ = root.kill();
+    let _ = root.wait();
+
+    assert!(have_child, "cmd never spawned its ping child; cannot run the scenario");
+    assert!(command.to_ascii_lowercase().starts_with("ping"), "got {command:?}");
+    assert_eq!(path_walks, 1, "#{{pane_current_path}} answered from the table before the output");
+    assert_eq!(bridge_walks, 1, "the wsl/ssh question answered from the table before the output");
 }
 
 /// One Ctrl+C routing decision pins a single fresh walk: the dozen live-tree

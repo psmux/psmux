@@ -1985,11 +1985,15 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                     // command started and the command two seconds after it
                     // exited. tmux reads the tty's foreground process group at
                     // query time and is never stale, so the query route walks
-                    // inline when the snapshot has expired.
+                    // inline when the snapshot has expired or the window has
+                    // printed since it was taken.
                     let deepest = if FORMAT_ASYNC.with(|c| c.get()) {
                         crate::platform::process_info::get_deepest_foreground_process_name(pid)
                     } else {
-                        crate::platform::process_info::get_deepest_foreground_process_name_fresh(pid)
+                        crate::platform::process_info::get_deepest_foreground_process_name_fresh(
+                            pid,
+                            &|at| crate::server::helpers::window_printed_since(win, at),
+                        )
                     };
                     deepest
                         .or_else(|| crate::platform::process_info::get_process_name(pid))
@@ -2029,7 +2033,17 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 // behaviour is bit-for-bit what it was before.
                 if let Some(raw) = announced.as_deref() {
                     if let Some(pid) = p.child_pid {
-                        if crate::platform::process_info::tree_has_vt_bridge_cached(pid) {
+                        // A frame may be one table behind, a command reply
+                        // may not, as in layer 1.
+                        let bridge = if FORMAT_ASYNC.with(|c| c.get()) {
+                            crate::platform::process_info::tree_has_vt_bridge_cached(pid)
+                        } else {
+                            crate::platform::process_info::tree_has_vt_bridge_fresh(
+                                pid,
+                                &|at| crate::server::helpers::window_printed_since(win, at),
+                            )
+                        };
+                        if bridge {
                             if let Some(win) = crate::wsl_path::osc_cwd_to_windows(
                                 raw,
                                 crate::wsl_path::default_distro(),
@@ -2063,7 +2077,10 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                         if FORMAT_ASYNC.with(|c| c.get()) {
                             crate::platform::process_info::get_foreground_cwd(pid)
                         } else {
-                            crate::platform::process_info::get_foreground_cwd_fresh(pid)
+                            crate::platform::process_info::get_foreground_cwd_fresh(
+                                pid,
+                                &|at| crate::server::helpers::window_printed_since(win, at),
+                            )
                         }
                     });
                     if let Some(hint) = p.cwd_hint.as_ref() {

@@ -3903,6 +3903,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     _ => 0,
                 });
                 for req in pending {
+                    let _query = crate::platform::process_info::query_scope();
                     // A -t target applies to the one request that carries it
                     // and to nothing else.  Any focus a previous request left
                     // switched (one whose arm skipped the restore at the end
