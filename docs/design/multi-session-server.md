@@ -1336,6 +1336,33 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    `tests/test_issue798_moved_pane_state.ps1`.
 7. Not done, design only: link-window and unlink-window between two
    sessions (stage 3). See "link-window, the plan" below.
+8. Round 27 (r27-shB), lines on a session's listener:
+   * `new-session` is served there. The startup config's job, a sourced
+     file, an if-shell branch and a script's TCP line send it there; the
+     router refused it, so a config's `new-session -d -s cfg` was
+     `unknown command: new-session` in config-warnings.log and made
+     nothing (tmux makes the session, cmd-new-session.c). The protocol
+     handler's arm runs it as in the default mode: a detached one shot
+     runs the CLI's `new-session` in the namespace, which reaches this
+     server's control listener; any other start hands the session over
+     through `forward_server_start`.
+   * `link-window` and `unlink-window` within one session run the default
+     mode's arms (copied into `dispatch`: a linked window is a new window
+     marked `linked_from`). A link whose `-s` or `-t` names another session
+     is still refused (`moves::cross_session_name`); item 7 stands.
+   * Still not done (step 3, #897 D): a held EMPTY server. `start-server`
+     only starts the shared server: the commands queued after it
+     (`start-server ; set -g exit-empty off`, `; source-file f ; new-session`)
+     are not run, the server exits when it has no session, and a command
+     that needs no session (`display-message -p '#{pid}'`, `show -g`,
+     `ls`, `kill-server`) finds no session to go to. The default mode
+     serves all of it through its `__warm__` standby. Two ways in: a hidden
+     standby session inside the shared server that the registry and the
+     CLI already treat as the namespace's held server, or a server command
+     route on the control listener with an AppState of its own. Tests:
+     test_issue734_start_server_query and test_issue1147 skip in shared
+     mode; ifshell_format, side_findings and followup_queue skip only the
+     empty server checks.
 
 ### link-window, the plan (round 24, not implemented)
 
