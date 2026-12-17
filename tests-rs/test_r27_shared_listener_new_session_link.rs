@@ -94,3 +94,22 @@ fn a_link_naming_another_live_session_is_refused_one_in_its_own_session_is_not()
     // a session that does not exist is the arm's own "can't find" error
     assert_eq!(cross(&link(Some("nosuch:0"), None)), None);
 }
+
+// tmux runs the startup config once per server (cfg.c start_cfg): a later
+// session of the shared server reads it again for its options and bindings,
+// but does not start its run-shell lines again.
+#[test]
+fn a_later_sessions_config_read_marks_run_shell_skipped_only_while_it_reads() {
+    use crate::server::shared::{config_run_shell_skipped, read_config_again, reading_config_again};
+    assert!(!reading_config_again());
+    let inside = read_config_again(|| (reading_config_again(), config_run_shell_skipped()));
+    // the flag is up while the config is read...
+    assert!(inside.0);
+    // ...but outside the shared server nothing is ever skipped
+    assert!(!inside.1, "a per session server runs every config run-shell");
+    // and it is down again after the read, a panic included
+    assert!(!reading_config_again());
+    let _ = std::panic::catch_unwind(|| read_config_again(|| panic!("read failed")));
+    assert!(!reading_config_again());
+    assert!(!config_run_shell_skipped());
+}

@@ -442,7 +442,9 @@ fn parse_startup_config(app: &mut AppState, content: &str) {
     // The shared server's first session keeps the commands like a per session
     // server, as tmux runs the config once when the server starts (#798).
     let shared_in_place = shared_server && !crate::server::shared::startup_config_keeps_commands();
-    if app.is_warm_server() || shared_in_place {
+    if shared_in_place {
+        crate::server::shared::read_config_again(|| parse_config_content(app, content));
+    } else if app.is_warm_server() {
         parse_config_content(app, content);
     } else {
         app.startup_source_lines = parse_keeping_commands(app, |app| parse_config_content(app, content));
@@ -1641,7 +1643,12 @@ pub fn parse_config_line(app: &mut AppState, line: &str) {
         }
     }
     else if l.starts_with("run-shell ") || l.starts_with("run ") {
-        parse_run_shell(app, l);
+        // Shared server only (#798): a later session's read of the startup
+        // config does not start its run-shell again. False at once in any
+        // other server.
+        if !crate::server::shared::config_run_shell_skipped() {
+            parse_run_shell(app, l);
+        }
     }
     else if l.starts_with("if-shell ") || l.starts_with("if ") {
         parse_if_shell(app, l);

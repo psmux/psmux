@@ -209,6 +209,46 @@ pub fn startup_config_keeps_commands() -> bool {
     server::startup_config_pending()
 }
 
+thread_local! {
+    /// Set while a later session of the shared server reads the startup
+    /// config in place (`config::parse_startup_config`).
+    static READING_CONFIG_AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `read` as a later session's in place read of the startup config
+/// (r27): its run-shell lines do not run (`config_run_shell_skipped`). Only
+/// the shared server calls it (`config::parse_startup_config`, behind its
+/// shared check).
+pub fn read_config_again<R>(read: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            READING_CONFIG_AGAIN.with(|c| c.set(false));
+        }
+    }
+    READING_CONFIG_AGAIN.with(|c| c.set(true));
+    let _reset = Reset;
+    read()
+}
+
+/// Whether a startup config `run-shell` line is skipped (r27). tmux runs the
+/// config once, when the server starts (cfg.c start_cfg), so its run-shell
+/// runs once: the shared server's first session runs it in its startup job,
+/// and a later session, which reads the config again for its options and
+/// bindings, does not start it again (a config's `run-shell "tmux set -ga
+/// @runs x"` left `xx` in the server's one global options). A runtime
+/// `source-file` in any session still runs it. False at the first check
+/// outside the shared server.
+pub fn config_run_shell_skipped() -> bool {
+    server::in_shared_server() && READING_CONFIG_AGAIN.with(|c| c.get())
+}
+
+/// The raw flag `read_config_again` sets (tests only).
+#[cfg(test)]
+pub(crate) fn reading_config_again() -> bool {
+    READING_CONFIG_AGAIN.with(|c| c.get())
+}
+
 pub fn not_available_message() -> String {
     if server::in_shared_server() {
         "shared server mode: new-session from a hook or the config is not supported yet \

@@ -523,9 +523,10 @@ same server goes over TCP to that session's listener, which this same loop
 serves, so it waits for its reply timeout; the server wide writes are delivered
 from connection threads for exactly that reason. A hook's `set` of a user
 option of a different session is different in some conditions. The known
-differences below give these conditions. The config is loaded once per
-session (as each per session server loads it), so a config's `run-shell` runs per
-session.
+differences below give these conditions. The config's options and bindings
+are read for each session, but its commands, run-shell and plugin scripts run
+once per server, in its first session, as tmux runs its config once (rounds
+27: sharedfix1 for the commands and plugins, r27-shB for run-shell).
 
 **Known differences from the per session model that are visible.** A single
 unsupported command answers `ERROR: unknown command: <name>`; whether the CLI then

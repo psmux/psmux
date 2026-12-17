@@ -37,9 +37,9 @@ function Write-Head($msg) { Write-Host "`n--- $msg ---" -ForegroundColor Yellow 
 function Check($ok, $pass, $fail) { if ($ok) { Write-Pass $pass } else { Write-Fail $fail } }
 # Shared server mode (#798, PSMUX_SERVER_MODE=shared): one server holds every
 # session of the namespace, as in tmux. It keeps no warm standby (step 2), and
-# it runs the config's commands and plugin scripts once, in the first session
-# (tmux start_cfg, server-client.c:2918); a later session reads the config's
-# options and bindings only. L and M check that shape there.
+# it runs the config's commands, run-shell and plugin scripts once, in the
+# first session (tmux start_cfg, server-client.c:2918); a later session reads
+# the config's options and bindings only. L and M check that shape there.
 $SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
 function Check-Standby($ok, $pass, $fail) {
     if ($SharedMode) { Write-Host "  [SKIP] $pass (the shared server keeps no warm standby, #798 step 2)" -ForegroundColor DarkYellow }
@@ -365,7 +365,11 @@ try {
         Check ($panes1 -eq '2') "the cold session has 2 panes too" "first has [$panes1] panes"
         Start-Sleep -Milliseconds 2500
         $n = & $runs
-        Check ($n -eq 2) "the claim ran it once more, and the next standby none" "it ran $n times"
+        if ($SharedMode) {
+            Check ($n -eq 1) "the second session started no config run-shell: the server ran it once (tmux)" "it ran $n times"
+        } else {
+            Check ($n -eq 2) "the claim ran it once more, and the next standby none" "it ran $n times"
+        }
     } finally {
         foreach ($k in $saved.Keys) {
             if ($null -ne $saved[$k]) { Set-Item "Env:$k" $saved[$k] } else { Remove-Item "Env:$k" -EA SilentlyContinue }
