@@ -24,6 +24,16 @@ fn fail(msg: &str) -> ! {
 
 /// The command word and its arguments, after the global flags.
 fn split_command(args: &[String]) -> (Option<String>, Vec<String>, bool) {
+    let (index, control) = command_index(args);
+    match index {
+        Some(i) => (Some(args[i].clone()), args[i + 1..].to_vec(), control),
+        None => (None, Vec::new(), control),
+    }
+}
+
+/// Where the command word is in `args` (past the global flags), and whether
+/// the global flags ask for control mode.
+fn command_index(args: &[String]) -> (Option<usize>, bool) {
     let mut i = 1;
     let mut control = false;
     while i < args.len() {
@@ -41,9 +51,70 @@ fn split_command(args: &[String]) -> (Option<String>, Vec<String>, bool) {
             i += 1;
             continue;
         }
-        return (Some(a.to_string()), args[i + 1..].to_vec(), control);
+        return (Some(i), control);
     }
-    (None, Vec::new(), control)
+    (None, control)
+}
+
+/// The commands after `new-session` in a CLI command list
+/// (`psmux new-session -d -s x \; split-window -t x`), with the global flags
+/// (`-L ns`, ...) they run under. The default mode runs them on the session
+/// it made (main.rs `run_new_session_list`); here `new-session` read them as
+/// its pane command, so the list never ran and an attached one's pane got
+/// `; split-window ...` as its program.
+#[derive(Debug, PartialEq)]
+struct NewSessionList {
+    globals: Vec<String>,
+    commands: Vec<Vec<String>>,
+}
+
+/// `args` (the whole argv) cut to the `new-session` command's own words, and
+/// the rest of its list, when there is one. Control mode reads its commands
+/// from stdin and keeps its argv, as in the default mode
+/// (main.rs `split_command_list_args`).
+fn split_new_session_list(args: &[String]) -> (Vec<String>, Option<NewSessionList>) {
+    let (Some(index), false) = command_index(args) else { return (args.to_vec(), None) };
+    let Some((first, queued)) = crate::cli::split_cli_command_list(&args[index..]) else {
+        return (args.to_vec(), None);
+    };
+    let mut cut = args[..index].to_vec();
+    cut.extend(first);
+    (cut, Some(NewSessionList { globals: args[1..index].to_vec(), commands: queued }))
+}
+
+/// Run `list` on the session `name` made (or found, `-A`): one invocation of
+/// this binary with the same global flags and the whole rest of the list,
+/// the new session as its default target, so each command is routed, run and
+/// stopped at the first error exactly as any CLI command list is
+/// (main.rs `run_command_list_on`). Returns its exit status.
+fn run_new_session_list(list: Option<&NewSessionList>, ns: Option<&str>, name: &str) -> i32 {
+    let Some(list) = list else { return 0 };
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(new_session_list_argv(list));
+    cmd.env("PSMUX_TARGET_SESSION", session_base(ns, name));
+    cmd.env_remove("PSMUX_TARGET_FULL");
+    let _ = io::stdout().flush();
+    match cmd.status() {
+        Ok(st) => st.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("psmux: {e}");
+            1
+        }
+    }
+}
+
+/// The argv (past the program) that runs `list`: its global flags, then its
+/// commands with a `;` between each two.
+fn new_session_list_argv(list: &NewSessionList) -> Vec<String> {
+    let mut argv = list.globals.clone();
+    for (i, c) in list.commands.iter().enumerate() {
+        if i > 0 {
+            argv.push(";".to_string());
+        }
+        argv.extend(c.iter().cloned());
+    }
+    argv
 }
 
 /// Parsed `new-session` flags (tmux: `Ac:dDe:EF:f:n:Ps:t:x:Xy:`).
@@ -377,7 +448,7 @@ fn tie_to_this_process(_child: &std::process::Child) -> Option<isize> {
     None
 }
 
-fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
+fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>, list: Option<&NewSessionList>) -> ! {
     let parsed = match parse_new_session(words) {
         Ok(p) => p,
         Err(e) => fail(&format!("psmux: {e}")),
@@ -414,6 +485,8 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
     if parsed.attach_if_exists {
         if let Some(ref name) = parsed.args.name {
             if session_exists(ns, name) {
+                // The rest of a command list runs on it first (main.rs -A arm).
+                let _ = run_new_session_list(list, ns, name);
                 if parsed.detached {
                     std::process::exit(0);
                 }
@@ -470,8 +543,11 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>) -> ! {
         let _ = io::stdout().flush();
     }
     if parsed.detached {
-        std::process::exit(0);
+        // tmux stops a list at its first error and exits with it.
+        std::process::exit(run_new_session_list(list, ns, &name));
     }
+    // The client attaches whatever the list did, as the default mode's does.
+    let _ = run_new_session_list(list, ns, &name);
     attach(ns, &name, control);
 }
 
@@ -586,13 +662,14 @@ pub(super) fn server_start_args(args: &[String]) -> Option<(Option<String>, NewS
 /// The shared mode CLI. Never returns.
 pub(super) fn run(ns: Option<&str>) -> ! {
     let args: Vec<String> = std::env::args().collect();
+    let (args, list) = split_new_session_list(&args);
     let (cmd, rest, control) = split_command(&args);
     // Control mode (#798 stage 3): the session is made as for any client,
     // and then a `-C`/`-CC` client attaches to it, as `psmux -CC attach -t`.
     let control = control.then(|| control_flag(&args));
     match cmd.as_deref() {
-        None => new_session(ns, &[], control),
-        Some("new-session") | Some("new") => new_session(ns, &rest, control),
+        None => new_session(ns, &[], control, None),
+        Some("new-session") | Some("new") => new_session(ns, &rest, control, list.as_ref()),
         Some(other) if control.is_some() => fail(&format!(
             "psmux: control mode (-C/-CC) with {}: not supported by the shared server yet (#798)",
             other
