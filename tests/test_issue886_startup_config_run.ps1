@@ -35,6 +35,16 @@ function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }
 function Write-Head($msg) { Write-Host "`n--- $msg ---" -ForegroundColor Yellow }
 function Check($ok, $pass, $fail) { if ($ok) { Write-Pass $pass } else { Write-Fail $fail } }
+# Shared server mode (#798, PSMUX_SERVER_MODE=shared): one server holds every
+# session of the namespace, as in tmux. It keeps no warm standby (step 2), and
+# it runs the config's commands and plugin scripts once, in the first session
+# (tmux start_cfg, server-client.c:2918); a later session reads the config's
+# options and bindings only. L and M check that shape there.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+function Check-Standby($ok, $pass, $fail) {
+    if ($SharedMode) { Write-Host "  [SKIP] $pass (the shared server keeps no warm standby, #798 step 2)" -ForegroundColor DarkYellow }
+    else { Check $ok $pass $fail }
+}
 
 $POWERSHELL = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -338,7 +348,7 @@ try {
         P new-session -d -s first -x 120 -y 30 | Out-Null
         $warmPort = Join-Path $TMP "${NS}____warm__.port"
         $standby = Wait-Until { Test-Path $warmPort } 15000
-        Check $standby "a warm standby is up" "no standby port file at $warmPort"
+        Check-Standby $standby "a warm standby is up" "no standby port file at $warmPort"
         Start-Sleep -Milliseconds 2500
         $n = & $runs
         Check ($n -eq 1) "the config's run-shell ran once: the standby started none" "it ran $n times"
@@ -346,7 +356,11 @@ try {
         Check (Wait-Until { (Opt '@after' 'second') -eq 'on' }) "the claimed session ran the line after split-window" "@after reads [$(Opt '@after' 'second')]"
         Start-Sleep -Milliseconds 1000
         $panes = ((P list-windows -t second -F '#{window_panes}') -join ' ').Trim()
-        Check ($panes -eq '2') "the claimed session has 2 panes: split-window ran once" "second has [$panes] panes"
+        if ($SharedMode) {
+            Check ($panes -eq '1') "the second session has 1 pane: the config's split-window ran once, in first (tmux)" "second has [$panes] panes"
+        } else {
+            Check ($panes -eq '2') "the claimed session has 2 panes: split-window ran once" "second has [$panes] panes"
+        }
         $panes1 = ((P list-windows -t first -F '#{window_panes}') -join ' ').Trim()
         Check ($panes1 -eq '2') "the cold session has 2 panes too" "first has [$panes1] panes"
         Start-Sleep -Milliseconds 2500
@@ -379,7 +393,7 @@ try {
     try {
         P new-session -d -s first -x 120 -y 30 | Out-Null
         $standby = Wait-Until { Test-Path (Join-Path $TMP "${NS}____warm__.port") } 15000
-        Check $standby "a warm standby is up" "no standby port file"
+        Check-Standby $standby "a warm standby is up" "no standby port file"
         Start-Sleep -Milliseconds 2500
         $n = & $runs
         Check ($n -eq 1) "the script ran once: the standby ran none" "it ran $n times"
@@ -388,7 +402,11 @@ try {
         Wait-Until { (Opt '@where' 'second') -eq 'x' } | Out-Null
         Start-Sleep -Milliseconds 2500
         $n = & $runs
-        Check ($n -eq 2) "the claim ran it once more, and the next standby none" "it ran $n times"
+        if ($SharedMode) {
+            Check ($n -eq 1) "the second session ran no plugin script: the server ran them once (tmux)" "it ran $n times"
+        } else {
+            Check ($n -eq 2) "the claim ran it once more, and the next standby none" "it ran $n times"
+        }
         Check ((Opt '@where' 'second') -eq 'x') "its call reached second" "@where in second reads [$(Opt '@where' 'second')]"
         Check ((Opt '@where' 'first') -eq 'x') "and none reached first again" "@where in first reads [$(Opt '@where' 'first')]"
     } finally {

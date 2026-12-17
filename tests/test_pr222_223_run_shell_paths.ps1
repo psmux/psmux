@@ -125,66 +125,72 @@ Write-Host "`n--- Part C: Config file run-shell with tilde paths ---" -Foregroun
 
 # Test 7: Forward-slash tilde from config (PPM style)
 Write-Host "`n[Test 7] Config: forward-slash tilde run-shell" -ForegroundColor Yellow
+# Shared server mode (#798): the namespace's one server is already running
+# (session $SESSION) and reads its config only when it starts, as tmux does
+# (server-client.c:2918), so a later session's config is ignored there. The
+# config sessions then run in a -L namespace of their own.
+$CfgNs = @(); $CfgPre = ""
+if ($env:PSMUX_SERVER_MODE -eq 'shared') { $CfgNs = @('-L', "i222cfg$PID"); $CfgPre = "i222cfg${PID}__" }
 $cfgSess = "pr222_cfg_fwd"
 Remove-Item "$env:TEMP\pr222_cfg_fwd.txt" -Force -EA SilentlyContinue
-& $PSMUX kill-session -t $cfgSess 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSess.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSess 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSess.*" -Force -EA SilentlyContinue
 $conf = "$env:TEMP\pr222_test_fwd.conf"
 "run-shell '~/.psmux/plugins/ppm/scripts/test_cfg_fwd.ps1'" | Set-Content $conf -Encoding UTF8
 $env:PSMUX_CONFIG_FILE = $conf
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgSess,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($CfgNs) + @("new-session","-s",$cfgSess,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 5
-& $PSMUX has-session -t $cfgSess 2>$null
+& $PSMUX @CfgNs has-session -t $cfgSess 2>$null
 if ($LASTEXITCODE -eq 0 -and (Test-Path "$env:TEMP\pr222_cfg_fwd.txt")) {
     Write-Pass "Config forward-slash tilde run-shell executed"
 } else {
     Write-Fail "Config forward-slash tilde run-shell DID NOT execute"
 }
-& $PSMUX kill-session -t $cfgSess 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSess.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSess 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSess.*" -Force -EA SilentlyContinue
 
 # Test 8: Backslash tilde from config
 Write-Host "`n[Test 8] Config: backslash tilde run-shell" -ForegroundColor Yellow
 $cfgSess2 = "pr222_cfg_bk"
 Remove-Item "$env:TEMP\pr222_cfg_bk.txt" -Force -EA SilentlyContinue
-& $PSMUX kill-session -t $cfgSess2 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSess2.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSess2 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSess2.*" -Force -EA SilentlyContinue
 $conf2 = "$env:TEMP\pr222_test_bk.conf"
 "run-shell '~\.psmux\plugins\ppm\scripts\test_cfg_bk.ps1'" | Set-Content $conf2 -Encoding UTF8
 $env:PSMUX_CONFIG_FILE = $conf2
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgSess2,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($CfgNs) + @("new-session","-s",$cfgSess2,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 5
-& $PSMUX has-session -t $cfgSess2 2>$null
+& $PSMUX @CfgNs has-session -t $cfgSess2 2>$null
 if ($LASTEXITCODE -eq 0 -and (Test-Path "$env:TEMP\pr222_cfg_bk.txt")) {
     Write-Pass "Config backslash tilde run-shell executed"
 } else {
     Write-Fail "Config backslash tilde run-shell DID NOT execute"
 }
-& $PSMUX kill-session -t $cfgSess2 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSess2.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSess2 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSess2.*" -Force -EA SilentlyContinue
 
 # Test 9: PPM-style plugin path from config
 Write-Host "`n[Test 9] Config: PPM-style plugin run-shell" -ForegroundColor Yellow
 $cfgSessPpm = "pr222_ppm"
 Remove-Item "$env:TEMP\pr222_ppm.txt" -Force -EA SilentlyContinue
-& $PSMUX kill-session -t $cfgSessPpm 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSessPpm.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSessPpm 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSessPpm.*" -Force -EA SilentlyContinue
 $confPpm = "$env:TEMP\pr222_test_ppm.conf"
 "run-shell '~/.psmux/plugins/ppm/scripts/test_ppm.ps1'" | Set-Content $confPpm -Encoding UTF8
 $env:PSMUX_CONFIG_FILE = $confPpm
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgSessPpm,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($CfgNs) + @("new-session","-s",$cfgSessPpm,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 5
-& $PSMUX has-session -t $cfgSessPpm 2>$null
+& $PSMUX @CfgNs has-session -t $cfgSessPpm 2>$null
 if ($LASTEXITCODE -eq 0 -and (Test-Path "$env:TEMP\pr222_ppm.txt")) {
     Write-Pass "PPM-style run-shell from config executed"
 } else {
     Write-Fail "PPM-style run-shell from config DID NOT execute"
 }
-& $PSMUX kill-session -t $cfgSessPpm 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSessPpm.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSessPpm 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSessPpm.*" -Force -EA SilentlyContinue
 
 # ================================================================
 # Part D: set-hook with escaped quotes (PR #223 claim)
@@ -195,20 +201,20 @@ Write-Host "`n--- Part D: set-hook with escaped quotes ---" -ForegroundColor Mag
 Write-Host "`n[Test 10] Config: set-hook with escaped quotes, path with spaces" -ForegroundColor Yellow
 $cfgHook = "pr223_hook"
 Remove-Item "$env:TEMP\pr223_hook.txt" -Force -EA SilentlyContinue
-& $PSMUX kill-session -t $cfgHook 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgHook.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgHook 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgHook.*" -Force -EA SilentlyContinue
 $confHook = "$env:TEMP\pr223_test_hook.conf"
 @'
 set-hook -g after-new-window 'run-shell "pwsh -NoProfile -File \"~/.psmux/plugins/test path with spaces/hook_test.ps1\""'
 '@ | Set-Content $confHook -Encoding UTF8
 $env:PSMUX_CONFIG_FILE = $confHook
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgHook,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($CfgNs) + @("new-session","-s",$cfgHook,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 5
-& $PSMUX has-session -t $cfgHook 2>$null
+& $PSMUX @CfgNs has-session -t $cfgHook 2>$null
 if ($LASTEXITCODE -eq 0) {
     # Trigger the hook by creating a new window
-    & $PSMUX new-window -t $cfgHook 2>&1 | Out-Null
+    & $PSMUX @CfgNs new-window -t $cfgHook 2>&1 | Out-Null
     Start-Sleep -Seconds 3
     if (Test-Path "$env:TEMP\pr223_hook.txt") {
         Write-Pass "set-hook with escaped quotes and spaces path WORKS"
@@ -218,8 +224,9 @@ if ($LASTEXITCODE -eq 0) {
 } else {
     Write-Fail "Session with hook config failed to start"
 }
-& $PSMUX kill-session -t $cfgHook 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgHook.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgHook 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgHook.*" -Force -EA SilentlyContinue
+if ($CfgNs.Count) { & $PSMUX @CfgNs kill-server 2>&1 | Out-Null }
 
 # Test 11: set-hook via CLI (no spaces in path, tests CLI set-hook dispatch)
 Write-Host "`n[Test 11] CLI: set-hook dispatches run-shell correctly" -ForegroundColor Yellow

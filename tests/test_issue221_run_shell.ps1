@@ -204,11 +204,17 @@ Write-Host "`n--- Part D: Config with run-shell ---" -ForegroundColor Magenta
 
 # Test 19: Config file with run-shell
 Write-Host "`n[Test 19] Config file run-shell" -ForegroundColor Yellow
+# Shared server mode (#798): the namespace's one server is already running
+# (session $SESSION) and reads its config only when it starts, as tmux does
+# (server-client.c:2918), so a later session's config is ignored there. The
+# config sessions then run in a -L namespace of their own.
+$CfgNs = @(); $CfgPre = ""
+if ($env:PSMUX_SERVER_MODE -eq 'shared') { $CfgNs = @('-L', "i221cfg$PID"); $CfgPre = "i221cfg${PID}__" }
 $cfgSession = "test_221_cfg"
 $cfgMarker = "$env:TEMP\psmux_221_cfg_marker.txt"
 Remove-Item $cfgMarker -Force -EA SilentlyContinue
-& $PSMUX kill-session -t $cfgSession 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSession.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSession 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSession.*" -Force -EA SilentlyContinue
 
 $confFile = "$env:TEMP\psmux_test_221.conf"
 @"
@@ -216,27 +222,27 @@ run-shell "echo CFG_RUN > '$cfgMarker'"
 "@ | Set-Content $confFile -Encoding UTF8
 
 $env:PSMUX_CONFIG_FILE = $confFile
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgSession,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($CfgNs) + @("new-session","-s",$cfgSession,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 5
 
-& $PSMUX has-session -t $cfgSession 2>$null
+& $PSMUX @CfgNs has-session -t $cfgSession 2>$null
 if ($LASTEXITCODE -eq 0) { Write-Pass "Session with run-shell config started" }
 else { Write-Fail "Session with run-shell config failed to start" }
 
 if (Test-Path $cfgMarker) { Write-Pass "Config run-shell executed" }
 else { Write-Fail "Config run-shell marker not found (may be async timing)" }
 
-& $PSMUX kill-session -t $cfgSession 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSession.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSession 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSession.*" -Force -EA SilentlyContinue
 Remove-Item $cfgMarker -Force -EA SilentlyContinue
 Remove-Item $confFile -Force -EA SilentlyContinue
 
 # Test 20: Config with run-shell calling nonexistent program (should not crash session)
 Write-Host "`n[Test 20] Config with bad run-shell does not crash" -ForegroundColor Yellow
 $cfgSession2 = "test_221_badcfg"
-& $PSMUX kill-session -t $cfgSession2 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSession2.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSession2 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSession2.*" -Force -EA SilentlyContinue
 
 $badConf = "$env:TEMP\psmux_test_221_bad.conf"
 @"
@@ -245,23 +251,24 @@ set -g status-left "[SURVIVED]"
 "@ | Set-Content $badConf -Encoding UTF8
 
 $env:PSMUX_CONFIG_FILE = $badConf
-Start-Process -FilePath $PSMUX -ArgumentList "new-session","-s",$cfgSession2,"-d" -WindowStyle Hidden
+Start-Process -FilePath $PSMUX -ArgumentList (@($CfgNs) + @("new-session","-s",$cfgSession2,"-d")) -WindowStyle Hidden
 $env:PSMUX_CONFIG_FILE = $null
 Start-Sleep -Seconds 5
 
-& $PSMUX has-session -t $cfgSession2 2>$null
+& $PSMUX @CfgNs has-session -t $cfgSession2 2>$null
 if ($LASTEXITCODE -eq 0) { 
     Write-Pass "Session survived bad run-shell in config" 
     # Verify that subsequent config lines still applied
-    $sl = (& $PSMUX show-options -g -v "status-left" -t $cfgSession2 2>&1 | Out-String).Trim()
+    $sl = (& $PSMUX @CfgNs show-options -g -v "status-left" -t $cfgSession2 2>&1 | Out-String).Trim()
     if ($sl -match "SURVIVED") { Write-Pass "Config lines after bad run-shell still applied" }
     else { Write-Fail "Config lines after bad run-shell not applied, got: $sl" }
 } else { 
     Write-Fail "Session crashed due to bad run-shell in config" 
 }
 
-& $PSMUX kill-session -t $cfgSession2 2>&1 | Out-Null
-Remove-Item "$psmuxDir\$cfgSession2.*" -Force -EA SilentlyContinue
+& $PSMUX @CfgNs kill-session -t $cfgSession2 2>&1 | Out-Null
+Remove-Item "$psmuxDir\$CfgPre$cfgSession2.*" -Force -EA SilentlyContinue
+if ($CfgNs.Count) { & $PSMUX @CfgNs kill-server 2>&1 | Out-Null }
 Remove-Item $badConf -Force -EA SilentlyContinue
 
 # ================================================================

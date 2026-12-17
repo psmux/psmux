@@ -160,6 +160,12 @@ if ($rowM) {
 # ---------------------------------------------------------------------------
 Write-Host "`n=== Part B: an unparseable key is reported, not swallowed ===" -ForegroundColor Cyan
 $SB = "i616_b"
+# Shared server mode (#798): session $SA keeps the namespace's one server
+# running, and a running server never reads another config, as in tmux
+# (server-client.c:2918). Part B boots its configs in a -L namespace of its
+# own there, and Part C goes back to $SA's.
+$sockA = $SOCK
+if ($env:PSMUX_SERVER_MODE -eq 'shared') { $SOCK = "${sockA}b" }
 $confB = Join-Path $TMP "badkey.conf"
 Write-Utf8 $confB "bind NotARealKeyName display-message hi`n"
 Kill-Sess $SB
@@ -195,6 +201,7 @@ if (($bootB2 + $warnB2) -notmatch 'unknown key') {
     Write-Fail "the Unicode config warned: '$(($bootB2 + $warnB2) -replace "r?n", ' | ')'"
 }
 Kill-Sess $SB2
+if ($SOCK -ne $sockA) { & $PSMUX -L $SOCK kill-server 2>&1 | Out-Null; $SOCK = $sockA }
 
 # ---------------------------------------------------------------------------
 # Part C: CLI bind-key / unbind-key against the live server.
