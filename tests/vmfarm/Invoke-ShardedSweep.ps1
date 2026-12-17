@@ -48,6 +48,7 @@ param(
     [string]$BinDir = (Join-Path $env:USERPROFILE '.cargo\bin'),
     [string]$TestsDir = (Join-Path $PSScriptRoot '..'),
     [string]$RunnerArgs = '',           # extra arguments for run_all_tests.ps1
+    [ValidateSet('default', 'shared')] [string]$ServerMode = 'default',  # shared: every suite runs with PSMUX_SERVER_MODE=shared (#798)
     [double]$DeadlineFactor = 1.6,      # deadline = estimate * factor + DeadlineSlackMinutes
     [int]$DeadlineSlackMinutes = 30,
     [int]$DeadlineMinutes = 0,          # fixed per shard deadline (overrides the estimate)
@@ -159,6 +160,11 @@ $VMNames | ForEach-Object -Parallel {
     if (-not $using:KeepNetwork) { Get-VMNetworkAdapter -VMName $_ | Disconnect-VMNetworkAdapter }
 } -ThrottleLimit $ShardCount
 Say "checkpoints restored, VMs running"
+# The guest runner's environment: the sandbox flag, plus PSMUX_SERVER_MODE for a
+# shared mode sweep (every suite then talks to one server per namespace, #798).
+$guestEnv = @{ PSMUX_TEST_SANDBOX = '1' }
+if ($ServerMode -eq 'shared') { $guestEnv['PSMUX_SERVER_MODE'] = 'shared' }
+Say "server mode: $ServerMode"
 
 # Lay out C:\psmux in a guest: the tests tree, the repo context, the binaries
 # under test and the prebuilt example helpers, as every shard and the perf
@@ -204,7 +210,7 @@ for ($i = 1; $i -le $ShardCount; $i++) {
     if ($excludeRegex) { $argline += " -Exclude '$($excludeRegex -replace "'", "''")'" }
     if ($RunnerArgs) { $argline += " $RunnerArgs" }
     $task = Start-FarmDesktopJob -Session $s -GuestScript 'C:\psmux\tests\run_all_tests.ps1' -WorkDir 'C:\vmfarm-shard' -Arguments $argline `
-        -Environment @{ PSMUX_TEST_SANDBOX = '1' } -NoRedirect -TaskName 'vmfarm-shard'
+        -Environment $guestEnv -NoRedirect -TaskName 'vmfarm-shard'
     $est = $plan[$i - 1].Seconds
     $deadlineMin = if ($DeadlineMinutes -gt 0) { $DeadlineMinutes } else { [math]::Ceiling($est / 60 * $DeadlineFactor + $DeadlineSlackMinutes) }
     $dir = Join-Path $out "shard$i"
@@ -425,7 +431,7 @@ if ($perfWhy) {
             Say "perf phase: no wt.exe in the guest and no Microsoft.WindowsTerminal_*_x64.zip in $(Join-Path $script:FarmRoot 'installers'); the Windows Terminal legs will be skipped" 'DarkYellow'
         }
         Start-FarmDesktopJob -Session $s -GuestScript 'C:\psmux\tests\run_all_tests.ps1' -WorkDir 'C:\vmfarm-shard' -Arguments '-PerfOnly' `
-            -Environment @{ PSMUX_TEST_SANDBOX = '1' } -NoRedirect -TaskName 'vmfarm-shard' | Out-Null
+            -Environment $guestEnv -NoRedirect -TaskName 'vmfarm-shard' | Out-Null
         $perf = [pscustomobject]@{
             Index = 'perf'; VM = $pvm; Session = $s; Started = Get-Date; Deadline = (Get-Date).AddMinutes($PerfDeadlineMinutes)
             DeadlineMin = $PerfDeadlineMinutes; Dir = $pdir; GuestRunDir = $null; ProgressLen = 0; LastChange = Get-Date
