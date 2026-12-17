@@ -822,6 +822,44 @@ pub(crate) fn name_check_dated_by_table(
     }
 }
 
+/// Remember whether the name check just made read a process table older than
+/// the window's last output (#1192).
+///
+/// `name_check_dated_by_table` alone lost such a check: its 900 ms floor is
+/// later than the output when the program started and printed within 100 ms
+/// of the previous check, so the check counted as made after the output. The
+/// refresh it had asked for landed some 10 ms later, and nothing read it: the
+/// window kept the shell's name until the program printed again. Quick
+/// programs on a quick machine hit it every time.
+///
+/// The floor still sets the pace: a table that stays stale is asked for every
+/// 100 ms at most. A table newer than the output settles it, so a quiet
+/// window costs nothing.
+pub(crate) fn note_name_check_table(
+    stale: &mut std::collections::HashSet<usize>,
+    pane_id: usize,
+    table_at: Option<std::time::Instant>,
+    last_output: std::time::Instant,
+) {
+    if table_at.is_some_and(|at| at < last_output) {
+        stale.insert(pane_id);
+    } else {
+        stale.remove(&pane_id);
+    }
+}
+
+/// `window_name_check_due_for` for the window's pane `p`, or its last check
+/// read a table from before the output (`note_name_check_table`). Both wait
+/// for the same throttle.
+pub(crate) fn pane_name_check_due(
+    win: &Window,
+    p: &crate::types::Pane,
+    stale: &std::collections::HashSet<usize>,
+) -> bool {
+    window_name_check_due_for(win, p.last_title_check)
+        || (stale.contains(&p.id) && p.last_title_check.elapsed().as_millis() >= 1000)
+}
+
 /// Is a window's name check owed now? The same conditions the rename loop
 /// applies before its process table walk, without the walk, so the server
 /// loop can ask this every second.
@@ -846,7 +884,7 @@ pub(crate) fn window_name_check_pending(app: &AppState) -> bool {
             return false;
         }
         crate::tree::active_pane(&w.root, &w.active_path)
-            .is_some_and(|p| !p.dead && window_name_check_due_for(w, p.last_title_check))
+            .is_some_and(|p| !p.dead && pane_name_check_due(w, p, &app.name_check_stale))
     })
 }
 

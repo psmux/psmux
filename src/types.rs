@@ -2285,6 +2285,10 @@ pub struct AppState {
     /// pane's own process, as tmux's `#{pane_current_command}` would; a
     /// window that never had a child name keeps its name (#229).
     pub auto_named_from_child: std::collections::HashSet<usize>,
+    /// Panes whose last automatic-rename check read a process table from
+    /// before their last output (#1192). The check is owed again, however it was
+    /// dated for the throttle (`helpers::note_name_check_table`).
+    pub name_check_stale: std::collections::HashSet<usize>,
     /// Set by a copy-mode command that changes only how the mode is drawn, with
     /// nothing in the pane or the layout to notice. The server loop turns it
     /// into one frame and clears it. tmux says the same thing by returning
@@ -3890,6 +3894,7 @@ impl AppState {
             copy_hide_position: false,
             copy_scroll_exit: false,
             auto_named_from_child: std::collections::HashSet::new(),
+            name_check_stale: std::collections::HashSet::new(),
             copy_needs_redraw: false,
             in_process_option_writes: Vec::new(),
             named_registers: std::collections::HashMap::new(),

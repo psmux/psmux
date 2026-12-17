@@ -683,6 +683,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
     // Out of `app` for the loop, which borrows the windows (#1162).
     let mut named_from_child = std::mem::take(&mut app.auto_named_from_child);
+    let mut check_stale = std::mem::take(&mut app.name_check_stale);
     {
         let in_copy = app.mode.in_copy();
         let global_auto_rename = app.automatic_rename;
@@ -703,7 +704,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                 if !auto_rename && !allow_rename { continue; }
                 // #1162: unseen output counts too (see window_name_check_due_for).
                 let due = crate::tree::active_pane(&win.root, &win.active_path)
-                    .is_some_and(|p| helpers::window_name_check_due_for(win, p.last_title_check));
+                    .is_some_and(|p| helpers::pane_name_check_due(win, p, &check_stale));
                 if let Some(p) = crate::tree::active_pane_mut(&mut win.root, &win.active_path) {
                     if p.dead { continue; }
                     // tmux names.c:66: no output since the last
@@ -714,6 +715,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                     if !due { continue; }
                     let now = std::time::Instant::now();
                     p.last_title_check = now;
+                    check_stale.remove(&p.id);
                     // #1162: the process table this lookup reads may predate
                     // the output that made the check due (the render path
                     // serves the old table and refreshes behind it). Date
@@ -729,6 +731,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                         if let Some(pid) = p.child_pid {
                             let found = crate::platform::process_info::get_foreground_process_name(pid);
                             p.last_title_check = helpers::name_check_dated_by_table(now, table_at);
+                            helpers::note_name_check_table(&mut check_stale, p.id, table_at, win.last_output_time);
                             // No child: keep the name (#229) unless it came from a
                             // child that has now exited (#1162).
                             match helpers::auto_rename_answer(
@@ -771,6 +774,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
         }
     }
     app.auto_named_from_child = named_from_child;
+    app.name_check_stale = check_stale;
     changed
 }
 
