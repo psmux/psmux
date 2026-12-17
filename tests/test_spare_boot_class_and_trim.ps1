@@ -36,6 +36,13 @@ $script:TestsPassed = 0; $script:TestsFailed = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:TestsFailed++ }
 function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkCyan }
+# Shared server mode (#798) has no spare pool by design (one server per
+# namespace, no warm standby), so every check here is a pool check: skipped
+# there with a visible line, as test_cold_pane_keeps_pool does.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Host "  [SKIP] spare boot class and idle trim: shared server mode has no spare pool (one server per namespace, #798)" -ForegroundColor Yellow
+    exit 0
+}
 
 if (-not $Binary -and $env:PSMUX_TEST_BIN) { $Binary = $env:PSMUX_TEST_BIN }
 if (-not $Binary) {

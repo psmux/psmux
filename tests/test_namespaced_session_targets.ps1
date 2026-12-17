@@ -23,6 +23,10 @@ $script:Pass = 0; $script:Fail = 0; $script:Skip = 0
 function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:Pass++ }
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Fail++ }
 function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkGray }
+function Write-Skip($m) { Write-Host "  [SKIP] $m" -ForegroundColor Yellow; $script:Skip++ }
+# Shared server mode (#798) refuses link-window by design (refused.rs), so
+# that one check is skipped there with a visible line.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
 
 foreach ($v in 'PSMUX_SESSION_NAME','PSMUX_SESSION','PSMUX_PANE','PSMUX_TARGET_SESSION','PSMUX_TARGET_FULL','TMUX','TMUX_PANE') { Remove-Item "Env:\$v" -EA SilentlyContinue }
 $savedDataDir = $env:PSMUX_DATA_DIR
@@ -163,10 +167,14 @@ function Run-Matrix([string]$Label) {
     if ($LASTEXITCODE -eq 0 -and $wins -eq '0,1,7') { Write-Pass "move-window -s sess:5 -t sess:7 (windows $wins)" }
     else { Write-Fail "move-window out=<$($out -join ' | ')> windows $wins" }
 
+    if ($script:SharedMode) {
+        Write-Skip "link-window -s sess:7 -t sess:8: link-window is refused in shared server mode (#798)"
+    } else {
     $out = P link-window -s sess:7 -t sess:8
     $wins = (P list-windows -t sess -F '#{window_index}') -join ','
     if ($LASTEXITCODE -eq 0 -and $wins -eq '0,1,7,8') { Write-Pass "link-window -s sess:7 -t sess:8 (windows $wins)" }
     else { Write-Fail "link-window out=<$($out -join ' | ')> windows $wins" }
+    }
 
     $out = P select-window -t sess:1
     $aw = "$(P display-message -p -t sess '#{window_index}')".Trim()

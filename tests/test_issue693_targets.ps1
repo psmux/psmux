@@ -141,6 +141,14 @@ function Get-Windows { (@(Invoke-Psmux @('list-windows','-t',$SESSION,'-F','#{wi
 function Get-Cur { (Invoke-Psmux @('display-message','-p','-t',$SESSION,'#{window_index}')) -join '' }
 function Get-Panes { (@(Invoke-Psmux @('list-panes','-a','-t',$SESSION,'-F','#{window_index}.#{pane_index}#{?pane_active,*,}'))) -join ' ' }
 
+# Shared server mode (#798) refuses link-window and unlink-window by design
+# (one window shown by two sessions is not built there yet), so items 1 and 2
+# are skipped there with a visible line; the default mode runs them as before.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+if ($script:SharedMode) {
+    Write-Host ""
+    Write-Skip "items 1 and 2: link-window and unlink-window are refused in shared server mode (#798, docs/design/multi-session-server.md, refused.rs)"
+} else {
 # --------------------------------------------------- item 1: link-window -s/-t
 
 Write-Host ""
@@ -335,6 +343,8 @@ if ($socketOk) {
     }
 } else {
     Write-Skip "socket unlink-window: no control socket on this host"
+}
+
 }
 
 # ------------------------------------- item 3: select-pane keeps the window
@@ -682,6 +692,9 @@ if (-not (Test-Path $injectorExe)) {
 } else {
     # item 1 + item 2 through a binding and the prompt.
     foreach ($route in @('binding','prompt')) {
+        if ($script:SharedMode) {
+            Write-Skip "$route link-window and unlink-window: link-window and unlink-window are refused in shared server mode (#798, docs/design/multi-session-server.md, refused.rs)"
+        } else {
         # link-window
         New-Windows3
         if ($route -eq 'binding') {
@@ -734,6 +747,8 @@ if (-not (Test-Path $injectorExe)) {
             Write-Pass "$route unlink-window -t S:1 removes window 1 ($before -> $after)"
         } else {
             Write-Fail "$route unlink-window left $after, want 0,2"
+        }
+
         }
 
         # select-pane must not move the attached client's window

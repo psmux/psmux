@@ -21,6 +21,13 @@ $script:Failed = 0
 function Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $script:Passed++ }
 function Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Failed++ }
 function Check($ok, $m, $detail) { if ($ok) { Pass $m } else { Fail "$m -> $detail" } }
+function Skip($m) { Write-Host "  [SKIP] $m" -ForegroundColor Yellow }
+# Shared server mode (#798) refuses new-pane (floating panes) by design
+# (refused.rs), so the destination has no float there: the float cases are
+# skipped with a visible line and the tiled cases count two destination panes
+# instead of three. The default mode runs every case as before.
+$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
+$XPanes = if ($SharedMode) { 2 } else { 3 }
 
 $Psmux = $env:PSMUX_TEST_EXE
 if (-not $Psmux) { $f = Get-Command psmux -ErrorAction SilentlyContinue; if ($f) { $Psmux = $f.Source } }
@@ -63,9 +70,9 @@ function New-Pair($Base) {
         & $Psmux -L $Ns set -t $s -g pane-base-index $Base | Out-Null
     }
     & $Psmux -L $Ns split-window -t $x -d | Out-Null
-    & $Psmux -L $Ns new-pane -t $x | Out-Null
+    if (-not $SharedMode) { & $Psmux -L $Ns new-pane -t $x | Out-Null }
     & $Psmux -L $Ns split-window -t $y -d | Out-Null
-    WaitFor { (Panes $x).Split(' ').Count -eq 3 -and (Panes $y).Split(' ').Count -eq 2 } | Out-Null
+    WaitFor { (Panes $x).Split(' ').Count -eq $XPanes -and (Panes $y).Split(' ').Count -eq 2 } | Out-Null
     $yid = ((& $Psmux -L $Ns list-panes -t "${y}:0" -F '#{pane_id}') | Select-Object -Last 1).Trim()
     $ypid = [int](((& $Psmux -L $Ns list-panes -t "${y}:0" -F '#{pane_pid}') | Select-Object -Last 1).Trim())
     $fid = ((& $Psmux -L $Ns list-panes -t "${x}:0" -F '#{pane_id}|#{pane_floating_flag}') | Where-Object { $_ -match '\|1$' } | Select-Object -First 1)
@@ -78,7 +85,7 @@ function New-Pair($Base) {
 
 function Assert-Kept($p, $what) {
     Check ((Panes $p.Y) -match [regex]::Escape($p.YId)) "$what : $($p.YId) is still in the source session" "Y panes '$(Panes $p.Y)'"
-    Check ((Panes $p.X).Split(' ').Count -eq 3) "$what : nothing new in the destination" "X panes '$(Panes $p.X)'"
+    Check ((Panes $p.X).Split(' ').Count -eq $XPanes) "$what : nothing new in the destination" "X panes '$(Panes $p.X)'"
     Check ([bool](Get-Process -Id $p.YPid -ErrorAction SilentlyContinue)) "$what : the source shell is alive" "pid $($p.YPid)"
     $cap = (& $Psmux -L $Ns capture-pane -p -t "$($p.Y):0.$($p.Base + 1)" 2>&1 | Out-String)
     Check ($cap -match $p.Marker) "$what : the source pane still shows its marker" "capture '$($cap.Trim())'"
@@ -90,6 +97,9 @@ try {
         $fIdx = $Base + 2; $second = $Base + 1; $past = $Base + 5
 
         $p = New-Pair $Base
+        if ($SharedMode) {
+            Skip "float by index and float by id: new-pane (floating panes) is refused in shared server mode (#798)"
+        } else {
         Check ($p.Float -ne '') "setup: the destination has a floating pane" "no floating pane"
         $r = Run join-pane -s "$($p.Y):$($p.YId)" -t "$($p.X):0.$fIdx"
         Check ($r.Code -eq 1 -and $r.Text -match "can't split a floating pane") "join-pane -t <float by index $fIdx> is refused" "[$($r.Code)] $($r.Text)"
@@ -97,12 +107,13 @@ try {
         $r = Run join-pane -s "$($p.Y):$($p.YId)" -t "$($p.X):$($p.Float)"
         Check ($r.Code -eq 1 -and $r.Text -match "can't split a floating pane") "join-pane -t <float by id $($p.Float)> is refused" "[$($r.Code)] $($r.Text)"
         Assert-Kept $p "float by id"
+        }
         $r = Run join-pane -s "$($p.Y):$($p.YId)" -t "$($p.X):0.$past"
         Check ($r.Code -eq 1 -and $r.Text -match "can't find pane: $past") "join-pane -t <pane $past past the last> is refused" "[$($r.Code)] $($r.Text)"
         Assert-Kept $p "missing pane"
         $r = Run join-pane -s "$($p.Y):$($p.YId)" -t "$($p.X):0.$second"
         Check ($r.Code -eq 0) "join-pane -t <second tiled pane $second> succeeds" "[$($r.Code)] $($r.Text)"
-        Check (WaitFor { (Panes $p.X).Split(' ').Count -eq 4 }) "the joined pane is in the destination" "X panes '$(Panes $p.X)'"
+        Check (WaitFor { (Panes $p.X).Split(' ').Count -eq ($XPanes + 1) }) "the joined pane is in the destination" "X panes '$(Panes $p.X)'"
         Check (-not ((Panes $p.Y) -match [regex]::Escape($p.YId))) "and gone from the source" "Y panes '$(Panes $p.Y)'"
         $cap = (& $Psmux -L $Ns capture-pane -p -t "$($p.X):0.$($Base + 2)" 2>&1 | Out-String)
         Check ($cap -match $p.Marker) "the joined pane shows the source marker after pane $second" "capture '$($cap.Trim())'"
