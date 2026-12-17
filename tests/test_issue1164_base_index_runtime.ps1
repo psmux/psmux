@@ -75,7 +75,7 @@ function New-Ns {
 }
 function P { & $PSMUX -L $script:ns @args 2>&1 | ForEach-Object { "$_" } }
 function LW($s) { (& $PSMUX -L $script:ns list-windows -t "${s}:" -F '#{window_index}' 2>&1 | ForEach-Object { "$_" }) -join ' ' }
-function LP($t) { (& $PSMUX -L $script:ns list-panes -t $t -F '#{pane_index}' 2>&1 | ForEach-Object { "$_" }) -join ' ' }
+function Get-PaneIndexList($t) { (& $PSMUX -L $script:ns list-panes -t $t -F '#{pane_index}' 2>&1 | ForEach-Object { "$_" }) -join ' ' }
 function New-Sess($s) {
     & $PSMUX -L $script:ns -f $empty new-session -d -s $s -x 120 -y 40 2>&1 | Out-Null
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -175,9 +175,9 @@ try {
     P break-pane -d -s h:0.1 -t h: | Out-Null
     Expect 'break-pane lands on the first free index from base 1' (LW h) '0 1 2'
     P split-window -d -t h:2 | Out-Null; P split-window -d -t h:2 | Out-Null
-    Expect 'panes at pane-base-index 0' (LP h:2) '0 1 2'
+    Expect 'panes at pane-base-index 0' (Get-PaneIndexList h:2) '0 1 2'
     P set -g pane-base-index 1 | Out-Null
-    Expect 'panes after set -g pane-base-index 1' (LP h:2) '1 2 3'
+    Expect 'panes after set -g pane-base-index 1' (Get-PaneIndexList h:2) '1 2 3'
     $r = (P select-pane -t h:2.0) -join ' '
     if ($r -like "*can't find pane: 0*") { Write-Pass "select-pane -t h:2.0 below the base refused [$r]" } else { Write-Fail "select-pane -t h:2.0 : got [$r], tmux gives [can't find pane: 0]" }
     Expect 'pane-base-index 65535 accepted' ((P set -g pane-base-index 65535) -join ' ') ''
