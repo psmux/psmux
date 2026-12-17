@@ -464,6 +464,11 @@ function Get-PerfWtSkipReason {
 # host's pid added as ConsoleHostId. Closing the client closes its window: an
 # explicitly started conhost exits with the program it was started for.
 #
+# The client is found by its file name among the children of that conhost, not
+# by its path: for a pwsh from the Microsoft Store, Get-Command gives the alias
+# under %LOCALAPPDATA%\Microsoft\WindowsApps, and the process runs from
+# C:\Program Files\WindowsApps.
+#
 # PSMUX_PERF_CONSOLE=default turns this off and launches the old way, for a run
 # that wants to measure whatever the machine's default terminal is.
 function Start-PerfConsoleProcess {
@@ -477,11 +482,12 @@ function Start-PerfConsoleProcess {
     }
     $quote = { param($a) if ($a -eq "" -or $a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a } }
     $line = (@($exe) + $ArgumentList | ForEach-Object { & $quote ([string]$_) }) -join " "
+    $leaf = Split-Path -Leaf $exe
     $h = Start-Process -FilePath $conhost -ArgumentList $line -PassThru
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
         $kid = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($h.Id)" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -ieq $exe) } | Select-Object -First 1
+            Where-Object { $_.Name -ieq $leaf } | Select-Object -First 1
         if ($kid) {
             $p = Get-Process -Id ([int]$kid.ProcessId) -ErrorAction SilentlyContinue
             if ($p) {
