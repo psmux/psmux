@@ -315,7 +315,7 @@ fn run_command_runs_its_line_and_answers() {
     assert_eq!(status(&a.app), None, "a served run-command shows no refusal");
     // A command the shared server refuses stays refused inside it.
     let (tx, rx) = mpsc::channel();
-    send(&mut a, &mut ids, &ns, CtrlReq::RunCommand("link-window -s A:0 -t A:5".into(), tx));
+    send(&mut a, &mut ids, &ns, CtrlReq::RunCommand("lock-server".into(), tx));
     let reply = rx.try_recv().expect("an answer");
-    assert!(reply.starts_with("error:") && reply.contains("link-window"), "{reply}");
+    assert!(reply.starts_with("error:") && reply.contains("lock-server"), "{reply}");
 }
