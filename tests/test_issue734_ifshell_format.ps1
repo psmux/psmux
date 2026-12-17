@@ -74,26 +74,33 @@ $defaultBefore = ((& $PSMUX ls 2>&1) -join "`n")
 # ======================================================================
 Write-Head "Part A: held EMPTY server (start-server ; exit-empty off)"
 # ======================================================================
-P -f NUL start-server ';' set -g exit-empty off | Out-Null
-Start-Sleep -Milliseconds 500
-$spid = D '#{pid}'
-Check ($spid -match '^\d+$') "empty server answers #{pid} = $spid" "empty server #{pid} gave '$spid'"
-$lsEmpty = ((P ls) -join ' ')
-Write-Host "  [INFO] ls on the empty server: '$lsEmpty'" -ForegroundColor DarkCyan
+# Shared server mode (#798): the shared server does not keep an EMPTY server
+# yet (start-server with exit-empty off is step 3, docs/design/
+# multi-session-server.md, #897 D), so Part A has nothing to ask there.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Skip "Part A: the shared server keeps no held EMPTY server yet (#798 step 3, #897 D)"
+} else {
+    P -f NUL start-server ';' set -g exit-empty off | Out-Null
+    Start-Sleep -Milliseconds 500
+    $spid = D '#{pid}'
+    Check ($spid -match '^\d+$') "empty server answers #{pid} = $spid" "empty server #{pid} gave '$spid'"
+    $lsEmpty = ((P ls) -join ' ')
+    Write-Host "  [INFO] ls on the empty server: '$lsEmpty'" -ForegroundColor DarkCyan
 
-$f = F 'a_if_pid.txt'
-$r = ((P if-shell (WriteCmd $f '#{pid}') 'display-message -p A_TRUE' 'display-message -p A_FALSE') -join ' ').Trim()
-Check ($r -eq 'A_TRUE') "empty server: if-shell condition ran and took the true branch" "empty server: if-shell result '$r'"
-$got = ReadF $f
-Check ($got -eq $spid) "empty server: the shell received the expanded #{pid} ($got)" "empty server: shell received '$got', display-message says '$spid'"
+    $f = F 'a_if_pid.txt'
+    $r = ((P if-shell (WriteCmd $f '#{pid}') 'display-message -p A_TRUE' 'display-message -p A_FALSE') -join ' ').Trim()
+    Check ($r -eq 'A_TRUE') "empty server: if-shell condition ran and took the true branch" "empty server: if-shell result '$r'"
+    $got = ReadF $f
+    Check ($got -eq $spid) "empty server: the shell received the expanded #{pid} ($got)" "empty server: shell received '$got', display-message says '$spid'"
 
-$f = F 'a_run_pid.txt'
-P run-shell (WriteCmd $f 'R#{pid}') | Out-Null
-$got = ReadF $f
-Check ($got -eq "R$spid") "empty server: run-shell received the expanded #{pid}" "empty server: run-shell received '$got'"
+    $f = F 'a_run_pid.txt'
+    P run-shell (WriteCmd $f 'R#{pid}') | Out-Null
+    $got = ReadF $f
+    Check ($got -eq "R$spid") "empty server: run-shell received the expanded #{pid}" "empty server: run-shell received '$got'"
 
-$r = ((P if-shell -F '#{pid}' 'display-message -p AF_TRUE' 'display-message -p AF_FALSE') -join ' ').Trim()
-Check ($r -eq 'AF_TRUE') "empty server: if-shell -F path unchanged" "empty server: if-shell -F gave '$r'"
+    $r = ((P if-shell -F '#{pid}' 'display-message -p AF_TRUE' 'display-message -p AF_FALSE') -join ' ').Trim()
+    Check ($r -eq 'AF_TRUE') "empty server: if-shell -F path unchanged" "empty server: if-shell -F gave '$r'"
+}
 
 # ======================================================================
 Write-Head "Part B: CLI against a session"

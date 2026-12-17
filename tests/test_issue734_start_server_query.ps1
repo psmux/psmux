@@ -30,6 +30,16 @@ function Write-Pass($m) { Write-Host "  [PASS] $m" -ForegroundColor Green; $scri
 function Write-Fail($m) { Write-Host "  [FAIL] $m" -ForegroundColor Red; $script:Fail++ }
 function Write-Info($m) { Write-Host "  [INFO] $m" -ForegroundColor DarkGray }
 
+# Shared server mode (#798, PSMUX_SERVER_MODE=shared): every check here is about the empty server
+# that `start-server ; set -g exit-empty off` holds.
+# The shared server does not keep a held EMPTY server or a warm standby yet,
+# and the CLI's start-server only starts it (step 3, docs/design/
+# multi-session-server.md, #897 D), so there is nothing to check there yet.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Host "  [SKIP] shared server mode: no held empty server, no queued start-server commands yet (#798 step 3, #897 D)" -ForegroundColor DarkYellow
+    exit 0
+}
+
 foreach ($v in 'PSMUX_SESSION_NAME','PSMUX_SESSION','PSMUX_PANE','TMUX','TMUX_PANE','PSMUX_SOCKET_PATH','PSMUX_TARGET_SESSION','PSMUX_TARGET_FULL','PSMUX_ROUTE_WARM') { Remove-Item "Env:\$v" -EA SilentlyContinue }
 
 $realBefore = (& $PSMUX list-sessions -F '#{session_name}' 2>&1) -join "`n"
