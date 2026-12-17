@@ -36,6 +36,10 @@ pub const SUPPORTED: &[&str] = &[
     "respawn-window", "respawnw",
     "resize-window", "resizew",
     "find-window", "findw",
+    // r27 (#767 in shared mode): floating panes. The dispatch arm is copied
+    // from run_server; a refused `new-pane` printed `unknown command`, so a
+    // script's `new-pane -P` got that text back as its pane id.
+    "new-pane", "newp",
     // round 21: the dispatcher had their arms (copied), but a line on a
     // session's listener (a script, a hook, a sourced file) was refused here
     "resize-pane", "resizep",

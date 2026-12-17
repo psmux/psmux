@@ -3618,3 +3618,7 @@ mod tests_issue798_shared_hook_writes;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_shared_session_timers.rs"]
 mod test_shared_session_timers;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_shared_new_pane.rs"]
+mod tests_shared_new_pane;

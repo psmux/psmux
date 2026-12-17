@@ -117,8 +117,8 @@ fn outside_the_shared_server_a_parse_notes_nothing() {
 /// Every command of the catalog (`list-commands`) the router still refuses as
 /// a line on a session's listener. Kept equal to section 11 of
 /// docs/design/multi-session-server.md and to the gap list of
-/// tests/test_issue798_shared_command_sweep.ps1 (which adds `new-pane`, a
-/// psmux command outside tmux's catalog). attach-session, new-session and
+/// tests/test_issue798_shared_command_sweep.ps1. `new-pane` (a psmux command
+/// outside tmux's catalog) is served since r27. attach-session, new-session and
 /// start-server are the CLI's own; lock-client, lock-server, lock-session
 /// and suspend-client are answered by the CLI before any line
 /// is sent, and the prompt history commands are unknown on the default
