@@ -34,7 +34,7 @@ $Exe = (Resolve-Path $Exe).Path
 # the default mode's CLI too (it had no arm for them), which hid them here; the
 # shared server still refuses them (shared\refused.rs, router SUPPORTED).
 $KnownGaps = @(
-    'clear-prompt-history', 'link-window', 'new-pane', 'server-access',
+    'clear-prompt-history', 'link-window', 'server-access',
     'show-prompt-history', 'unlink-window'
 )
 

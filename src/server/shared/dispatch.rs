@@ -3061,6 +3061,75 @@ pub(crate) fn dispatch(
                         _ => {}
                     }
                 }
+                // copied from server/mod.rs run_server (line 8665 at d112df9e).
+                // r27 (#767 in shared mode): new-pane was refused, so a float
+                // never existed on a shared server. The pane id comes from
+                // app.next_pane_id, which holds the server wide counter for the
+                // span of this request (`ids::ServerIds::lend`).
+                CtrlReq::NewFloat { command, x, y, w, h, border, title, start_dir, detached, empty, resp, extra } => {
+                    let win_w = app.last_window_area.width.max(10);
+                    let win_h = app.last_window_area.height.max(10);
+                    let (dw, dh) = crate::floating::default_size(win_w, win_h);
+                    let fw = w.unwrap_or(dw).min(win_w).max(3);
+                    let fh = h.unwrap_or(dh).min(win_h).max(3);
+                    let (fx, fy) = if x.is_some() || y.is_some() {
+                        crate::floating::clamp_into(x.unwrap_or(0), y.unwrap_or(0), fw, fh, win_w, win_h)
+                    } else {
+                        crate::floating::resolve_position("centre", win_w, win_h, fw, fh)
+                    };
+                    let sd = start_dir.map(|d| expand_format(&d, &app)).filter(|d| !d.is_empty());
+                    let inner_h = fh.saturating_sub(2).max(1);
+                    let inner_w = fw.saturating_sub(2).max(1);
+                    let pane_id = app.next_pane_id;
+                    let pane_opt = if empty {
+                        crate::popup::create_empty_pane(inner_h, inner_w, pane_id)
+                    } else {
+                        crate::popup::create_popup_pane(
+                            &command,
+                            sd.as_deref(),
+                            inner_h,
+                            inner_w,
+                            pane_id,
+                            &app.session_name,
+                            &{
+                                let mut env = app.environment.clone();
+                                for (k, v) in &extra.env { env.insert(k.clone(), v.clone()); }
+                                env
+                            },
+                            &app.env_scopes.child_removals(&app.environment),
+                            app.host_colors.as_ref(),
+                            &crate::format::expand_format(&app.default_shell, &app),
+                        )
+                    };
+                    if let Some(mut pane) = pane_opt {
+                        app.next_pane_id += 1;
+                        let title_str = title.clone().unwrap_or_default();
+                        if !title_str.is_empty() {
+                            pane.title = title_str.clone();
+                            pane.title_locked = true;
+                        }
+                        let border_style = if border.is_empty() { "single".to_string() } else { border.clone() };
+                        let fp = crate::types::FloatingPane {
+                            pane,
+                            x: fx, y: fy, w: fw, h: fh,
+                            border: border_style,
+                            id: pane_id,
+                            title: title_str,
+                            position: None,
+                            styles: extra.styles.clone(),
+                        };
+                        let win = &mut app.windows[app.active_idx];
+                        win.floating.push(fp);
+                        if !detached {
+                            win.floating_focus = Some(win.floating.len() - 1);
+                        }
+                        state_dirty = true;
+                        if let Some(r) = resp { let _ = r.send(format!("%{}", pane_id)); }
+                    } else {
+                        app.status_message = Some(("new-pane: failed to start pane".to_string(), Instant::now(), None));
+                        if let Some(r) = resp { let _ = r.send(String::new()); }
+                    }
+                }
                 // copied from server/mod.rs run_server (line 8168 at d553d6c8)
                 CtrlReq::ConfirmBefore(spec, cmd, resp) => {
                     let reply = match helpers::open_confirm_prompt(&mut app, &spec, cmd) {

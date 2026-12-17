@@ -1245,7 +1245,7 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    Still refused. A one shot command gets `unknown command`; an attached client's
    binding, prompt or menu puts `not supported in shared server mode yet: <name>`
    on that session's status line instead of doing nothing (`refused.rs`):
-   new-pane (floats), link-window, unlink-window, lock-client, suspend-client,
+   link-window, unlink-window, lock-client, suspend-client,
    `refresh-client -f` from an attached client, the prompt
    history commands. The
    `router.rs` file also stops the internal request `__config-warnings`. An
