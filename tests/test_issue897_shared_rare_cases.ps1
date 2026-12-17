@@ -132,21 +132,22 @@ try {
     $b = New-Ns "b"
     foreach ($s in 'A', 'B') { Run $b 'shared' @('new-session', '-d', '-s', $s, '-x', '120', '-y', '30') | Out-Null }
     S $b @('split-window', '-t', 'A') | Out-Null
-    # link-window is still refused in shared mode (break-pane, this suite's
-    # refused command before, is served within a session since #798 round
-    # 22). Run, it would add a window.
+    # lock-server is still refused in shared mode (break-pane, then
+    # link-window, this suite's refused command before, are served within a
+    # session since #798 round 22 and r27). The window count shows that
+    # nothing else on the line ran.
     $zoom = { [string]((S $b @('list-windows', '-t', 'A')).Out.Split("`n").Count) }
     Check ((& $zoom) -eq '1') "A has one window"
-    $refusal = "OK`nERROR: unknown command: link-window`n"
+    $refusal = "OK`nERROR: unknown command: lock-server`n"
 
-    $r = Tcp-Raw $b 'A' @('link-window -d')
-    Check ($r -ceq $refusal -and (& $zoom) -eq '1') "control: link-window -d alone is refused" (Show $r)
+    $r = Tcp-Raw $b 'A' @('lock-server')
+    Check ($r -ceq $refusal -and (& $zoom) -eq '1') "control: lock-server alone is refused" (Show $r)
 
-    $r = Tcp-Raw $b 'A' @('send-keys -t A -l z', 'link-window -d', 'session-info')
-    Check ((& $zoom) -eq '1') "a. link-window -d on the second line does not run" "windows=$(& $zoom)"
-    Check ($r.EndsWith("ERROR: unknown command: link-window`n") -and $r -notmatch 'windows \(created') "a. it gets the unknown command reply, and the line after it never runs" (Show $r)
+    $r = Tcp-Raw $b 'A' @('send-keys -t A -l z', 'lock-server', 'session-info')
+    Check ((& $zoom) -eq '1') "a. lock-server on the second line does not run" "windows=$(& $zoom)"
+    Check ($r.EndsWith("ERROR: unknown command: lock-server`n") -and $r -notmatch 'windows \(created') "a. it gets the unknown command reply, and the line after it never runs" (Show $r)
 
-    $r = Tcp-Raw $b 'A' @((' ' * 17000) + 'link-window -d')
+    $r = Tcp-Raw $b 'A' @((' ' * 17000) + 'lock-server')
     Check ($r -ceq $refusal -and (& $zoom) -eq '1') "b. behind a first line over 16 KiB it is refused" (Show $r)
 
     # c. A client that sends AUTH alone and waits is taken for one waiting
@@ -155,13 +156,13 @@ try {
     # 2.5 s after AUTH is dropped there too (no reply, nothing runs). The peek
     # used to spend those 2 s first, so the handler's wait started late and
     # the command ran.
-    $r = Tcp-Raw $b 'A' @('link-window -d') 2500
-    Check ($r -notmatch 'link-window|windows \(' -and (& $zoom) -eq '1') "c. sent 2.5 s after AUTH it does not run, as per session" (Show $r)
+    $r = Tcp-Raw $b 'A' @('lock-server') 2500
+    Check ($r -notmatch 'lock-server|windows \(' -and (& $zoom) -eq '1') "c. sent 2.5 s after AUTH it does not run, as per session" (Show $r)
 
-    $r = S $b @('set', '-s', 'command-alias', 'list-tree=link-window -d')
-    Check ($r.Code -eq 0) "d. an alias list-tree=link-window -d is set" $r.Out
+    $r = S $b @('set', '-s', 'command-alias', 'list-tree=lock-server')
+    Check ($r.Code -eq 0) "d. an alias list-tree=lock-server is set" $r.Out
     $r = Tcp-Raw $b 'A' @('list-tree')
-    Check ($r -ceq $refusal -and (& $zoom) -eq '1') "d. the alias does not carry link-window in" (Show $r)
+    Check ($r -ceq $refusal -and (& $zoom) -eq '1') "d. the alias does not carry lock-server in" (Show $r)
 
     $r = Tcp-Raw $b 'A' @('send-keys -t A -l q', 'session-info')
     Check ($r -match '(?m)^A: \d+ windows' -and $r -notmatch 'ERROR') "an ordinary batch with the session-info barrier still runs" (Show $r)
@@ -172,8 +173,8 @@ try {
     Check ($r -ceq "OK`nfirst897`n") "display-message -p ends the batch as a per session server does" (Show $r)
     $r = S $b @('send-keys', '-t', 'A', 'echo ok897', 'Enter')
     Check ($r.Code -eq 0) "CLI send-keys still works" $r.Out
-    $r = S $b @('link-window', '-d', '-t', 'A')
-    Check ((& $zoom) -eq '1') "CLI link-window is still refused" $r.Out
+    $r = S $b @('lock-server')
+    Check ((& $zoom) -eq '1') "CLI lock-server is still refused" $r.Out
     Check (@(Shared-Procs $b.Ns).Count -eq 1) "the shared server is still up"
 
     Head "B2: an attach is not held at the gate"
