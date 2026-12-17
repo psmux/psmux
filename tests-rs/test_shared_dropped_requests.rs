@@ -293,3 +293,29 @@ fn show_messages_answers_with_the_summary_of_its_own_session() {
         "one shared server answers for both sessions"
     );
 }
+
+// r27-shC: run-command (psmux's own, the line a binding or the prompt runs)
+// was refused, so `run-command new-session -d -s x` made nothing in shared
+// mode (test_issue200_new_session B5, test_issue200_proof [3]) and its reply
+// channel closed without an answer.
+#[test]
+fn run_command_runs_its_line_and_answers() {
+    let _lock = crate::util::lock_test_env();
+    let _back = EnvBack(std::env::var("PSMUX_TARGET_SESSION").ok());
+    let ns = Some("tdrops".to_string());
+    let mut ids = ServerIds::new();
+    let mut a = session("A");
+    assert!(router::is_supported("run-command") && router::is_supported("runcmd"),
+        "BUG: run-command is refused by the router");
+    let (tx, rx) = mpsc::channel();
+    send(&mut a, &mut ids, &ns, CtrlReq::RunCommand("set -g @rc yes".into(), tx));
+    assert_eq!(rx.try_recv().as_deref(), Ok("OK"), "BUG: run-command got no answer");
+    assert_eq!(a.app.global_session_user_options.get("@rc").map(String::as_str), Some("yes"),
+        "BUG: run-command did not run its line");
+    assert_eq!(status(&a.app), None, "a served run-command shows no refusal");
+    // A command the shared server refuses stays refused inside it.
+    let (tx, rx) = mpsc::channel();
+    send(&mut a, &mut ids, &ns, CtrlReq::RunCommand("link-window -s A:0 -t A:5".into(), tx));
+    let reply = rx.try_recv().expect("an answer");
+    assert!(reply.starts_with("error:") && reply.contains("link-window"), "{reply}");
+}

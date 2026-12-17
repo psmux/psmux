@@ -1254,6 +1254,12 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
    forwarding, control mode bookkeeping) are dropped silently, as before.
    `tests-rs/test_issue798_shared_source_file.rs` keeps this list equal to
    what the router refuses.
+   Round 27: psmux's own `run-command` (a line run the way a binding runs
+   it) is served; a command the shared server refuses stays refused inside
+   it. A CLI command list after `new-session`
+   (`psmux new-session -d -s x \; split-window -t x`) runs on the new session
+   before the client attaches, as in the default mode; the shared CLI used to
+   read the list as the first pane's command.
    Round 26: detach-client is served. `-s S` runs in S (the line is routed
    there, `route.rs`) and detaches S's clients only; `-t C` detaches client C
    whichever session holds it; `-a` detaches every client of the server but

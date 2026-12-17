@@ -155,6 +155,9 @@ pub const SUPPORTED: &[&str] = &[
     "customize-reset-default", "customize-filter",
     // the client that made a session asks it for its config warnings (#370)
     "__config-warnings",
+    // r27-shC: psmux's run-command, a line run the way a binding runs it
+    // (execute_command_string); the dispatch checks the line it carries.
+    "run-command", "runcmd",
 ];
 
 /// True when `name` is a command the step 2 shared server runs: listed, or
