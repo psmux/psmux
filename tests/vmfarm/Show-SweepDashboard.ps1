@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Full screen terminal UI that follows sharded VM sweeps and the round's milestones.
 
@@ -82,7 +82,7 @@ function Get-LineTime([string]$line) {
 function Get-RunState($dir) {
     $lines = (Read-Shared (Join-Path $dir 'orchestrator.log')) -split "`r?`n"
     $fin = Join-Path $dir 'merged_summary.txt'
-    $run = [ordered]@{ Id = Split-Path $dir -Leaf; Dir = $dir; Started = $null; Shards = @(); Finished = (Test-Path $fin); Ended = $null; Notes = @(); Eta = 0.0 }
+    $run = [ordered]@{ Id = Split-Path $dir -Leaf; Dir = $dir; Started = $null; Shards = @(); Finished = (Test-Path $fin); Ended = $null; Notes = @(); Eta = 0.0; Mode = 'default' }
     if ($lines.Count) { $run.Started = Get-LineTime $lines[0] }
     if ($run.Finished) { $run.Ended = (Get-Item $fin).LastWriteTime }
     $vmOf = @{}; $estOf = @{}; $outcome = @{}
@@ -90,6 +90,7 @@ function Get-RunState($dir) {
         if ($l -match 'shard (\d+) started on (\S+) \((\d+) suites, est ([\d,]+) min') { $vmOf[[int]$Matches[1]] = $Matches[2]; $estOf[[int]$Matches[1]] = [double]($Matches[4] -replace ',', '') * 60 }
         elseif ($l -match 'shard (\d+) (finished|deadline-stopped) \(runner exit (-?\d+)\)') { $outcome[[int]$Matches[1]] = "$($Matches[2]) exit $($Matches[3])" }
         elseif ($l -match 'shard (\d+).*(FAILED TO START|runner died)') { $outcome[[int]$Matches[1]] = $Matches[2] }
+        if ($l -match 'server mode: (\S+)') { $run.Mode = $Matches[1] }
         if ($l -cmatch 'STALL|DEADLINE|FAILED|died|did not stop') { $run.Notes += ($l -replace '^\[\d{4}-\d\d-\d\d ', '[') }
     }
     $shardDirs = Get-ChildItem $dir -Directory -Filter 'shard*' -ErrorAction SilentlyContinue
@@ -150,12 +151,13 @@ function Get-ActiveRuns {
 
 function Get-NowStatus {
     $f = Join-Path $StatusDir 'now.txt'
-    $st = [pscustomobject]@{ Phase = ''; Jobs = @(); Age = $null }
+    $st = [pscustomobject]@{ Phase = ''; Jobs = @(); Age = $null; Notes = @() }
     if (-not (Test-Path $f)) { return $st }
     $st.Age = ((Get-Date) - (Get-Item $f).LastWriteTime).TotalSeconds
     foreach ($l in ((Read-Shared $f) -split "`r?`n")) {
         if (-not $l.Trim() -or $l.TrimStart().StartsWith('#')) { continue }
         if ($l -match '^\s*phase:\s*(.*)$') { $st.Phase = $Matches[1]; continue }
+        if ($l -notmatch '\|') { $st.Notes += $l.Trim(); continue }
         $p = $l -split '\|' | ForEach-Object { $_.Trim() }
         $since = $null
         if ($p.Count -ge 3) { try { $since = [datetime]::ParseExact($p[2], 'yyyy-MM-dd HH:mm', $null) } catch { } }
@@ -282,13 +284,32 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
         }
         $jobRows += ("$($C.acc){0,-12}$R {1,-10} {2}{3,-7} {4}{5}" -f $j.Name, $j.VM, $st, $age, $j.What, $flag)
     }
-    $phaseTxt = if ($ns.Phase) { $ns.Phase } else { "$($C.dim)(no now.txt in $StatusDir)$R" }
-    $stale = if ($null -ne $ns.Age -and $ns.Age -gt 3600) { "  $($C.warn)(status not updated for $(Format-Span $ns.Age))$R" } else { '' }
+    # The phase is computed from live data on every frame: the sweeps the farm
+    # is running and the newest line of the milestone log. now.txt only adds
+    # notes, shown with their age, so a stale note never hides what runs.
+    $auto = @()
+    foreach ($rn in $runs) {
+        $t = [int](($rn.Shards | Measure-Object Total -Sum).Sum); $d = [int](($rn.Shards | Measure-Object Done -Sum).Sum); $f = [int](($rn.Shards | Measure-Object Fail -Sum).Sum)
+        $fc = if ($f) { $C.bad } else { $C.ok }
+        $st2 = if ($rn.Finished) { "$($C.ok)finished$R" } else { "$($C.acc)running$R  ETA $(Format-Span $rn.Eta) (~$($now.AddSeconds($rn.Eta).ToString('HH:mm')))" }
+        $auto += "$B$($rn.Id)$R [$($rn.Mode)] $st2  $d/$t done  $fc$f fail$R"
+    }
+    if (-not $auto.Count) { $auto += "$($C.dim)no sweep running$R" }
+    $lastEv = ''
+    if ($MilestoneLog -and (Test-Path $MilestoneLog)) {
+        $ll = @((Read-Shared $MilestoneLog) -split "`r?`n" | Where-Object { $_ }) | Select-Object -Last 1
+        $mAge = ($now - (Get-Item $MilestoneLog).LastWriteTime).TotalSeconds
+        if ($ll) { $lastEv = "$($C.dim)last event$R $ll  $($C.dim)($(Format-Span $mAge) ago)$R" }
+    }
+    $phaseTxt = ($auto -join "$($C.dim)   |   $R")
+    $noteAge = if ($null -ne $ns.Age) { Format-Span $ns.Age } else { '' }
+    $noteRows = @(@($ns.Phase) + @($ns.Notes) | Where-Object { $_ } | ForEach-Object { "$($C.dim)note ($noteAge old)$R $_" })
+    $stale = ''
     if ($runs.Count -eq 0) {
-        $body = @("$($C.dim)phase$R  $B$phaseTxt$R$stale", '') + $(if ($jobRows.Count) { $jobRows } else { @("$($C.dim)no active jobs$R") }) + @('', "$($C.dim)VMs$R  $vmLine", "$($C.dim)No sweep is running. A sweep started with Invoke-ShardedSweep.ps1 shows up here by itself.$R")
+        $body = @("$($C.dim)phase$R  $phaseTxt", $lastEv) + $noteRows + @('') + $(if ($jobRows.Count) { $jobRows } else { @("$($C.dim)no active jobs$R") }) + @('', "$($C.dim)VMs$R  $vmLine", "$($C.dim)No sweep is running. A sweep started with Invoke-ShardedSweep.ps1 shows up here by itself.$R")
         $lines.AddRange([string[]](Box 'NOW' $body $W ($body.Count + 2)))
     } else {
-        $nowBody = @("$($C.dim)phase$R  $B$phaseTxt$R$stale") + @($jobRows | Select-Object -First 3) + @("$($C.dim)VMs$R  $vmLine")
+        $nowBody = @("$($C.dim)phase$R  $phaseTxt", $lastEv) + @($noteRows | Select-Object -First 2) + @($jobRows | Select-Object -First 3) + @("$($C.dim)VMs$R  $vmLine")
         $lines.AddRange([string[]](Box 'NOW' $nowBody $W ($nowBody.Count + 2)))
         $run = $runs[$runSel]
         $sum = { param($p) [int](($run.Shards | Measure-Object $p -Sum).Sum) }
