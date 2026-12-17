@@ -76,7 +76,7 @@ if ($msg -match "0") {
 # renumbers an existing window; it only sets where a NEW window's index starts
 # (the first free index from base-index up).
 foreach ($bi in 1, 2) {
-    Write-Test "Set base-index to $bi: the existing window keeps index 0, a new window gets $bi"
+    Write-Test "Set base-index to $($bi): the existing window keeps index 0, a new window gets $bi"
     & $PSMUX set-option -t $SESSION_NAME base-index $bi 2>&1
     if (Wait-ForOption -Session $SESSION_NAME -Binary $PSMUX -Pattern "base-index $bi") {
         $msg = ((& $PSMUX display-message -t $SESSION_NAME -p "#I" 2>&1) -join " ").Trim()
