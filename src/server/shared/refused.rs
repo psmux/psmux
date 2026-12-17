@@ -28,7 +28,6 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::ShowWindowOptions(..) => "show-window-options",
         CtrlReq::ShowPromptHistory(..) => "show-prompt-history",
         CtrlReq::ClearPromptHistory => "clear-prompt-history",
-        CtrlReq::RunCommand(..) => "run-command",
         // Not the user's doing: internal or bookkeeping requests.
         CtrlReq::ClaimSession(..)
         | CtrlReq::ClaimPrepare(..)

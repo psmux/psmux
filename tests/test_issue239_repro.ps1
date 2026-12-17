@@ -131,6 +131,24 @@ Cleanup -Sessions @("test239_pred")
 $confPred = "$env:TEMP\psmux_test239_pred.conf"
 "set -g allow-predictions on" | Set-Content -Path $confPred -Encoding UTF8
 
+# The config is read when the server starts (tmux). In shared server mode
+# (#798) test239_nopred's server is the one server of the namespace, so a
+# second new-session would not read $confPred: end that session first, which
+# ends the server, and test239_pred starts a fresh one with its config. A
+# server that other sessions keep alive cannot be restarted from here: then
+# the rest is skipped with a visible line.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Cleanup -Sessions @("test239_nopred")
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    do { Start-Sleep -Milliseconds 250; & $PSMUX ls 2>&1 | Out-Null } while ($LASTEXITCODE -eq 0 -and $sw.ElapsedMilliseconds -lt 10000)
+    if ($LASTEXITCODE -eq 0) {
+        $held = (& $PSMUX ls 2>&1 | Out-String).Trim()
+        Write-Host "  [SKIP] tests B to F: the shared server of this namespace holds other sessions, so a new config cannot be read (#798): $held" -ForegroundColor Yellow
+        Write-Host "`n=== RESULTS: $($script:TestsPassed) passed, $($script:TestsFailed) failed ===" -ForegroundColor Cyan
+        exit $script:TestsFailed
+    }
+}
+
 $env:PSMUX_CONFIG_FILE = $confPred
 & $PSMUX new-session -d -s test239_pred
 $env:PSMUX_CONFIG_FILE = $null

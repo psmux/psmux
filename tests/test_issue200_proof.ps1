@@ -24,7 +24,11 @@ function SessionAlive($s) {
     catch { return $false }
 }
 
-function Kill($s) {
+# Not named Kill: PowerShell runs the built in alias kill (Stop-Process)
+# before a function of the same name, so the cleanup never ran and the three
+# sessions outlived the suite (in shared server mode they kept the default
+# namespace's server alive for the suites after it).
+function Stop-ProofSession($s) {
     $pf = "$psmuxDir\$s.port"; $kf = "$psmuxDir\$s.key"
     if (Test-Path $pf) {
         try {
@@ -51,7 +55,7 @@ $tcpSess = "proof200_tcp"
 $bindSess = "proof200_bind"
 
 # Cleanup
-Kill $main; Kill $tcpSess; Kill $bindSess
+Stop-ProofSession $main; Stop-ProofSession $tcpSess; Stop-ProofSession $bindSess
 Start-Sleep -Milliseconds 300
 
 # Create main session
@@ -107,7 +111,7 @@ Result "Duplicate: correctly rejected" ($dupResp -match "duplicate session") "Go
 
 # Cleanup
 Write-Host "`nCleaning up..." -ForegroundColor Yellow
-Kill $main; Kill $tcpSess; Kill $bindSess
+Stop-ProofSession $main; Stop-ProofSession $tcpSess; Stop-ProofSession $bindSess
 Start-Sleep -Milliseconds 500
 
 Write-Host "`n=== RESULTS ===" -ForegroundColor Cyan

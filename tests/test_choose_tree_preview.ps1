@@ -247,7 +247,15 @@ Start-Sleep -Seconds 2
 & $PSMUX has-session -t "ctp_cfg" 2>$null
 if ($LASTEXITCODE -eq 0) {
     $v = Get-OptionValue "choose-tree-preview" "ctp_cfg"
-    if ($v -eq "off") { Write-Pass "Fresh session starts with default 'off'" }
+    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+        # Shared server mode (#798): both sessions live in one server, so a
+        # global option is the server's, as in tmux: the fresh session sees
+        # the value the earlier tests set with set -g on the first session.
+        $g = Get-OptionValue "choose-tree-preview" $SESSION
+        if ($v -eq $g) { Write-Pass "Fresh session in the shared server sees the server's global value '$g' (tmux)" }
+        else { Write-Fail "Fresh session in the shared server expected the global '$g', got '$v'" }
+    }
+    elseif ($v -eq "off") { Write-Pass "Fresh session starts with default 'off'" }
     else { Write-Fail "Fresh session expected 'off', got '$v'" }
     & $PSMUX set -g choose-tree-preview on -t "ctp_cfg" 2>&1 | Out-Null
     $v = Get-OptionValue "choose-tree-preview" "ctp_cfg"

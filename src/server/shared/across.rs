@@ -401,6 +401,32 @@ fn refuse(sessions: &mut BTreeMap<usize, Session>, sid: usize, req: CtrlReq, nam
     }
 }
 
+/// True when a join-pane's `-t` names a floating pane of `app`: by `%id`, or
+/// by the index list-panes shows it at (after the window's tiled panes).
+pub(crate) fn join_target_is_float(app: &AppState, dst: &TempTarget) -> bool {
+    let Some(p) = dst.pane else { return false };
+    if dst.pane_is_id {
+        return app.windows.iter().any(|w| w.floating.iter().any(|f| f.id == p));
+    }
+    let pos = if let Some(w) = dst.win {
+        if dst.win_is_id { app.windows.iter().position(|x| x.id == w) } else { app.win_pos(w) }
+    } else if let Some(ref n) = dst.win_name {
+        app.windows.iter().position(|x| x.name == *n)
+    } else {
+        Some(app.active_idx)
+    };
+    let Some(win) = pos.and_then(|pos| app.windows.get(pos).map(|w| (pos, w))) else { return false };
+    let (pos, win) = win;
+    float_slot(p, app.pane_base_index_of(pos), crate::tree::pane_paths(&win.root).len(), win.floating.len())
+}
+
+/// Whether pane index `p` (as #{pane_index} shows it, `base` being
+/// pane-base-index) is one of a window's `floats` floating panes, which
+/// list-panes numbers after its `tiled` tiled panes.
+pub(crate) fn float_slot(p: usize, base: usize, tiled: usize, floats: usize) -> bool {
+    p.checked_sub(base).is_some_and(|i| i >= tiled && i < tiled + floats)
+}
+
 /// The request with both ends made local, to run in the one session (or
 /// group) that holds both.
 fn localized(req: CtrlReq) -> CtrlReq {
@@ -534,6 +560,20 @@ pub(super) fn move_across(
             ended.push((home, "panic"));
         }
         return None;
+    }
+
+    // A join into a floating pane of another session is refused before
+    // anything moves, with the default mode's cross session check's message
+    // (cross_session::validate_join_target, #868); the copied arm only knows
+    // tiled panes and answered "can't find pane".
+    if let CtrlReq::JoinPane { dst, .. } = &req {
+        let held = super::lend(sessions, groups, home);
+        let float = sessions.get(&home).is_some_and(|s| join_target_is_float(&s.app, dst));
+        super::unlend(sessions, home, held);
+        if float {
+            refuse(sessions, sid, req, name, "size or position can't split a floating pane".to_string());
+            return None;
+        }
     }
 
     // Find the source in away (with its group's windows, when grouped).

@@ -319,6 +319,12 @@ Test-Assert "respawnw alias accepted" ($rwAliasExitCode -eq 0 -or $rwAliasExitCo
 # ============================================================
 Write-Host "`n[Test Group 14] link-window / unlink-window" -ForegroundColor Magenta
 
+# Shared server mode (#798) refuses link-window and unlink-window by design
+# (refused.rs answers `unknown command`), so the group is skipped there with
+# a visible line.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Host "  [SKIP] link-window, linkw, unlink-window, unlinkw: refused in shared server mode (#798)" -ForegroundColor Yellow
+} else {
 # Test 14.1: link-window accepted (compat stub)
 $lwResult = & $exe -t test-cli link-window 2>&1
 $lwErr = ($lwResult | Out-String)
@@ -338,6 +344,8 @@ Test-Assert "unlink-window accepted" (-not ($ulwErr -match 'unknown command')) "
 $ulwAliasResult = & $exe -t test-cli unlinkw 2>&1
 $ulwAliasErr = ($ulwAliasResult | Out-String)
 Test-Assert "unlinkw alias accepted" (-not ($ulwAliasErr -match 'unknown command')) "Got: '$ulwAliasErr'"
+
+}
 
 # ============================================================
 # TEST GROUP 15: Alias consistency check (pmux and tmux binaries)

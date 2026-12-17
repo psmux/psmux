@@ -14,6 +14,9 @@ $script:TestsPassed = 0
 $script:TestsFailed = 0
 function Write-Pass($msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:TestsPassed++ }
 function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:TestsFailed++ }
+# Shared server mode (#798) refuses unlink-window by design (refused.rs), so
+# its rows are skipped there with a visible line.
+$script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
 
 Write-Host "psmux: $PSMUX ($(& $PSMUX -V))"
 $ns = 'clibw_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -44,7 +47,8 @@ try {
         Run "rename-window -t $t" @('rename-window', '-t', $t, 'RN') 'w0* w1 RN w3'
         Run "select-window -t $t" @('select-window', '-t', $t) 'w0 w1 w2* w3'
         Run "kill-window -t $t" @('kill-window', '-t', $t) 'w0* w1 w3'
-        Run "unlink-window -k -t $t" @('unlink-window', '-k', '-t', $t) 'w0* w1 w3'
+        if ($script:SharedMode) { Write-Host "  [SKIP] unlink-window -k -t ${t}: unlink-window is refused in shared server mode (#798)" -ForegroundColor Yellow }
+        else { Run "unlink-window -k -t $t" @('unlink-window', '-k', '-t', $t) 'w0* w1 w3' }
         Run "swap-window -s :w1 -t $t" @('swap-window', '-s', ':w1', '-t', $t) 'w0* w2 w1 w3'
         Run "display-message -t $t" @('display-message', '-t', $t, '-p', '#{window_name}') 'w0* w1 w2 w3' 'w2'
         Run "kill-pane -t $t" @('kill-pane', '-t', $t) 'w0* w1 w3'

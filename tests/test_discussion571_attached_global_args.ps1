@@ -46,9 +46,15 @@ else { Write-Fail "expected d571a, got '$name'" }
 Write-Host "[Test 4] -f<path> (attached) applies config" -ForegroundColor Yellow
 $conf = "$env:TEMP\d571.conf"
 "set -g escape-time 4321" | Set-Content -Path $conf -Encoding UTF8
-& $PSMUX "-L$NS" "-f$conf" new-session -d -s d571f 2>&1 | Out-Null
+# tmux reads -f when the server starts. In shared server mode (#798) the
+# namespace's one server is already running (d571a), so the session goes to a
+# namespace of its own there, where this new-session starts the server; the
+# default mode starts a server for d571f in $NS as before.
+$NSF = if ($env:PSMUX_SERVER_MODE -eq 'shared') { "${NS}f" } else { $NS }
+& $PSMUX "-L$NSF" "-f$conf" new-session -d -s d571f 2>&1 | Out-Null
 Start-Sleep -Seconds 3
-$et = (& $PSMUX -L $NS show-options -g -v escape-time -t d571f 2>&1 | Out-String).Trim()
+$et = (& $PSMUX -L $NSF show-options -g -v escape-time -t d571f 2>&1 | Out-String).Trim()
+if ($NSF -ne $NS) { & $PSMUX -L $NSF kill-server 2>&1 | Out-Null }
 if ($et -eq "4321") { Write-Pass "escape-time=4321 from attached -f config" }
 else { Write-Fail "expected 4321, got '$et'" }
 

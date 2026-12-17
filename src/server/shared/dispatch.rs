@@ -3138,6 +3138,38 @@ pub(crate) fn dispatch(
                     };
                     if let Some(r) = resp { let _ = r.send(reply); }
                 }
+                // shared (r27-shC): psmux's run-command, a line run through the
+                // path a binding and the prompt take (execute_command_string),
+                // as run_server's arm (server/mod.rs RunCommand at d112df9e)
+                // does. It was refused, so `run-command new-session -d -s x`
+                // made nothing (test_issue200_new_session, test_issue200_proof)
+                // and kill-session -C, which the protocol handler sends as one,
+                // got no answer. A command the shared server does not run is
+                // refused as a menu item naming it is; new-session is served
+                // here, by execute_command_string's shared start
+                // (queue_loop_start). Its server wide writes reach every
+                // session, as a line's do.
+                CtrlReq::RunCommand(cmd, resp) => {
+                    let aliases = crate::command_alias::read(&lp.aliases);
+                    let refused = super::router::first_unsupported_aliased(&cmd, |n| aliases.get(n))
+                        .filter(|name| !matches!(crate::cli::full_command_name(name).unwrap_or(name.as_str()), "new-session"));
+                    let reply = match refused {
+                        Some(name) => format!("error: {}", super::refused::message(&name)),
+                        None => {
+                            let reply = match execute_command_string(&mut app, &cmd) {
+                                Ok(()) => "OK".to_string(),
+                                Err(e) => format!("error: {}", e),
+                            };
+                            let writes = super::router::global_writes(&cmd);
+                            if !writes.is_empty() {
+                                super::server::spread_writes_then(app.session_id, writes, || {});
+                            }
+                            reply
+                        }
+                    };
+                    state_dirty = true;
+                    let _ = resp.send(reply);
+                }
                 // copied from server/mod.rs run_server (line 8474 at d553d6c8)
                 CtrlReq::ConfirmRespond(yes) => {
                     if let Mode::ConfirmMode { ref command, .. } = app.mode {
