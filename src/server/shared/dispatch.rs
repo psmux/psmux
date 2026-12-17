@@ -76,6 +76,11 @@ pub(crate) fn dispatch(
         if let Some(name) = super::moves::cross_session_name(app, &req) {
             app.status_message = Some((super::refused::message(name), Instant::now(), None));
             state_dirty = true;
+            // r27: link-window's reply carries the refusal, so a one shot
+            // `link-window -s B:0` exits 1 with it instead of 0 with nothing.
+            if let CtrlReq::LinkWindowReq { resp, .. } = req {
+                let _ = resp.send(Err(super::refused::message(name)));
+            }
             continue;
         }
         // #232 follow up, as run_server: a query (list-sessions, show-options,
