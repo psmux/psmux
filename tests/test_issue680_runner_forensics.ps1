@@ -135,8 +135,17 @@ if (-not (Wait-File (Join-Path $rd 'standin.pid') 45)) {
     $wdLog = Join-Path $rd 'watchdog.log'
     if (Wait-File $wdLog 25) {
         $wl = Get-Content $wdLog -Raw
-        if ($wl -match 'inJob=False') { Write-Pass "1.9: the watchdog is outside every job the runner is in" }
-        else { Write-Fail "1.9: the watchdog is inside a job, so it dies with the run it is meant to describe" }
+        # Outside means not in the runner's own job, and in no job that kills
+        # on close. Not "in no job at all": on Windows 11 26300 every desktop
+        # process and every Win32_Process.Create child sits in one session wide
+        # job that only allows breakaway, and a runner started from the desktop
+        # is in it too, below its own job.
+        $idl = if (Test-Path $idFile) { Get-Content $idFile -Raw } else { '' }
+        $notInRunnerJob = $idl -match 'watchdog pid=\d+ .*inRunnerJob=False'
+        $noKill = $wl -match 'killsOnClose=False'
+        if ($notInRunnerJob -and $noKill) { Write-Pass "1.9: the watchdog is outside the runner's job and in no job that kills on close" }
+        elseif (-not $notInRunnerJob) { Write-Fail "1.9: the watchdog is inside the runner's own job, so it dies with the run it is meant to describe" }
+        else { Write-Fail "1.9: the watchdog is in a job that kills on close (or its job could not be read), so it can die with the run it is meant to describe" }
     } else { Write-Fail "1.9: the watchdog never started" }
 
     # Now take the runner away without an end marker, which is the incident.

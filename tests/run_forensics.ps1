@@ -105,6 +105,25 @@ public static class PsmuxForensics {
     [StructLayout(LayoutKind.Sequential)]
     struct EXT { public BASIC Basic; public IOC Io; public UIntPtr p1, p2, p3, p4; }
 
+    // Pids in this process's job (JOBOBJECT_BASIC_PROCESS_ID_LIST, the
+    // innermost job and every job nested in it), or null.
+    public static long[] JobPids() {
+        for (int n = 256; n <= 65536; n *= 4) {
+            int len = 8 + IntPtr.Size * n;
+            IntPtr b = Marshal.AllocHGlobal(len);
+            try {
+                if (QueryInformationJobObject(IntPtr.Zero, 3, b, (uint)len, IntPtr.Zero)) {
+                    int listed = Marshal.ReadInt32(b, 4);
+                    var ids = new long[listed];
+                    for (int i = 0; i < listed; i++) { ids[i] = Marshal.ReadIntPtr(b, 8 + IntPtr.Size * i).ToInt64(); }
+                    return ids;
+                }
+                if (Marshal.GetLastWin32Error() != 234) { return null; }
+            } finally { Marshal.FreeHGlobal(b); }
+        }
+        return null;
+    }
+
     public static bool InJob() {
         bool r;
         if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out r)) { return false; }
@@ -517,7 +536,20 @@ public static class PsmuxDetach {
     if ($wpid -gt 0) {
         $script:ForensicWatchdog = $wpid
         if ($script:AuditOwnPids -is [hashtable]) { $script:AuditOwnPids[$wpid] = $true }
-        Write-Forensic ("watchdog pid={0} outsideOurJobs={1} via {2}" -f $wpid, $outsideJob, $how) $script:ForensicIdentity
+        # Measured, not assumed from the launch path: is the watchdog in the
+        # runner's own (innermost) job? The job it lands in instead may be a
+        # larger one that holds the runner too, as the session wide job of
+        # Windows 11 26300 does; whether THAT one kills on close is for the
+        # watchdog to read (its killsOnClose).
+        $inRunnerJob = '<unknown>'
+        try {
+            if (-not [PsmuxForensics]::InJob()) { $inRunnerJob = $false }
+            else {
+                $ids = [PsmuxForensics]::JobPids()
+                if ($null -ne $ids) { $inRunnerJob = ($ids -contains [long]$wpid) }
+            }
+        } catch { }
+        Write-Forensic ("watchdog pid={0} outsideOurJobs={1} inRunnerJob={2} via {3}" -f $wpid, $outsideJob, $inRunnerJob, $how) $script:ForensicIdentity
         Write-Host ("  Runner watchdog pid {0} ({1})" -f $wpid, $how) -ForegroundColor DarkGray
     } else {
         Write-Forensic "watchdog NOT started: every launch path was refused" $script:ForensicIdentity

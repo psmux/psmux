@@ -64,7 +64,21 @@ function Test-Anchor {
 # Whether this watchdog actually got out of the runner's job. If it did not, it
 # will die with the run and record nothing, and the run needs to know that in
 # advance rather than discover it in the silence afterwards.
+#
+# Being in A job is not the same as being in the runner's. On Windows 11 26300
+# every process of the desktop session, explorer and sihost included, and
+# anything Win32_Process.Create starts, sits in one session wide job whose only
+# limits are BREAKAWAY_OK and SILENT_BREAKAWAY_OK (measured 2026-12-17; on
+# Windows 10 19045 none of them is in a job). A runner started from the desktop
+# is in it as well, below its own job. So the watchdog also reads its own job:
+# whether it kills on close, and the processes in it. Whether the watchdog is in
+# the runner's own job is measured by the runner (inRunnerJob in
+# runner_identity.log). With nested jobs only the innermost one is visible
+# here, the same limit run_forensics.ps1 notes for the runner.
 $inJob = '<unknown>'
+$jobFlags = '<unknown>'
+$jobCount = -1
+$runnerInJob = '<unknown>'
 try {
     if (-not ('WdJob' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -73,12 +87,56 @@ using System.Runtime.InteropServices;
 public static class WdJob {
     [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr p, IntPtr j, out bool r);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int cls, IntPtr info, int len, IntPtr ret);
     public static bool In() { bool r; IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out r); return r; }
+    // JOBOBJECT_BASIC_LIMIT_INFORMATION.LimitFlags of this process's job, or -1.
+    public static long Flags() {
+        IntPtr b = Marshal.AllocHGlobal(64);
+        try {
+            if (!QueryInformationJobObject(IntPtr.Zero, 2, b, 64, IntPtr.Zero)) { return -1; }
+            return (uint)Marshal.ReadInt32(b, 16);
+        } finally { Marshal.FreeHGlobal(b); }
+    }
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST of this process's job, or null.
+    public static long[] Pids() {
+        for (int n = 256; n <= 65536; n *= 4) {
+            int len = 8 + IntPtr.Size * n;
+            IntPtr b = Marshal.AllocHGlobal(len);
+            try {
+                if (QueryInformationJobObject(IntPtr.Zero, 3, b, len, IntPtr.Zero)) {
+                    int listed = Marshal.ReadInt32(b, 4);
+                    var ids = new long[listed];
+                    for (int i = 0; i < listed; i++) { ids[i] = Marshal.ReadIntPtr(b, 8 + IntPtr.Size * i).ToInt64(); }
+                    return ids;
+                }
+                if (Marshal.GetLastWin32Error() != 234) { return null; }
+            } finally { Marshal.FreeHGlobal(b); }
+        }
+        return null;
+    }
 }
 '@ -ErrorAction Stop
     }
     $inJob = [WdJob]::In()
+    if ($inJob -eq $true) {
+        $f = [WdJob]::Flags()
+        if ($f -ge 0) {
+            $jobFlags = '0x{0:X8}' -f $f
+            if ($f -band 0x2000) { $jobFlags += ' KILL_ON_JOB_CLOSE' }
+            if ($f -band 0x0800) { $jobFlags += ' BREAKAWAY_OK' }
+            if ($f -band 0x1000) { $jobFlags += ' SILENT_BREAKAWAY_OK' }
+        }
+        $ids = [WdJob]::Pids()
+        if ($null -ne $ids) {
+            $jobCount = $ids.Count
+            $runnerInJob = ($ids -contains [long]$RunnerPid)
+        }
+    }
 } catch { }
+$killsOnClose = if ($inJob -eq $false) { $false }
+                elseif ($inJob -eq $true -and $jobFlags -ne '<unknown>') { $jobFlags -match 'KILL_ON_JOB_CLOSE' }
+                else { '<unknown>' }
 
 $parent = '<unknown>'
 try {
@@ -93,6 +151,10 @@ try {
 W "===== watchdog start ====="
 W "watchdog pid=$PID parent=$parent inJob=$inJob watching runner pid=$RunnerPid ticks=$RunnerTicks"
 if ($inJob -eq $true) {
+    W "watchdog job limitFlags=$jobFlags processes=$jobCount runnerInJob=$runnerInJob"
+}
+W "watchdog killsOnClose=$killsOnClose"
+if ($killsOnClose -ne $false) {
     W "watchdog WARNING this watchdog is itself inside a job object; if that job is what ends the run, this witness dies with it"
 }
 
@@ -156,7 +218,7 @@ while ($true) {
     W ("runner pid={0} last seen alive {1}, missing by {2}; death falls in a window of about {3:F1}s" -f `
         $RunnerPid, $lastRunnerSeen.ToString('yyyy-MM-dd HH:mm:ss.fff'),
         $now.ToString('yyyy-MM-dd HH:mm:ss.fff'), ($now - $lastRunnerSeen).TotalSeconds) $snapshot
-    W ("watchdog pid={0} parent={1} inJob={2}" -f $PID, $parent, $inJob) $snapshot
+    W ("watchdog pid={0} parent={1} inJob={2} killsOnClose={3}" -f $PID, $parent, $inJob, $killsOnClose) $snapshot
 
     # WHICH of the chain went. This is the line that picks the explanation.
     foreach ($a in $anchors) {
