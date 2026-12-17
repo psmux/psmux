@@ -156,6 +156,12 @@ else { Write-Fail "config value ignored: show says '$fromConf', expected 'repeat
 
 # An out of range config value must be reported, not silently stored.
 $SC2 = "t606c2"
+# Shared server mode (#798): session $SC keeps the namespace's one server
+# running, and a running server never reads another config, as in tmux
+# (server-client.c:2918). This boot runs in a -L namespace of its own there;
+# Part D goes back to $SC's.
+$sockA = $SOCK
+if ($env:PSMUX_SERVER_MODE -eq 'shared') { $SOCK = "${sockA}c" }
 $badConf = Join-Path $TMP "repeat_bad.conf"
 "set-option -g repeat-time 9000000" | Set-Content -Path $badConf -Encoding ASCII
 Kill-Sess $SC2
@@ -173,6 +179,7 @@ if (($bootOut2 + $warn2) -match 'value is too large: 9000000') {
 if ($val2 -eq "repeat-time 500") { Write-Pass "out-of-range config value left the default in place" }
 else { Write-Fail "out-of-range config value was stored: '$val2'" }
 Kill-Sess $SC2
+if ($SOCK -ne $sockA) { & $PSMUX -L $SOCK kill-server 2>&1 | Out-Null; $SOCK = $sockA }
 
 # ---------------------------------------------------------------------------
 # Part D: source-file at runtime

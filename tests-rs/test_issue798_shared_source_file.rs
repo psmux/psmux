@@ -13,8 +13,8 @@ fn source_file_is_a_command_the_shared_server_runs() {
     }
     // a refused command later in the line still refuses the line
     assert_eq!(
-        router::first_unsupported("source-file x.conf ; link-window"),
-        Some("link-window".to_string())
+        router::first_unsupported("source-file x.conf ; lock-server"),
+        Some("lock-server".to_string())
     );
 }
 
@@ -39,8 +39,8 @@ fn a_source_jobs_header_lines_are_read_as_its_opening() {
     assert_eq!(router::parse_opening(b"AUTH k\nSOURCE-JOB\n"), Opening::Undecided);
     assert_eq!(router::parse_opening(b"AUTH k\nSOURCE-JOB\nCURRENT-FILE f\n"), Opening::Undecided);
     // a refused command behind the header is still seen and refused
-    match router::parse_opening(b"AUTH k\nSOURCE-JOB\nCURRENT-FILE f\nlink-window\n") {
-        Opening::Command { line, .. } => assert_eq!(router::first_unsupported(&line), Some("link-window".into())),
+    match router::parse_opening(b"AUTH k\nSOURCE-JOB\nCURRENT-FILE f\nlock-server\n") {
+        Opening::Command { line, .. } => assert_eq!(router::first_unsupported(&line), Some("lock-server".into())),
         other => panic!("{other:?}"),
     }
     // the header never makes a PERSISTENT or CONTROL opening
@@ -117,9 +117,10 @@ fn outside_the_shared_server_a_parse_notes_nothing() {
 /// Every command of the catalog (`list-commands`) the router still refuses as
 /// a line on a session's listener. Kept equal to section 11 of
 /// docs/design/multi-session-server.md and to the gap list of
-/// tests/test_issue798_shared_command_sweep.ps1. `new-pane` (a psmux command
-/// outside tmux's catalog) is served since r27. attach-session, new-session and
-/// start-server are the CLI's own; lock-client, lock-server, lock-session
+/// tests/test_issue798_shared_command_sweep.ps1. Since r27 `new-pane` (a psmux
+/// command outside tmux's catalog), new-session, link-window and unlink-window
+/// are served on a listener. attach-session and start-server are the CLI's
+/// own; lock-client, lock-server, lock-session
 /// and suspend-client are answered by the CLI before any line
 /// is sent, and the prompt history commands are unknown on the default
 /// mode's listener too.
@@ -134,10 +135,9 @@ fn the_commands_still_refused_are_the_documented_ones() {
         refused,
         vec![
             "attach-session", "clear-prompt-history",
-            "link-window",
-            "lock-client", "lock-server", "lock-session", "new-session",
+            "lock-client", "lock-server", "lock-session",
             "show-prompt-history", "start-server",
-            "suspend-client", "unlink-window",
+            "suspend-client",
         ]
     );
     // an alias is refused or served with its command

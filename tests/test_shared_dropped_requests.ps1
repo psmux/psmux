@@ -3,7 +3,7 @@
 # mode, and prefix ! (break-pane, not run there then) gave no word either.
 # Now the first two run, list-buffers runs as a one shot command, prefix !
 # runs break-pane (served within a session since #798 round 22), and a
-# binding of a command still refused (link-window) says so on the status line.
+# binding of a command still refused (lock-client) says so on the status line.
 #
 # Isolation: a unique -L namespace, a private PSMUX_DATA_DIR, an empty config;
 # cleanup only with `-L <ns> kill-server` and the client window by PID.
@@ -114,15 +114,15 @@ try {
         Start-Sleep -Milliseconds 1200
         $w1 = (P display -p -t A '#{session_windows}') -join ''
         if ([int]$w1 -eq [int]$w0 + 1) { Write-Pass "prefix ! runs break-pane ($w0 -> $w1 windows)" } else { Write-Fail "prefix ! windows $w0 -> $w1" }
-        P bind -n F9 link-window -d | Out-Null
+        P bind -n F9 lock-client | Out-Null
         Start-Sleep -Milliseconds 400
         & $injector $proc.Id "{F9}" | Out-Null
         Start-Sleep -Milliseconds 1200
         $w2 = (P display -p -t A '#{session_windows}') -join ''
         $dump = (P dump-state -t A) -join ''
         $sm = if ($dump -match '"status_message":"([^"]*)"') { $Matches[1] } else { '' }
-        if ($sm -eq 'not supported in shared server mode yet: link-window') { Write-Pass "a binding's link-window says it is not supported yet" } else { Write-Fail "F9 link-window status message: '$sm'" }
-        if ($w1 -eq $w2) { Write-Pass "the refused link-window changed nothing ($w1 windows)" } else { Write-Fail "windows $w1 -> $w2" }
+        if ($sm -eq 'not supported in shared server mode yet: lock-client') { Write-Pass "a binding's lock-client says it is not supported yet" } else { Write-Fail "F9 lock-client status message: '$sm'" }
+        if ($w1 -eq $w2) { Write-Pass "the refused lock-client changed nothing ($w1 windows)" } else { Write-Fail "windows $w1 -> $w2" }
         $dumpB = (P dump-state -t B) -join ''
         if ($dumpB -notmatch 'not supported in shared server mode yet') { Write-Pass "session B is not told" } else { Write-Fail "B got A's message" }
     }

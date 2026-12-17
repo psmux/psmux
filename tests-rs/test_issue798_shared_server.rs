@@ -118,14 +118,14 @@ fn supported_and_unsupported_commands() {
         "has-session", "kill-session", "kill-server", "dump-state", "client-attach", "set", "bind"] {
         assert!(router::is_supported(ok), "{ok}");
     }
-    for no in ["link-window", "unlink-window", "new-session"] {
+    for no in ["lock-server", "suspend-client", "attach-session"] {
         assert!(!router::is_supported(no), "{no}");
     }
     assert_eq!(router::first_unsupported("list-windows -F '#{window_id}'"), None);
-    assert_eq!(router::first_unsupported("link-window -t A"), Some("link-window".into()));
+    assert_eq!(router::first_unsupported("lock-client -t A"), Some("lock-client".into()));
     // Anywhere in a list: tmux parses the whole list before it runs any of it.
     assert_eq!(router::first_unsupported("list-windows ; bogus ; neww"), Some("bogus".into()));
-    assert_eq!(router::first_unsupported("neww \\; unlink-window -t 1"), Some("unlink-window".into()));
+    assert_eq!(router::first_unsupported("neww \\; suspend-client -t 1"), Some("suspend-client".into()));
 }
 
 // #896: the CLI's save-buffer sends show-buffer and writes the reply into the

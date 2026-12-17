@@ -143,13 +143,13 @@ try {
     $r = L A 'if-shell -F "#{==:#{session_name},A}" "set @iff yes"'
     Check ((SOpt A '@iff') -eq 'yes') "-F reads A's formats" "'$r' $(SOpt A '@iff')"
     $before = One list-windows -t '=B' -F '#{window_index}'
-    $r = L A 'if-shell "exit 0" "link-window -s A:0 -t B:7"'
+    $r = L A 'if-shell "exit 0" "lock-server"'
     $after = One list-windows -t '=B' -F '#{window_index}'
-    Check ((Body $r) -match 'unknown command: link-window') "a branch the shared server does not run refuses the line" $r
+    Check ((Body $r) -match 'unknown command: lock-server') "a branch the shared server does not run refuses the line" $r
     Check ($before -eq $after) "and runs nothing" "before=$before after=$after"
-    $r = L A 'if-shell "exit 1" "set @x 1" "unlink-window -t B:0"'
-    Check ((Body $r) -match 'unknown command: unlink-window') "the false branch is checked too" $r
-    $r = L A 'set -g @gbefore 1 ; if-shell "exit 0" "link-window -s A:0 -t B:7"'
+    $r = L A 'if-shell "exit 1" "set @x 1" "lock-server"'
+    Check ((Body $r) -match 'unknown command: lock-server') "the false branch is checked too" $r
+    $r = L A 'set -g @gbefore 1 ; if-shell "exit 0" "lock-server"'
     Check ((Body $r) -match 'unknown command' -and (G B '@gbefore') -ne '1') "a list with such an if-shell is refused as a whole" "'$r' gbefore=$(G B '@gbefore')"
 
     Write-Host "`n-- wait-for --" -ForegroundColor Yellow
@@ -256,7 +256,7 @@ try {
 
     Write-Host "`n-- an attached client: bindings, menus, popups, the prompt --" -ForegroundColor Yellow
     $popK = Join-Path $files 'popK.txt'
-    P bind -n F5 display-menu -T r22menu one a "set -g @menuk yes" two b "link-window -s A:0 -t B:8" | Out-Null
+    P bind -n F5 display-menu -T r22menu one a "set -g @menuk yes" two b "lock-client" | Out-Null
     P bind -n F6 display-popup -E "echo k> $popK" | Out-Null
     P bind -n F7 run-shell "psmux set -g '@bindrun' #{session_name}" | Out-Null
     P bind -n F8 if-shell "exit 0" "set @bindif yes" | Out-Null
@@ -268,7 +268,7 @@ try {
     Check (WaitFor { (G A '@menuk') -eq 'yes' }) "a menu from a binding runs the item picked" "A=$(G A '@menuk') msg=$(Msg A)"
     Check (WaitFor { (G B '@menuk') -eq 'yes' }) "and the item's set -g reaches B" "B=$(G B '@menuk')"
     & $injector $proc.Id "{F5}{SLEEP:600}b" | Out-Null
-    Check (WaitFor { (Msg A) -match 'not supported in shared server mode yet: link-window' }) "an item the shared server does not run says so" (Msg A)
+    Check (WaitFor { (Msg A) -match 'not supported in shared server mode yet: lock-client' }) "an item the shared server does not run says so" (Msg A)
     Check ((One list-windows -t '=B' -F '#{window_index}') -notmatch '8') "and runs nothing" ""
     & $injector $proc.Id "{F6}" | Out-Null
     Check (WaitFor { Test-Path $popK }) "a popup from a binding runs its command" "msg=$(Msg A)"

@@ -29,6 +29,16 @@ function Write-Head($msg) { Write-Host "`n--- $msg ---" -ForegroundColor Yellow 
 function Write-Info($msg) { Write-Host "  [INFO] $msg" -ForegroundColor DarkGray }
 function Check($ok, $pass, $fail) { if ($ok) { Write-Pass $pass } else { Write-Fail $fail } }
 
+# Shared server mode (#798, PSMUX_SERVER_MODE=shared): every check here is about a start-server
+# command list, its held standby or a warm claim.
+# The shared server does not keep a held EMPTY server or a warm standby yet,
+# and the CLI's start-server only starts it (step 3, docs/design/
+# multi-session-server.md, #897 D), so there is nothing to check there yet.
+if ($env:PSMUX_SERVER_MODE -eq 'shared') {
+    Write-Host "  [SKIP] shared server mode: no held empty server, no queued start-server commands yet (#798 step 3, #897 D)" -ForegroundColor DarkYellow
+    exit 0
+}
+
 Write-Host "binary: $PSMUX" -ForegroundColor Cyan
 foreach ($v in 'PSMUX_SESSION_NAME','PSMUX_SESSION','PSMUX_PANE','TMUX','TMUX_PANE','PSMUX_CONFIG_FILE','PSMUX_TARGET_SESSION','PSMUX_TARGET_FULL','PSMUX_ROUTE_WARM','PSMUX_ROUTE_WARM_PIN','PSMUX_NO_WARM') {
     Set-Item -Path "env:$v" -Value $null

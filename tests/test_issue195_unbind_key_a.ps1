@@ -295,7 +295,14 @@ if (-not (Wait-PortFile $SESSION)) {
 Write-Host "`n--- Part E: config-file path (exact issue scenario) ---" -ForegroundColor Magenta
 
 $SESSION_CFG = "gap195cfg"
-& $PSMUX kill-session -t $SESSION_CFG 2>&1 | Out-Null
+# Shared server mode (#798): the namespace's one server is already running
+# (session gap195 above) and reads its config only when it starts, as tmux
+# does (server-client.c:2918), so a later session's config is ignored there.
+# The config arm then runs in a -L namespace of its own.
+$CfgNs = @()
+$CfgBase = $SESSION_CFG
+if ($env:PSMUX_SERVER_MODE -eq 'shared') { $CfgNs = @('-L', "i195cfg$PID"); $CfgBase = "i195cfg${PID}__$SESSION_CFG" }
+& $PSMUX @CfgNs kill-session -t $SESSION_CFG 2>&1 | Out-Null
 Start-Sleep -Milliseconds 400
 Remove-Item "$psmuxDir\$SESSION_CFG.*" -Force -EA SilentlyContinue
 
@@ -314,13 +321,13 @@ bind-key c new-window
 
 Write-Host "`n[Test 9] Config file with unbind-key -a then bind-key leaves only user bindings" -ForegroundColor Yellow
 $env:PSMUX_CONFIG_FILE = $confFile
-& $PSMUX new-session -d -s $SESSION_CFG 2>&1 | Out-Null
+& $PSMUX @CfgNs new-session -d -s $SESSION_CFG 2>&1 | Out-Null
 $env:PSMUX_CONFIG_FILE = $null
-if (-not (Wait-PortFile $SESSION_CFG 12)) {
+if (-not (Wait-PortFile $CfgBase 12)) {
     Write-Fail "Config session '$SESSION_CFG' never started"
 } else {
     Start-Sleep -Milliseconds 800
-    $cfgLines = @(& $PSMUX list-keys -t $SESSION_CFG 2>&1)
+    $cfgLines = @(& $PSMUX @CfgNs list-keys -t $SESSION_CFG 2>&1)
     $cfgPrefixLines = @($cfgLines | Where-Object { $_ -match "-T\s+prefix\b" })
     Write-Host "    Config session prefix bindings: $($cfgPrefixLines.Count)" -ForegroundColor DarkGray
     foreach ($l in $cfgPrefixLines) { Write-Host "      $l" -ForegroundColor DarkGray }
@@ -346,9 +353,10 @@ if (-not (Wait-PortFile $SESSION_CFG 12)) {
         Write-Fail "Config session: 'bind-key c new-window' NOT found in list-keys"
     }
 
-    & $PSMUX kill-session -t $SESSION_CFG 2>&1 | Out-Null
-    Remove-Item "$psmuxDir\$SESSION_CFG.*" -Force -EA SilentlyContinue
+    & $PSMUX @CfgNs kill-session -t $SESSION_CFG 2>&1 | Out-Null
+    Remove-Item "$psmuxDir\$CfgBase.*" -Force -EA SilentlyContinue
 }
+if ($CfgNs.Count) { & $PSMUX @CfgNs kill-server 2>&1 | Out-Null }
 Remove-Item $confFile -Force -EA SilentlyContinue
 
 # ── teardown ──────────────────────────────────────────────────────────────────
