@@ -56,6 +56,11 @@ pub const SUPPORTED: &[&str] = &[
     "move-pane", "movep",
     "move-window", "movew",
     "swap-window", "swapw",
+    // r27: link-window and unlink-window within one session, with the
+    // default mode's arms (copied); a link naming another session stays
+    // refused (`moves::cross_session_name`)
+    "link-window", "linkw",
+    "unlink-window", "unlinkw",
     // input and output
     "send-keys", "send",
     "send-text", "send-key", "send-paste",
@@ -103,6 +108,16 @@ pub const SUPPORTED: &[&str] = &[
     "has-session", "has",
     "kill-session", "kill-ses",
     "kill-server",
+    // r27: a `new-session` line on a session's listener (the startup
+    // config's job, a sourced file, an if-shell branch, a script's TCP
+    // line). The protocol handler's arm runs it as in the default mode: a
+    // detached one shot runs the CLI's `new-session` in this namespace,
+    // which reaches the control listener of this server; any other start
+    // spawns `psmux server -s NAME`, which hands the session to this
+    // server (`forward_server_start`). tmux makes the session in both
+    // (cmd-new-session.c); refused here, a config's `new-session -d -s x`
+    // was `unknown command: new-session` in config-warnings.log.
+    "new-session", "new",
     // round 22: the registry rename (files, port, `ls`), as the default mode
     "rename-session", "rename",
     // options, environment, hooks and key bindings (see `is_global_write`)
@@ -581,3 +596,7 @@ pub fn new_session_args_from_fields(fields: &[(String, String)]) -> NewSessionAr
     }
     a
 }
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_r27_shared_listener_new_session_link.rs"]
+mod tests_r27_shared_listener_new_session_link;

@@ -17,8 +17,6 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::NewFloat { .. } => "new-pane",
         CtrlReq::RespawnWindow(..) => "respawn-window",
         CtrlReq::ResizeWindow(..) => "resize-window",
-        CtrlReq::LinkWindowReq { .. } => "link-window",
-        CtrlReq::UnlinkWindowReq { .. } => "unlink-window",
         CtrlReq::FindWindow(..) => "find-window",
         CtrlReq::SetSessionGroup(..) => "new-session -t",
         CtrlReq::ListClients(..) | CtrlReq::ListClientsFormat(..) => "list-clients",

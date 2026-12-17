@@ -29,36 +29,36 @@ fn an_if_shell_line_is_refused_when_a_branch_is() {
     assert_eq!(router::first_unsupported("if-shell 'exit 0' 'set -g @a 1'"), None);
     assert_eq!(router::first_unsupported("if-shell 'exit 0' 'set -g @a 1' 'set -g @b 1'"), None);
     assert_eq!(
-        router::first_unsupported("if-shell 'exit 0' 'link-window -s A:0'"),
-        Some("link-window".into()),
+        router::first_unsupported("if-shell 'exit 0' 'lock-client -t c'"),
+        Some("lock-client".into()),
         "the true branch"
     );
     assert_eq!(
-        router::first_unsupported("if 'exit 1' 'neww' 'unlink-window'"),
-        Some("unlink-window".into()),
+        router::first_unsupported("if 'exit 1' 'neww' 'suspend-client'"),
+        Some("suspend-client".into()),
         "the false branch, by the alias"
     );
     // a list inside a branch, and a branch's own if-shell
     assert_eq!(
-        router::first_unsupported("if-shell true 'neww ; link-window -s A:0'"),
-        Some("link-window".into())
+        router::first_unsupported("if-shell true 'neww ; lock-client -t c'"),
+        Some("lock-client".into())
     );
     assert_eq!(
-        router::first_unsupported("if-shell true \"if-shell -F 1 'unlink-window'\""),
-        Some("unlink-window".into())
+        router::first_unsupported("if-shell true \"if-shell -F 1 'suspend-client'\""),
+        Some("suspend-client".into())
     );
     // flags, -t and its value are not the condition or a branch
     assert_eq!(router::first_unsupported("if-shell -b -t =A 'exit 0' 'neww'"), None);
     assert_eq!(
-        router::first_unsupported("if-shell -F -t =A 1 'unlink-window'"),
-        Some("unlink-window".into())
+        router::first_unsupported("if-shell -F -t =A 1 'suspend-client'"),
+        Some("suspend-client".into())
     );
     // the condition is a shell command, never a psmux command line
     assert_eq!(router::first_unsupported("if-shell 'link-window' 'neww'"), None);
     // later in a list
     assert_eq!(
-        router::first_unsupported("neww ; if-shell true 'unlink-window'"),
-        Some("unlink-window".into())
+        router::first_unsupported("neww ; if-shell true 'suspend-client'"),
+        Some("suspend-client".into())
     );
 }
 
@@ -79,15 +79,15 @@ fn if_shell_branches_reads_brace_blocks_and_flags() {
 #[test]
 fn a_branch_carried_in_by_an_alias_is_checked() {
     let mut map = HashMap::new();
-    map.insert("sneak".to_string(), "if-shell true 'unlink-window'".to_string());
+    map.insert("sneak".to_string(), "if-shell true 'suspend-client'".to_string());
     map.insert("fine".to_string(), "if-shell true 'neww -d'".to_string());
     let lookup = |n: &str| map.get(n).cloned();
-    assert_eq!(router::first_unsupported_aliased("sneak", lookup), Some("unlink-window".into()));
+    assert_eq!(router::first_unsupported_aliased("sneak", lookup), Some("suspend-client".into()));
     assert_eq!(router::first_unsupported_aliased("fine", lookup), None);
     // and inside a branch, an alias of a refused command
-    map.insert("lw".to_string(), "link-window -d".to_string());
+    map.insert("lw".to_string(), "lock-client -t c".to_string());
     let lookup = |n: &str| map.get(n).cloned();
-    assert_eq!(router::first_unsupported_aliased("if-shell true lw", lookup), Some("link-window".into()));
+    assert_eq!(router::first_unsupported_aliased("if-shell true lw", lookup), Some("lock-client".into()));
 }
 
 #[test]

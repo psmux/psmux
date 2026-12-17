@@ -3774,6 +3774,205 @@ pub(crate) fn dispatch(
                     let _ = resp.send(r);
                     meta_dirty = true;
                 }
+                // copied from run_server (server/mod.rs at d112df9e, the LinkWindowReq
+                // and UnlinkWindowReq arms), r27: link-window and unlink-window within
+                // one session, as the default mode runs them (a linked window there is
+                // a new window marked `linked_from`, named like its source). One whose
+                // -s or -t names another session is refused above
+                // (`moves::cross_session_name`): one window shown by two sessions is
+                // stage 3 (docs/design/multi-session-server.md, "link-window, the plan").
+                // The only change is the PTY system: the dispatcher's own.
+                CtrlReq::LinkWindowReq { ref src, ref dst, detach, kill, after, before, ref resp } => {
+                    // link-window: within a single session, create a linked window
+                    // referencing the source window. Since PTY handles can't be shared
+                    // across windows, this spawns a new shell and marks it as linked.
+                    //
+                    // `-s` and `-t` are RAW specs resolved by the shared #602
+                    // resolver, so a session qualified source (`-s sess:0`)
+                    // reads, and a destination index that no window holds yet
+                    // is a free slot rather than an error
+                    // (CMD_FIND_WINDOW_INDEX, cmd-move-window.c:83). Both used
+                    // to be `trim_start_matches(':').parse::<usize>()`, which
+                    // read neither (#693 item 1).
+                    let resolved = (|| -> Result<(usize, Option<usize>), String> {
+                        // One window shared by two sessions cannot be
+                        // expressed by two servers: refuse it rather than
+                        // link this session's window of the same number.
+                        for spec in [src.as_deref(), dst.as_deref()].into_iter().flatten() {
+                            if let Some(s) = crate::commands::foreign_session_in_spec(&app, spec) {
+                                return Err(crate::commands::cross_session_refusal("link-window", &s));
+                            }
+                        }
+                        let spos = match src.as_deref() {
+                            Some(s) => app.resolve_window_spec(s, false)?.pos()
+                                .ok_or_else(|| format!("can't find window: {}", s))?,
+                            None => app.active_idx,
+                        };
+                        let didx = match dst.as_deref() {
+                            Some(d) => Some(match app.resolve_window_spec(d, true)? {
+                                crate::types::WindowTarget::Pos(p) => app.win_display_index(p),
+                                crate::types::WindowTarget::FreeIndex(i) => i,
+                            }),
+                            None => None,
+                        };
+                        Ok((spos, didx))
+                    })();
+                    match resolved {
+                        Err(msg) => {
+                            app.status_message = Some((format!("link-window: {}", msg), std::time::Instant::now(), None));
+                            let _ = resp.send(Err(msg));
+                        }
+                        Ok((spos, didx)) => {
+                            // -a / -b shuffle the destination up so the link
+                            // lands after / before it (cmd-move-window.c:94).
+                            let mut didx = didx;
+                            if after || before {
+                                if let Some(i) = didx.as_mut() {
+                                    if after { *i += 1; }
+                                    app.shuffle_window_indices_up(*i);
+                                }
+                            }
+                            // No -t index: the first free one from the current
+                            // base-index up (tmux's `-1 - base-index`, #1164).
+                            if didx.is_none() {
+                                didx = Some(app.next_window_index());
+                            }
+                            // -k kills whatever already holds the destination,
+                            // otherwise an occupied index is tmux's
+                            // "index in use: N" at exit 1 (server_link_window).
+                            let occupied = didx.and_then(|i| app.win_pos(i));
+                            // tmux selects the new link when -k removes the
+                            // current window, -d or not (server_link_window,
+                            // server-fn.c: "Force select/redraw if current").
+                            let detach = detach && !(kill && occupied == Some(app.active_idx));
+                            let mut refused = None;
+                            if let Some(pos) = occupied {
+                                if kill {
+                                    crate::copy_mode::remove_keeping_modes(&mut app, |app| {
+                                        let mut win = app.windows.remove(pos);
+                                        kill_all_children(&mut win.root);
+                                        app.on_window_removed(pos);
+                                        // The current window slides down with the
+                                        // ones after the occupant, so -d keeps it.
+                                        if pos < app.active_idx {
+                                            app.active_idx -= 1;
+                                        }
+                                        if app.active_idx >= app.windows.len() && !app.windows.is_empty() {
+                                            app.active_idx = app.windows.len() - 1;
+                                        }
+                                    });
+                                    notify_events.push("window-unlinked");
+                                } else {
+                                    refused = Some(format!("index in use: {}", didx.unwrap_or(0)));
+                                }
+                            }
+                            if let Some(msg) = refused {
+                                app.status_message = Some((format!("link-window: {}", msg), std::time::Instant::now(), None));
+                                let _ = resp.send(Err(msg));
+                            } else {
+                            // The source slid down too when it came after the
+                            // occupant, or the window after it was linked.
+                            let spos = match occupied {
+                                Some(p) if kill && p < spos => spos - 1,
+                                _ => spos,
+                            };
+                            let spos = spos.min(app.windows.len().saturating_sub(1));
+                            let src_id = app.windows[spos].id;
+                            let src_name = app.windows[spos].name.clone();
+                            let prev_active_id = app.windows.get(app.active_idx).map(|w| w.id);
+                            match crate::pane::create_window(&*pty_system, &mut app, None, None, false) {
+                                Ok(()) => {
+                                    let new_idx = app.windows.len() - 1;
+                                    app.windows[new_idx].linked_from = Some(src_id);
+                                    app.windows[new_idx].name = src_name;
+                                    let new_id = app.windows[new_idx].id;
+                                    if let Some(d) = didx {
+                                        if app.window_indices_valid() {
+                                            // d is a display index; place the newly
+                                            // created (active) linked window there.
+                                            app.move_active_window_to_index(d);
+                                        } else if d < new_idx {
+                                            let win = app.windows.remove(new_idx);
+                                            app.windows.insert(d, win);
+                                            if app.active_idx > d && app.active_idx <= new_idx {
+                                                app.active_idx = app.active_idx.saturating_sub(1);
+                                            }
+                                        }
+                                    }
+                                    // Without -d the linked window is selected
+                                    // (tmux passes !dflag to server_link_window);
+                                    // with -d the current window stays put.
+                                    if detach {
+                                        // Back to the window that had the focus,
+                                        // with its own mode: create_window parked it.
+                                        if let Some(p) = prev_active_id
+                                            .and_then(|id| app.windows.iter().position(|w| w.id == id))
+                                        {
+                                            switch_with_copy_save(&mut app, |app| { app.active_idx = p; });
+                                        }
+                                    } else if let Some(p) = app.windows.iter().position(|w| w.id == new_id) {
+                                        if p != app.active_idx {
+                                            app.last_window_idx = app.active_idx;
+                                        }
+                                        app.active_idx = p;
+                                    }
+                                    resize_all_panes(&mut app);
+                                    meta_dirty = true;
+                                    hook_event = Some("window-linked");
+                                    let _ = resp.send(Ok(()));
+                                }
+                                Err(e) => {
+                                    let msg = format!("create window failed: {}", e);
+                                    app.status_message = Some((format!("link-window: {}", msg), std::time::Instant::now(), None));
+                                    let _ = resp.send(Err(msg));
+                                }
+                            }
+                            }
+                        }
+                    }
+                    // Every arm above changes something a client shows (a
+                    // status message on the refusals, the window list on
+                    // success), so one mark here covers them all.
+                    state_dirty = true;
+                }
+                CtrlReq::UnlinkWindowReq { ref target, ref resp } => {
+                    // tmux's unlink branch acts on `target->wl`
+                    // (cmd-kill-window.c:75-83), the window its own `-t` named.
+                    // psmux always removed `app.active_idx` and only looked
+                    // right because the generic temp focus had moved the active
+                    // window onto the target first (#693 item 2).
+                    let resolved = match target.as_deref() {
+                        Some(t) => app.resolve_window_spec(t, false)
+                            .and_then(|w| w.pos().ok_or_else(|| format!("can't find window: {}", t))),
+                        None => Ok(app.active_idx),
+                    };
+                    match resolved {
+                        Err(msg) => {
+                            app.status_message = Some((format!("unlink-window: {}", msg), std::time::Instant::now(), None));
+                            state_dirty = true;
+                            let _ = resp.send(Err(msg));
+                        }
+                        Ok(removed_pos) if app.windows.len() > 1 => {
+                            crate::copy_mode::remove_keeping_modes(&mut app, |app| {
+                                let mut win = app.windows.remove(removed_pos);
+                                kill_all_children(&mut win.root);
+                                app.on_window_removed(removed_pos);
+                                if removed_pos < app.active_idx {
+                                    app.active_idx -= 1;
+                                }
+                                if app.active_idx >= app.windows.len() {
+                                    app.active_idx = app.windows.len() - 1;
+                                }
+                            });
+                            resize_all_panes(&mut app);
+                            meta_dirty = true;
+                            state_dirty = true;
+                            hook_event = Some("window-unlinked");
+                            let _ = resp.send(Ok(()));
+                        }
+                        Ok(_) => { let _ = resp.send(Ok(())); }
+                    }
+                }
                 // copied from run_server (server/mod.rs at 6048ad78, the MoveWindow and
                 // SwapWindow arms), #798 round 22, within the session as above.
                 CtrlReq::MoveWindow { src, dst, detach, kill, renumber, after, before, resp } => {

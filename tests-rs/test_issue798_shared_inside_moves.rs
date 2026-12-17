@@ -24,9 +24,10 @@ fn the_router_serves_the_moves_and_rename_session_by_every_name() {
         assert!(router::is_supported(name), "{name}");
     }
     assert_eq!(router::first_unsupported("break-pane -d ; swap-window -s 1 -t 2 ; rename-session x"), None);
-    // what is left of the family stays refused
+    // r27: link-window and unlink-window within one session are served too
+    // (a link naming another session is refused in dispatch)
     for name in ["link-window", "linkw", "unlink-window", "unlinkw"] {
-        assert!(!router::is_supported(name), "{name}");
+        assert!(router::is_supported(name), "{name}");
     }
 }
 

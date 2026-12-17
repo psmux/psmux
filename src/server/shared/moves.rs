@@ -96,6 +96,9 @@ pub(crate) fn cross_session_name(app: &AppState, req: &CtrlReq) -> Option<&'stat
         }
         CtrlReq::MoveWindow { src, dst, .. } => ("move-window", [src.as_deref(), dst.as_deref()]),
         CtrlReq::SwapWindow { src, dst, .. } => ("swap-window", [src.as_deref(), Some(dst.as_str())]),
+        // r27: link-window within one session is served (the copied arm);
+        // one window shown by two sessions is stage 3.
+        CtrlReq::LinkWindowReq { src, dst, .. } => ("link-window", [src.as_deref(), dst.as_deref()]),
         _ => return None,
     };
     specs

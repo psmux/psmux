@@ -62,10 +62,10 @@ fn every_tmux_alias_of_a_served_command_is_served() {
 
 #[test]
 fn commands_the_shared_server_refuses_stay_refused_under_every_name() {
-    for name in ["link-window", "linkw", "unlink-window", "unlinkw", "attach-session", "attach", "a", "at", "lock-server", "lock"] {
+    for name in ["lock-client", "lockc", "suspend-client", "suspendc", "attach-session", "attach", "a", "at", "lock-server", "lock"] {
         assert!(!is_supported(name), "{name} served");
     }
-    assert_eq!(first_unsupported("show-option -gv x ; linkw -s a:1").as_deref(), Some("linkw"));
+    assert_eq!(first_unsupported("show-option -gv x ; lockc -t c").as_deref(), Some("lockc"));
     assert!(!is_supported("no-such-command"));
 }
 

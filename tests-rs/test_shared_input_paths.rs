@@ -82,5 +82,5 @@ fn the_attached_clients_mouse_lines_are_served_one_shot() {
 
 #[test]
 fn a_command_not_served_is_still_refused() {
-    assert_eq!(router::first_unsupported("link-window -s a:1 -t b:"), Some("link-window".into()));
+    assert_eq!(router::first_unsupported("lock-server ; neww"), Some("lock-server".into()));
 }

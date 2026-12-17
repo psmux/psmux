@@ -54,7 +54,8 @@ pub fn find_session(spec: &str, sessions: &[SessionRef<'_>]) -> Option<usize> {
 /// client commands' a client, new-session's a group, set-buffer's a client,
 /// and move-window, swap-window, swap-pane and link-window may name two
 /// sessions at once: the loop reads both raw ends of their requests
-/// (`server::across`; link-window is still refused). join-pane, move-pane and
+/// (`server::across`; a link-window that names another session is
+/// refused, `moves::cross_session_name`). join-pane, move-pane and
 /// break-pane DO run in the session their `-t` names (round 23): their
 /// handler resolves `-t` in the session it runs in and drops a session part,
 /// so only there is it read right; a `-s` in another session is then the
