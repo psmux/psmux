@@ -242,3 +242,29 @@ fn outside_a_shared_server_the_cli_join_is_left_alone() {
     let ns = format!("r23crossnomarker{}", std::process::id());
     assert_eq!(crate::server::shared::cli_join_in_process(Some(&ns), "x__A", "x__B", "A:0"), None);
 }
+
+// r27-shC (test_issue868_join_target_keeps_pane in shared mode, once floats
+// were served): a cross session join-pane into a floating pane answered
+// "can't find pane: 2" instead of the default mode's float refusal.
+#[test]
+fn a_join_target_index_past_the_tiled_panes_is_a_float() {
+    // two tiled panes and one float: indexes 0, 1 tiled, 2 the float
+    assert!(!float_slot(1, 0, 2, 1));
+    assert!(float_slot(2, 0, 2, 1));
+    assert!(!float_slot(3, 0, 2, 1), "past every pane is a missing pane");
+    // pane-base-index 1: 1, 2 tiled, 3 the float
+    assert!(float_slot(3, 1, 2, 1));
+    assert!(!float_slot(0, 1, 2, 1) && !float_slot(2, 1, 2, 1));
+    // no float: never
+    assert!(!float_slot(2, 0, 2, 0));
+}
+
+#[test]
+fn a_window_without_floats_has_no_float_target() {
+    let app = session("B", &[(0, 1)]);
+    let t = TempTarget { pane: Some(4), pane_is_id: true, ..Default::default() };
+    assert!(!join_target_is_float(&app, &t));
+    let t = TempTarget { win: Some(0), pane: Some(2), ..Default::default() };
+    assert!(!join_target_is_float(&app, &t));
+    assert!(!join_target_is_float(&app, &TempTarget::default()), "no pane named");
+}
