@@ -142,7 +142,8 @@ if ($env:PSMUX_SERVER_MODE -eq 'shared') {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     do { Start-Sleep -Milliseconds 250; & $PSMUX ls 2>&1 | Out-Null } while ($LASTEXITCODE -eq 0 -and $sw.ElapsedMilliseconds -lt 10000)
     if ($LASTEXITCODE -eq 0) {
-        Write-Host "  [SKIP] tests B to F: the shared server of this namespace holds other sessions, so a new config cannot be read (#798)" -ForegroundColor Yellow
+        $held = (& $PSMUX ls 2>&1 | Out-String).Trim()
+        Write-Host "  [SKIP] tests B to F: the shared server of this namespace holds other sessions, so a new config cannot be read (#798): $held" -ForegroundColor Yellow
         Write-Host "`n=== RESULTS: $($script:TestsPassed) passed, $($script:TestsFailed) failed ===" -ForegroundColor Cyan
         exit $script:TestsFailed
     }
