@@ -147,7 +147,7 @@ function Get-Panes { (@(Invoke-Psmux @('list-panes','-a','-t',$SESSION,'-F','#{w
 $script:SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
 # Items 3 to 5 send over the socket when item 1 found one; with item 1
 # skipped they ask the session's own port file here instead.
-if ($script:SharedMode) { $socketOk = (Send-OverSocket "display-message -p ok") -notin @('NO_PORT_FILE','NO_KEY_FILE','AUTH_FAILED') }
+if ($script:SharedMode) { New-Windows3; $socketOk = (Send-OverSocket "display-message -p ok") -notin @('NO_PORT_FILE','NO_KEY_FILE','AUTH_FAILED') }
 if ($script:SharedMode) {
     Write-Host ""
     Write-Skip "items 1 and 2: link-window and unlink-window are refused in shared server mode (#798, docs/design/multi-session-server.md, refused.rs)"
