@@ -170,11 +170,6 @@ if ($new) {
 } else { Write-Fail "display-popup -E --: no probe ran" }
 & $PSMUX -L $NS display-popup -C | Out-Null
 
-# Shared server mode (#798) refuses new-pane (floating panes) by design
-# (refused.rs), so this one is skipped there with a visible line.
-if ($env:PSMUX_SERVER_MODE -eq 'shared') {
-    Write-Host "  [SKIP] new-pane --: new-pane (floating panes) is refused in shared server mode (#798)" -ForegroundColor Yellow
-} else {
 $recsBefore = Records
 & $PSMUX -L $NS new-pane -- (Exe "a'b") @ARGV | Out-Null
 Start-Sleep -Seconds 3
@@ -183,7 +178,6 @@ if ($new) {
     Check (SameArgs (ArgsOf $new.Value) $ARGV) "new-pane --: argv exact" "new-pane --: argv [$((ArgsOf $new.Value) -join '|')]"
     Check ((ParentOf $new.Value) -like "psmux *") "new-pane --: run by the server, no shell" "new-pane --: parent $(ParentOf $new.Value)"
 } else { Write-Fail "new-pane --: no probe ran" }
-}
 
 Write-Head "4. batch scripts"
 & $PSMUX -L $NS new-window -d -t t -n b1 -- (Join-Path (Join-Path $BASE 'a&b') "probe.cmd") @ARGV | Out-Null

@@ -152,13 +152,6 @@ try {
         throw "_render-preview emitted single-line glyphs in spaces mode: $($ordinaryBorders -join '')"
     }
 
-    # Shared server mode (#798) refuses new-pane (floating panes) by design
-    # (refused.rs), so the floating focus half is skipped there with a
-    # visible line; the tiled half above ran in both modes.
-    if ($env:PSMUX_SERVER_MODE -eq 'shared') {
-    Write-Host "[PASS] preview carries pane border settings" -ForegroundColor Green
-    Write-Host "[SKIP] floating focus: new-pane (floating panes) is refused in shared server mode (#798)" -ForegroundColor Yellow
-    } else {
     & $psmux -L $namespace set-option -g pane-border-lines single 2>&1 | Out-Null
     & $psmux -L $namespace new-pane -t $session -E -X 2 -Y 2 -x 8 -y 5 2>&1 | Out-Null
     Wait-Until {
@@ -186,7 +179,6 @@ try {
     }
 
     Write-Host "[PASS] preview carries pane border settings and floating focus" -ForegroundColor Green
-    }
 }
 catch {
     $failed++
