@@ -67,6 +67,11 @@ foreach ($pair in @(@("injector.cs", $injectorExe), @("conread.cs", $conreadExe)
     }
 }
 if (-not ((Test-Path $injectorExe) -and (Test-Path $conreadExe))) { Add-Result "tools compiled" $false ""; exit 1 }
+# The screen is read as UTF-8 on both sides, so the right border is U+2502 on
+# every machine. Without -u conread writes in the ANSI code page, and 932 has two
+# bytes for the border (0x84 0xA0): in a console set to UTF-8 they came back as
+# two characters, and no row matched.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 # ---- the tree ------------------------------------------------------------
 # window 0: one pane, title "first task"
@@ -124,7 +129,7 @@ function Drive([string]$Keys) {
     Start-Sleep -Seconds 4
     & $injectorExe $proc.Id $Keys 2>&1 | Out-Null
     Start-Sleep -Seconds 2
-    $screen = (& $conreadExe $proc.Id 2>&1 | Out-String)
+    $screen = (& $conreadExe $proc.Id -u 2>&1 | Out-String)
     try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}
     Start-Sleep -Milliseconds 900
     return $screen
@@ -136,9 +141,8 @@ function Show-Rows($screen) {
 # have tree glyphs and a (key) lead before it)?
 function Has-Row($screen, $text) {
     foreach ($line in ($screen -split "`r?`n")) {
-        # Drop the chooser's right border glyph (read back as U+2502 or as
-        # U+FFFD, depending on the console code page) and the padding.
-        $t = ($line.TrimEnd() -replace '[^\x20-\x7E]\s*$', '').TrimEnd()
+        # Drop the chooser's right border and the padding.
+        $t = ($line.TrimEnd() -replace '\u2502$', '').TrimEnd()
         if ($t.EndsWith($text)) { return $true }
     }
     return $false
