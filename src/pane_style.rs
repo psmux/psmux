@@ -242,6 +242,11 @@ pub(crate) fn append_frame_json(app: &AppState, buf: &mut String) {
         return;
     }
     let Some(window) = app.windows.get(app.active_idx) else { return };
+    // Every frame expands these, as it does the border labels (layout.rs) and
+    // the status line: the render path, so `#{pane_current_command}` and
+    // `#{pane_current_path}` read the process table the background refresh
+    // keeps and never walk inline, and a `#()` job runs in the background.
+    let _async_fmt = crate::format::AsyncFormatGuard::new();
     let mut out = String::new();
     let mut visit = |pane: &Pane| {
         let get = |name| own_or_window(window, pane, name);

@@ -110,6 +110,13 @@ pub(crate) fn reconcile(app: &mut AppState) {
     // (tty_style_changed). Only looked for once one has been set.
     let mut local: Vec<(usize, Option<Colours>, Option<Colours>)> = Vec::new();
     if app.pane_style_local {
+        // This runs on every server loop iteration and expands every pane's
+        // own style each time: the render path, as `pane_style::
+        // append_frame_json` is, so `#{pane_current_command}` reads the table
+        // the background refresh keeps instead of walking inline, and a `#()`
+        // job never blocks the loop. (The global pair above is expanded only
+        // when it changes, so it stays a one shot expansion.)
+        let _async_fmt = crate::format::AsyncFormatGuard::new();
         for window in &app.windows {
             crate::pane_style::each_pane(&window.root, &mut |pane| {
                 if let Some((style, active)) = crate::pane_style::content_styles(app, window, pane) {
