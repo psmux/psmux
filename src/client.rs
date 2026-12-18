@@ -3945,9 +3945,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
 
     // The chooser search (#1065), tmux's `mtd->search`: `/`, `?` or `C-s`
     // opens a `(search) ` prompt whose text is `chooser_search_prompt` while
-    // it is being typed; Enter makes it `chooser_search`, which `n` and `N`
+    // it is open; Enter makes it `chooser_search`, which `n` and `N`
     // repeat until the chooser closes. Each chooser opens with neither.
-    let mut chooser_search_prompt: Option<String> = None;
+    let mut chooser_search_prompt: Option<crate::chooser_prompt::SearchPrompt> = None;
     let mut chooser_search: Option<String> = None;
     // The name each `tree_all` row is searched by: a session's name and a
     // window's name. A pane row's is empty here, since tmux searches a pane
@@ -5142,6 +5142,27 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     }
                 }
             }
+        }};
+    }
+    // A paste while a chooser is open: its first line goes to the prompt or
+    // the session filter being typed, and with only the list open it goes
+    // nowhere, as a mode over a pane keeps a paste from the pane
+    // (window_pane_paste, window.c:2055 at tag 3.8). False without a chooser.
+    macro_rules! chooser_takes_paste {
+        ($data:expr) => {{
+            let open = tree_chooser || session_chooser || buffer_chooser;
+            if open {
+                if let Some(prompt) = chooser_search_prompt.as_mut() {
+                    prompt.paste($data);
+                } else if session_chooser && session_filter_active {
+                    session_filter.extend(crate::copy_mode::prompt_paste_line($data).chars().take(256 - session_filter.len().min(256)));
+                    session_selected = 0;
+                    session_scroll = 0;
+                    session_num_buffer.clear();
+                }
+                selection_changed = true;
+            }
+            open
         }};
     }
     macro_rules! open_session_chooser {
@@ -6400,38 +6421,40 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             && (tree_chooser || session_chooser || buffer_chooser)
                             && chooser_kill.is_none()
                         {
-                            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                            let alt = key.modifiers.contains(KeyModifiers::ALT);
-                            match key.code {
-                                KeyCode::Esc => {
+                            use crate::chooser_prompt::Outcome;
+                            let text = match key.code {
+                                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                                    || is_altgr_char(c, key.modifiers) => Some(c),
+                                _ => None,
+                            };
+                            // A character right after a paste the prompt has
+                            // taken is the host's copy of it (#290).
+                            let copy_of_paste = text.is_some()
+                                && paste_suppress_until.is_some_and(|t| Instant::now() < t);
+                            let outcome = match chooser_search_prompt.as_mut() {
+                                Some(prompt) if !copy_of_paste => {
+                                    // Remembered, so that the Ctrl+V Release of a
+                                    // paste that came as characters does not bring
+                                    // the clipboard as well (#744).
+                                    if let Some(c) = text {
+                                        paste_gesture.record_char(c);
+                                    }
+                                    prompt.key(key.code, key.modifiers, status_keys_vi, &word_separators,
+                                        || top_paste_buffer(port, &session_key))
+                                }
+                                _ => Outcome::Open,
+                            };
+                            match outcome {
+                                Outcome::Open => {}
+                                Outcome::Cancelled => {
                                     chooser_search_prompt = None;
                                     chooser_search = None;
                                 }
-                                KeyCode::Char(c) if ctrl && !alt && (c.eq_ignore_ascii_case(&'c') || c.eq_ignore_ascii_case(&'g')) => {
+                                Outcome::Search(text) => {
                                     chooser_search_prompt = None;
-                                    chooser_search = None;
+                                    chooser_search = Some(text).filter(|text| !text.is_empty());
+                                    run_chooser_search!(crate::choose_tree::SearchDir::Forward);
                                 }
-                                KeyCode::Enter => {
-                                    let typed = chooser_search_prompt.take().unwrap_or_default();
-                                    if typed.is_empty() {
-                                        chooser_search = None;
-                                    } else {
-                                        chooser_search = Some(typed);
-                                        run_chooser_search!(crate::choose_tree::SearchDir::Forward);
-                                    }
-                                }
-                                KeyCode::Backspace => {
-                                    if let Some(p) = chooser_search_prompt.as_mut() { p.pop(); }
-                                }
-                                KeyCode::Char(c) if ctrl && !alt && c.eq_ignore_ascii_case(&'u') => {
-                                    if let Some(p) = chooser_search_prompt.as_mut() { p.clear(); }
-                                }
-                                KeyCode::Char(c) if !ctrl && !alt && !paste_suppress_until.map_or(false, |t| Instant::now() < t) => {
-                                    if let Some(p) = chooser_search_prompt.as_mut() {
-                                        if p.len() < 256 { p.push(c); }
-                                    }
-                                }
-                                _ => {}
                             }
                             selection_changed = true;
                         }
@@ -7181,7 +7204,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 code if (tree_chooser || session_chooser || buffer_chooser)
                                     && !filter_typing
                                     && crate::choose_tree::opens_search(code, key.modifiers) => {
-                                    chooser_search_prompt = Some(String::new());
+                                    chooser_search_prompt = Some(Default::default());
                                 }
                                 code if (tree_chooser || session_chooser || buffer_chooser)
                                     && !filter_typing
@@ -7213,8 +7236,12 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     session_num_buffer.clear();
                                 }
                                 KeyCode::Char(c) if session_chooser && session_filter_active => {
-                                    if session_filter.len() < 256 {
+                                    // Not the host's copy of a paste the filter
+                                    // has taken, and remembered for the same
+                                    // reason as at the search prompt above.
+                                    if session_filter.len() < 256 && !paste_burst_active {
                                         session_filter.push(c);
+                                        paste_gesture.record_char(c);
                                         session_selected = 0;
                                         session_scroll = 0;
                                         session_num_buffer.clear();
@@ -8185,28 +8212,15 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         // Route paste into the active client-side text overlay
                         // (issue #290) so it does not leak past the command
                         // prompt / rename prompts into the underlying pane.
-                        let consumed = match chooser_search_prompt.as_mut() {
-                            // A chooser's search prompt is a text overlay too
-                            // (#1065): the paste is its text, up to the first
-                            // line end, and never reaches the pane.
-                            Some(p) if tree_chooser || session_chooser || buffer_chooser => {
-                                let line = data.split(['\r', '\n']).next().unwrap_or("");
-                                for c in line.chars().filter(|c| !c.is_control()) {
-                                    if p.len() >= 256 { break; }
-                                    p.push(c);
-                                }
-                                selection_changed = true;
-                                true
-                            }
-                            _ if srv_customize_active => {
-                                cmd_batch.extend(customize_paste_line(&data, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
-                                true
-                            }
-                            _ => route_paste_to_overlay(
+                        let consumed = if srv_customize_active {
+                            cmd_batch.extend(customize_paste_line(&data, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
+                            true
+                        } else {
+                            route_paste_to_overlay(
                                 &data,
                                 command_input, &mut command_buf, command_back,
                                 renaming, &mut rename_buf,
-                            ),
+                            ) || chooser_takes_paste!(&data)
                         };
                         let duplicate = !consumed && paste_event_is_duplicate(&paste_gesture, &data);
                         if duplicate {
@@ -9591,7 +9605,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         &paste_pend,
                         command_input, &mut command_buf, command_back,
                         renaming, &mut rename_buf,
-                    )
+                    ) || chooser_takes_paste!(&paste_pend)
                 };
                 if !consumed {
                     let encoded = base64_encode(&paste_pend);
@@ -9646,7 +9660,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     &text,
                                     command_input, &mut command_buf, command_back,
                                     renaming, &mut rename_buf,
-                                )
+                                ) || chooser_takes_paste!(&text)
                             };
                             if !consumed {
                                 let encoded = base64_encode(&text);
@@ -10627,12 +10641,19 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         sel_style,
                     )));
                 }
-                if let Some(typed) = &chooser_search_prompt {
+                let mut search_cursor = None;
+                if let Some(prompt) = &chooser_search_prompt {
                     lines.push(Line::from(""));
-                    lines.push(chooser_search_prompt_line(typed, sel_style));
+                    let (line, col) = chooser_search_prompt_line(prompt, sel_style, list_area.width);
+                    search_cursor = prompt_cursor_at(list_area, lines.len(), col);
+                    lines.push(line);
                 }
                 let para = Paragraph::new(Text::from(lines));
                 f.render_widget(para, list_area);
+                if let Some(at) = search_cursor {
+                    f.set_cursor_position(at);
+                    prompt_cursor_pos = Some(at);
+                }
 
                 if let Some(parea) = preview_area {
                     let sep_x = inner.x + list_w;
@@ -10861,12 +10882,19 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     };
                     lines.push(line);
                 }
-                if let Some(typed) = &chooser_search_prompt {
+                let mut search_cursor = None;
+                if let Some(prompt) = &chooser_search_prompt {
                     lines.push(Line::from(""));
-                    lines.push(chooser_search_prompt_line(typed, sel_style));
+                    let (line, col) = chooser_search_prompt_line(prompt, sel_style, list_area.width);
+                    search_cursor = prompt_cursor_at(list_area, lines.len(), col);
+                    lines.push(line);
                 }
                 let para = Paragraph::new(Text::from(lines));
                 f.render_widget(para, list_area);
+                if let Some(at) = search_cursor {
+                    f.set_cursor_position(at);
+                    prompt_cursor_pos = Some(at);
+                }
 
                 // Vertical separator + preview pane
                 if let Some(parea) = preview_area {
@@ -11006,12 +11034,19 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         sel_style,
                     )));
                 }
-                if let Some(typed) = &chooser_search_prompt {
+                let mut search_cursor = None;
+                if let Some(prompt) = &chooser_search_prompt {
                     lines.push(Line::from(""));
-                    lines.push(chooser_search_prompt_line(typed, sel_style));
+                    let (line, col) = chooser_search_prompt_line(prompt, sel_style, inner.width);
+                    search_cursor = prompt_cursor_at(inner, lines.len(), col);
+                    lines.push(line);
                 }
                 let para = Paragraph::new(Text::from(lines));
                 f.render_widget(para, inner);
+                if let Some(at) = search_cursor {
+                    f.set_cursor_position(at);
+                    prompt_cursor_pos = Some(at);
+                }
                 // Scroll position indicator (when content overflows)
                 if buffer_entries.len() > visible_h {
                     let max_scroll = buffer_entries.len().saturating_sub(visible_h);
@@ -11861,8 +11896,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // cursor off for every mode tree mode when it starts
                 // (`(*s)->mode &= ~MODE_CURSOR;`, mode-tree.c:536 in 3.7b).
                 // The pane's cursor used to stay lit under the list
-                // (discussion #776).
-                None
+                // (discussion #776). Only the search prompt has one, at the
+                // place the draw above found for it (mode-tree.c:1070).
+                prompt_cursor_pos
             } else if let Some(float_cursor) = focused_float_cursor(content_chunk, &srv_floats) {
                 // A focused floating pane is the active pane, so the cursor
                 // goes inside it (#767). It used to fall through to the tiled
@@ -13063,13 +13099,17 @@ fn fetch_buffer_entries(port: u16, session_key: &str) -> Vec<(String, usize, Str
     .unwrap_or_default()
 }
 
-/// The chooser's `(search) ` prompt line (#1065), tmux's prompt string with
-/// the text typed so far and a cursor after it.
-fn chooser_search_prompt_line(typed: &str, style: Style) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("(search) {}", typed), style),
-        Span::styled(" ".to_string(), style.add_modifier(Modifier::REVERSED)),
-    ])
+/// The choosers' `(search) ` prompt line (#1065) in `width` columns, and the
+/// column its cursor is in.
+fn chooser_search_prompt_line(prompt: &crate::chooser_prompt::SearchPrompt, style: Style, width: u16) -> (Line<'static>, u16) {
+    let (shown, col) = prompt.window(width as usize);
+    (Line::from(Span::styled(shown, style)), col as u16)
+}
+
+/// Where column `col` of line `row` is on the screen, or None when `area` is
+/// too small to show it.
+fn prompt_cursor_at(area: Rect, row: usize, col: u16) -> Option<(u16, u16)> {
+    (row < area.height as usize && col < area.width).then(|| (area.x + col, area.y + row as u16))
 }
 
 /// The command running in each pane of one session, by pane id, which is what

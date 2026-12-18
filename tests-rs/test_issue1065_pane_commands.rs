@@ -29,7 +29,17 @@ fn lines_that_are_not_pane_rows_are_skipped() {
 
 #[test]
 fn the_prompt_line_reads_like_tmux() {
-    let line = chooser_search_prompt_line("logs", Style::default());
+    let mut prompt = crate::chooser_prompt::SearchPrompt::default();
+    prompt.paste("logs");
+    let (line, col) = chooser_search_prompt_line(&prompt, Style::default(), 40);
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    assert_eq!(text, "(search) logs ");
+    assert_eq!((text.as_str(), col), ("(search) logs", 13));
+}
+
+#[test]
+fn the_prompt_s_cursor_needs_a_row_and_a_column() {
+    let area = Rect { x: 5, y: 2, width: 10, height: 3 };
+    assert_eq!(prompt_cursor_at(area, 2, 9), Some((14, 4)));
+    assert_eq!(prompt_cursor_at(area, 3, 0), None);
+    assert_eq!(prompt_cursor_at(area, 0, 10), None);
 }
