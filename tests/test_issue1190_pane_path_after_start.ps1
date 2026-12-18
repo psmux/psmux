@@ -164,7 +164,9 @@ function Test-Mode($mode) {
 
     Write-Head "[$mode] Part 5: process tables per command"
     $trace = "$env:PSMUX_PTY_TRACE.$(P display-message -t s -p '#{pid}')"
-    function Walks { @([IO.File]::Open($trace, 'Open', 'Read', 'ReadWrite') | ForEach-Object { $r = [IO.StreamReader]::new($_); $t = $r.ReadToEnd(); $r.Dispose(); $t -split "`n" } | Where-Object { $_ -match '^\d+ W ' }).Count }
+    function Walks { @([IO.File]::Open($trace, 'Open', 'Read', 'ReadWrite') | ForEach-Object { $r = [IO.StreamReader]::new($_); $t = $r.ReadToEnd(); $r.Dispose(); $t -split "`n" } | Where-Object { $_ -cmatch '^\d+ W ' }).Count }
+    # -cmatch: PowerShell's -match ignores case, and a lower case 'w' line is a
+    # write to a pane, not a process table walk.
     # Six windows, each with a program that keeps printing.
     for ($i = 1; $i -le 6; $i++) { P new-window -d -t s: 'cmd.exe /c ping -t 127.0.0.1' | Out-Null }
     Start-Sleep -Seconds 4
