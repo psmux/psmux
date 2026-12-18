@@ -3210,6 +3210,36 @@ impl Screen {
         self.focus_reporting
     }
 
+    /// The DEC private modes that are on, by number, in the order of tmux's
+    /// `format_cb_pane_private_modes` (format.c:2156-2206 at tag 3.8), for
+    /// `#{pane_private_modes}`. The blink, 12, counts only when the program
+    /// turned it on with `CSI ? 12 h`, not when it came with a DECSCUSR shape,
+    /// as there. 2026 and 2031 are left out: the synchronized update is kept
+    /// outside the parser, and theme updates are not supported. X10 tracking
+    /// is 9, which tmux does not implement and so never lists, while
+    /// `mouse_standard_flag` counts it with 1000.
+    #[must_use]
+    pub fn private_modes(&self) -> Vec<u16> {
+        [
+            (1, self.application_cursor()),
+            (6, self.origin_mode()),
+            (7, self.autowrap()),
+            (9, self.mouse_protocol_mode == MouseProtocolMode::Press),
+            (12, self.cursor_style.blinking_set && self.cursor_style.blinking),
+            (25, !self.hide_cursor()),
+            (1000, self.mouse_protocol_mode == MouseProtocolMode::PressRelease),
+            (1002, self.mouse_button_flag()),
+            (1003, self.mouse_all_flag()),
+            (1004, self.focus_reporting()),
+            (1005, self.mouse_utf8_flag()),
+            (1006, self.mouse_sgr_flag()),
+            (2004, self.bracketed_paste()),
+        ]
+        .into_iter()
+        .filter_map(|(mode, on)| on.then_some(mode))
+        .collect()
+    }
+
     /// The previous private mode CSI, for [`Screen::focus_reporting`],
     /// which a private mode CSI replaces. It is nearly always `Other`, which
     /// needs no write.

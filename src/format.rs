@@ -2752,9 +2752,33 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             if on == Some(true) { "1".into() } else { "0".into() }
         }
 
+        // The pane's own modes, as tmux's format_cb_insert_flag,
+        // format_cb_keypad_cursor_flag, format_cb_keypad_flag and
+        // format_cb_wrap_flag read MODE_INSERT, MODE_KCURSOR, MODE_KKEYPAD and
+        // MODE_WRAP (format.c:1960-1995, :3440-3450 at tag 3.8). They were
+        // the constants 0, 0, 0 and 1.
+        "insert_flag" | "keypad_cursor_flag" | "keypad_flag" | "wrap_flag" => {
+            let on = target_pane().and_then(|p| p.live_parser().lock().ok()).map(|parser| {
+                let screen = parser.screen();
+                match var {
+                    "insert_flag" => screen.insert_mode(),
+                    "keypad_cursor_flag" => screen.application_cursor(),
+                    "keypad_flag" => screen.application_keypad(),
+                    _ => screen.autowrap(),
+                }
+            });
+            if on == Some(true) { "1".into() } else { "0".into() }
+        }
+        // The DEC private modes that are on, comma separated
+        // (format_cb_pane_private_modes, format.c:2156 at tag 3.8).
+        "pane_private_modes" => target_pane()
+            .and_then(|p| p.live_parser().lock().ok())
+            .map(|parser| {
+                parser.screen().private_modes().iter().map(u16::to_string).collect::<Vec<_>>().join(",")
+            })
+            .unwrap_or_default(),
+
         // ── Misc ──
-        "insert_flag" | "keypad_cursor_flag" | "keypad_flag" => "0".into(),
-        "wrap_flag" => "1".into(),
         "line" | "command" | "config_files" => String::new(),
         "current_file" => crate::config::current_config_file(),
 

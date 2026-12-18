@@ -563,7 +563,15 @@ and produces an empty feature list.
 | `#{mouse_all_flag}` | `1` if the pane enabled any event tracking, DECSET 1003 |
 | `#{mouse_utf8_flag}` | `1` if the pane enabled UTF-8 mouse reporting, DECSET 1005 |
 | `#{mouse_sgr_flag}` | `1` if the pane enabled SGR mouse reporting, DECSET 1006 |
+| `#{cursor_flag}` | `1` while the pane shows its cursor, DECTCEM (`ESC [ ? 25 h`) |
+| `#{insert_flag}` | `1` while the pane is in insert mode, IRM (`ESC [ 4 h`) |
+| `#{keypad_cursor_flag}` | `1` while the pane's cursor keys are in application mode, DECCKM (`ESC [ ? 1 h`) |
+| `#{keypad_flag}` | `1` while the pane's keypad is in application mode, DECKPAM (`ESC =`), `0` after DECKPNM (`ESC >`) |
+| `#{wrap_flag}` | `1` while the pane wraps at the right margin, DECAWM (`ESC [ ? 7 h`, the default), `0` after `ESC [ ? 7 l` |
+| `#{pane_private_modes}` | The DEC private modes that are on, comma separated, from 1, 6, 7, 9, 12, 25, 1000, 1002, 1003, 1004, 1005, 1006 and 2004, as in tmux 3.8, for example `7,25` at a fresh prompt. 12 counts only when the program turned the blink on with `ESC [ ? 12 h`. 9 is X10 mouse tracking, which tmux does not implement. tmux also lists 2026 and 2031, which psmux does not |
 | `#{current_file}` | Config file being parsed, during config parsing and while a command read from it runs |
+
+The mode flags and `#{pane_private_modes}` show what reached the pane's own parser. The inbox console host (Windows 11 build 26300) keeps `ESC =`, `ESC [ ? 1 h`, `ESC [ 4 h`, `ESC [ ? 7 l`, `ESC [ ? 6 h` and DECSET 1002 and 1005 to itself, so with panes on it `#{keypad_flag}`, `#{keypad_cursor_flag}`, `#{insert_flag}`, `#{wrap_flag}` and `#{origin_flag}` stay at their defaults whatever the program writes. OpenConsole, with `PSMUX_CONPTY_DIR`, passes all of them on.
 
 ### Options as format variables
 
@@ -627,13 +635,10 @@ rather than live state. They exist for tmux format compatibility. Do not build l
 | `#{window_linked_sessions_list}` | empty |
 | `#{pane_dead_signal}` / `#{pane_dead_status}` / `#{pane_dead_time}` | `0` |
 | `#{pane_start_path}` | empty |
-| `#{cursor_flag}` | `0` |
 | `#{client_utf8}` | `1` |
 | `#{client_cell_width}` / `#{client_cell_height}` | a fixed value |
 | `#{client_written}` / `#{client_discarded}` | `0` |
 | `#{alternate_saved_x}` / `#{alternate_saved_y}` | `0` |
-| `#{insert_flag}` / `#{keypad_cursor_flag}` / `#{keypad_flag}` | `0` |
-| `#{wrap_flag}` | `1` |
 | `#{line}`, `#{command}`, `#{command_list_name}`, `#{command_list_alias}`, `#{command_list_usage}`, `#{config_files}` | empty |
 
 ### Format Modifiers
