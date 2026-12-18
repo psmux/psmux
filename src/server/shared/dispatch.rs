@@ -28,6 +28,7 @@ pub(crate) fn dispatch(
     req: CtrlReq,
     pty_system: &dyn portable_pty::PtySystem,
 ) -> io::Result<Flow> {
+    let _query = crate::platform::process_info::query_scope();
     let mut flow = Flow::Continue;
     let mut state_dirty = lp.state_dirty;
     let mut meta_dirty = lp.meta_dirty;

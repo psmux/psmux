@@ -199,3 +199,18 @@ fn panes_are_tracked_separately() {
     assert_eq!(super::auto_rename_answer(&mut set, 2, None, || panic!("pane 2 never had a child name")), None);
     assert_eq!(super::auto_rename_answer(&mut set, 1, None, || Some("pwsh".into())).as_deref(), Some("pwsh"));
 }
+
+#[test]
+fn printed_since_counts_seen_and_unseen_output() {
+    // The same question a one shot `#{pane_current_path}` asks of the process
+    // table it is about to reuse.
+    let mut app = app_with_pane();
+    let win = &mut app.windows[0];
+    win.last_seen_version = super::window_data_version(win);
+    win.last_output_time = ago(300);
+    assert!(super::window_printed_since(win, ago(500)));
+    assert!(!super::window_printed_since(win, ago(100)));
+    // Printed, and the activity check has not run yet: it has no time.
+    win.last_seen_version = win.last_seen_version.wrapping_add(1);
+    assert!(super::window_printed_since(win, ago(100)));
+}

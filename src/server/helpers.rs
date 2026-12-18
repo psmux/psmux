@@ -786,7 +786,13 @@ pub(crate) fn window_name_check_due_for(win: &Window, last_check: std::time::Ins
     if last_check.elapsed().as_millis() < 1000 {
         return false;
     }
-    win.last_output_time > last_check || window_data_version(win) != win.last_seen_version
+    window_printed_since(win, last_check)
+}
+
+/// Whether the window may have printed after `at`. Output the activity check
+/// has not seen yet has no time, so it counts.
+pub(crate) fn window_printed_since(win: &Window, at: std::time::Instant) -> bool {
+    win.last_output_time > at || window_data_version(win) != win.last_seen_version
 }
 
 /// automatic-rename's answer for a pane from its foreground lookup (#1162).
