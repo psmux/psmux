@@ -56,6 +56,10 @@ const HELD_SID: usize = usize::MAX;
 /// `exit-empty` says, if its CLI never says it is done (`release`).
 const HOLD_PIN: Duration = Duration::from_secs(60);
 
+/// How long the held server stays after its last request once a session
+/// exists (`held_last_request`).
+const HELD_LINGER: Duration = Duration::from_secs(2);
+
 /// How long the held server stays once nothing holds it (`held_ending_since`).
 const HELD_END_GRACE: Duration = Duration::from_millis(250);
 
@@ -963,6 +967,11 @@ fn run(ns: Option<String>) -> ! {
     // out, as tmux's client hears its command's result before the server
     // exits.
     let mut held_ending_since: Option<Instant> = None;
+    // When the held server last got a request: once a session exists it
+    // still serves the rest of a line already sent to it (an if-shell
+    // branch `new-session -d -P ... ; display-message -p CREATED`, which
+    // tmux runs to the end) and goes once it has been quiet a moment.
+    let mut held_last_request = Instant::now();
 
     loop {
         // Sessions to end after this pass, and why.
@@ -1064,6 +1073,9 @@ fn run(ns: Option<String>) -> ! {
                 Msg::Req(sid, req) => {
                     if ended.iter().any(|(e, _)| *e == sid) {
                         continue;
+                    }
+                    if sid == HELD_SID {
+                        held_last_request = Instant::now();
                     }
                     // Behind a paste still waiting for the clipboard, input
                     // and commands queue up in order; frames are still served
@@ -1266,13 +1278,22 @@ fn run(ns: Option<String>) -> ! {
         let has_real = sessions.keys().any(|k| *k != HELD_SID);
         if has_real {
             // A session exists: the namespace's server is found through it.
-            if let Some(s) = sessions.remove(&HELD_SID) {
-                if let Ok(mut p) = globals.peers.write() {
-                    p.retain(|p| p.sid != HELD_SID);
+            // The held one stops answering untargeted commands now (`.held`
+            // goes) and ends once a line sent to it has run out.
+            if held_marked {
+                if let Some(h) = sessions.get(&HELD_SID) {
+                    crate::session::set_held_marker(&h.app.port_file_base(), false);
                 }
                 held_marked = false;
-                held_ending_since = None;
-                end_session_guarded(s, false, pid);
+            }
+            held_ending_since = None;
+            if sessions.contains_key(&HELD_SID) && held_last_request.elapsed() >= HELD_LINGER {
+                if let Some(s) = sessions.remove(&HELD_SID) {
+                    if let Ok(mut p) = globals.peers.write() {
+                        p.retain(|p| p.sid != HELD_SID);
+                    }
+                    end_session_guarded(s, false, pid);
+                }
             }
         } else if let Some(h) = sessions.get(&HELD_SID) {
             let holds = !h.app.exit_empty;
