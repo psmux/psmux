@@ -647,6 +647,11 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
             self.screen.query(query);
             return;
         }
+        // The line marks come before the command tracking below, which
+        // matches the same sequences for other reasons.
+        if let [b"133", kind, rest @ ..] = params {
+            self.screen.shell_mark(kind, rest);
+        }
         match params {
             // A title is everything after the first `;`, more `;` included
             // (input_exit_osc, input.c:2714-2731 at tag 3.8): vte splits the

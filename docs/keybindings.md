@@ -550,6 +550,37 @@ bind-key -T copy-mode-vi r send-keys -X refresh-toggle
 | `{` | Jump to previous paragraph (blank line) |
 | `}` | Jump to next paragraph (blank line) |
 
+### Shell Prompts
+
+| Key | Action |
+|-----|--------|
+| `Ctrl+Alt+Up` / `Ctrl+Alt+Down` | Previous / next shell prompt, **`mode-keys emacs` only** |
+
+These are tmux's `previous-prompt` and `next-prompt`. They need the shell to mark its prompts with
+OSC 133, as in tmux: `ESC ] 133 ; A ESC \` where a prompt starts, and `ESC ] 133 ; C ESC \` where a
+command's output starts, which is what `send-keys -X next-prompt -o` and `previous-prompt -o` look
+for. Without the marks they do nothing. A prompt on the screen is reached without scrolling; one in
+the history is brought to the top row. PowerShell's own prompt sends no marks. oh-my-posh does with
+`shell_integration` turned on, or add the `A` mark to your own `prompt` function:
+
+```powershell
+function prompt {
+    $e = [char]27
+    "$e]133;A$e\PS $($executionContext.SessionState.Path.CurrentLocation)> "
+}
+```
+
+On Windows 10 the inbox console host can hand a mark to psmux ahead of the text before it, so run
+the panes on OpenConsole (`PSMUX_CONPTY_DIR`) there; see
+[Prompt Marks](compatibility.md#prompt-marks-osc-133).
+
+tmux binds no key for these in `copy-mode-vi`. To use them with `mode-keys vi`:
+
+```tmux
+bind-key -T copy-mode-vi C-M-Up send-keys -X previous-prompt
+bind-key -T copy-mode-vi C-M-Down send-keys -X next-prompt
+```
+
 ### Selection
 
 | Key | Action |

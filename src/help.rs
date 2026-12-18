@@ -333,6 +333,8 @@ pub const COPY_MODE_EMACS_DEFAULTS: &[(&str, &str)] = &[
     ("M-x", "send-keys -X jump-to-mark"),
     ("C-Up", "send-keys -X scroll-up"),
     ("C-Down", "send-keys -X scroll-down"),
+    ("C-M-Up", "send-keys -X previous-prompt"),
+    ("C-M-Down", "send-keys -X next-prompt"),
 ];
 
 /// The built-in copy-mode defaults for `table`, or an empty list for a table
