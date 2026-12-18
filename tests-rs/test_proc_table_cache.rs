@@ -615,6 +615,37 @@ fn both_formats_asked_once_see_the_program_a_young_table_misses() {
     assert_eq!(bridge_walks, 1, "the wsl/ssh question answered from the table before the output");
 }
 
+#[test]
+fn a_pane_style_of_its_own_never_walks_on_the_frame_or_loop_path() {
+    // A pane's own window-style is expanded for every frame
+    // (`pane_style::append_frame_json`) and every server loop iteration
+    // (`style_colours::reconcile`). With #1191 a one shot expansion walks
+    // whenever the window printed after the cached table, so on a busy window
+    // those two would walk per frame and per loop. They are the render path.
+    let _g = lock();
+    let mut app = crate::copy_mode::test_copy_mode_snapshot::app_with_pane();
+    app.pane_style_local = true;
+    {
+        let win = &mut app.windows[0];
+        win.last_output_time = std::time::Instant::now() + Duration::from_secs(60);
+        let p = crate::tree::active_pane_mut(&mut win.root, &win.active_path).expect("pane");
+        p.child_pid = Some(std::process::id());
+        p.pane_options.insert(
+            "window-style".to_string(),
+            "#{?#{m:*ping*,#{pane_current_command}},bg=red,}#{pane_current_path}".to_string(),
+        );
+    }
+    seed(Duration::from_millis(20), vec![(std::process::id(), 0u32, "psmux.exe".to_string())]);
+    let before = walks();
+    for _ in 0..5 {
+        let mut buf = String::from("{}");
+        crate::pane_style::append_frame_json(&app, &mut buf);
+        assert!(buf.contains("pane_looks"), "no pane look in the frame: {buf}");
+        crate::style_colours::reconcile(&mut app);
+    }
+    assert_eq!(walks() - before, 0, "the frame or loop path walked the process table inline");
+}
+
 /// One Ctrl+C routing decision pins a single fresh walk: the dozen live-tree
 /// questions the router asks are answered from it instead of each walking the
 /// system again (measured: nine walks, 94-103ms, on the keystroke thread).
