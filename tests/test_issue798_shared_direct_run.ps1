@@ -299,8 +299,11 @@ try {
                 $fired = Fire
                 if ($fired -ne 'ok') { Row E8 $fired same '@fired not seen' }
                 else {
+                    # The select runs on B, and B's after-select-window hook
+                    # does not fire: a hook's commands fire no hooks (tmux
+                    # CMDQ_STATE_NOHOOKS; tmux 3.4 leaves @sel unset here).
                     $w = Fmt 'B' '#{window_index}'; $s = Opt B '@sel'
-                    Judge E8 same @($s) ($w -eq '1' -and $s -eq '1') "window=$w @sel=$s"
+                    Judge E8 same @($s) ($w -eq '1' -and $s -eq '<none>') "window=$w @sel=$s"
                 }
             }
         } else { Row E8 INVALID same 'B did not start' }

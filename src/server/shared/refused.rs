@@ -33,6 +33,7 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         | CtrlReq::SourceReplay(..)
         | CtrlReq::SourceReplayRun(..)
         | CtrlReq::InFile(..)
+        | CtrlReq::NoHooks(..)
         | CtrlReq::DebugStall(..)
         | CtrlReq::PaneForwardExtract(..)
         | CtrlReq::PaneForwardInject { .. }

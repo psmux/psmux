@@ -46,7 +46,8 @@ pub(crate) fn send_to_session(port: u16, key: &str, cmd: &str) -> io::Result<Str
     )?;
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(5000)));
-    write!(stream, "AUTH {}\n{}\n", key, cmd)?;
+    // A hook's command runs there with hooks off (commands::NOHOOKS_LINE).
+    write!(stream, "AUTH {}\n{}{}\n", key, crate::commands::nohooks_header(), cmd)?;
     stream.flush()?;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 65536];

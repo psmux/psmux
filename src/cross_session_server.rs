@@ -489,6 +489,11 @@ fn run_forward_host(app: &mut AppState) -> ! {
                     pending.push(r);
                 }
                 for req in pending {
+                    // A hook's line (CtrlReq::NoHooks) is the same request.
+                    let req = match req {
+                        CtrlReq::NoHooks(inner) => *inner,
+                        other => other,
+                    };
                     match req {
                         CtrlReq::PaneForwardResize(id, rows, cols) => forward_resize(app, id, rows, cols),
                         CtrlReq::PaneForwardStatus(id, resp) => {

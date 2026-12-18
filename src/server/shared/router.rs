@@ -524,6 +524,11 @@ pub fn parse_opening(peeked: &[u8]) -> Opening {
     // in the order the protocol handler reads them (connection.rs).
     let header = |i: usize| lines.get(i).map(|l| l.trim_end_matches('\r').trim());
     let mut at = 1;
+    // A hook's command opens with `NOHOOKS` (commands::NOHOOKS_LINE); the
+    // protocol handler reads it first and runs the command with hooks off.
+    if header(at) == Some(crate::commands::NOHOOKS_LINE) {
+        at += 1;
+    }
     if matches!(
         header(at),
         Some(crate::server::source_job::SOURCE_JOB_LINE) | Some(crate::server::source_job::STARTUP_JOB_LINE)

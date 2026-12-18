@@ -1832,12 +1832,69 @@ pub fn hook_debug_trace(event: &str) {
     }
 }
 
+thread_local! {
+    /// How many "no hooks" scopes the current thread is in (tmux
+    /// CMDQ_STATE_NOHOOKS). A server loop thread is in one while it runs a
+    /// hook's commands, and while it runs a request that a hook's command
+    /// sent over TCP (`CtrlReq::NoHooks`).
+    static NO_HOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The line a server sends after `AUTH` when the command that follows comes
+/// from a hook: the server that reads it runs that connection's requests with
+/// hooks off, as tmux runs every command a hook runs (hooks.c hooks_insert
+/// gives them CMDQ_STATE_NOHOOKS). Without it a hook whose command went over
+/// TCP (to its own server or another session's) fired that hook again, and a
+/// hook that runs its own trigger recursed for ever.
+pub(crate) const NOHOOKS_LINE: &str = "NOHOOKS";
+
+/// True while this thread runs commands with hooks off: none fires, and a
+/// line this thread sends to a server carries [`NOHOOKS_LINE`].
+pub(crate) fn hooks_suppressed() -> bool {
+    NO_HOOKS.with(|d| d.get() > 0)
+}
+
+/// A "no hooks" scope on this thread, left when dropped.
+pub(crate) struct NoHooksScope(());
+
+impl NoHooksScope {
+    pub(crate) fn enter() -> Self {
+        NO_HOOKS.with(|d| d.set(d.get() + 1));
+        NoHooksScope(())
+    }
+}
+
+impl Drop for NoHooksScope {
+    fn drop(&mut self) {
+        NO_HOOKS.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// The [`NOHOOKS_LINE`] header with its newline, or nothing, for a line this
+/// thread sends right after `AUTH`.
+pub(crate) fn nohooks_header() -> &'static str {
+    if hooks_suppressed() { "NOHOOKS\n" } else { "" }
+}
+
+/// Write the [`NOHOOKS_LINE`] header to a server connection just
+/// authenticated, when this thread runs a hook's commands.
+pub(crate) fn write_nohooks_header(stream: &mut impl Write) {
+    if hooks_suppressed() {
+        let _ = writeln!(stream, "{}", NOHOOKS_LINE);
+    }
+}
+
 /// Fire hooks for a given event.
 /// All run-shell commands from hooks are forced into background mode
 /// to avoid "running: ..." status bar noise and output popups.
+/// Nothing fires inside a hook's own commands (tmux CMDQ_STATE_NOHOOKS).
 pub fn fire_hooks(app: &mut AppState, event: &str) {
+    if hooks_suppressed() {
+        return;
+    }
     hook_debug_trace(event);
     if let Some(commands) = app.hooks.get(event).cloned() {
+        let _scope = NoHooksScope::enter();
         app.hook_depth += 1;
         for cmd in commands {
             let bg_cmd = ensure_background(&cmd);
@@ -1847,10 +1904,14 @@ pub fn fire_hooks(app: &mut AppState, event: &str) {
     }
 }
 
-/// Run a hook's commands. tmux runs them with CMDQ_STATE_NOHOOKS, so the
-/// commands among them that fire hooks on the in server route fire none
-/// (#964).
+/// Run a hook's commands. tmux runs them with CMDQ_STATE_NOHOOKS, so no
+/// command among them fires a hook (#964): not on the in server route, and
+/// not on the TCP route either, where the line carries [`NOHOOKS_LINE`].
 pub(crate) fn run_hook_commands(app: &mut AppState, cmds: &[String]) {
+    if cmds.is_empty() || hooks_suppressed() {
+        return;
+    }
+    let _scope = NoHooksScope::enter();
     app.hook_depth += 1;
     for cmd in cmds {
         let _ = execute_command_string(app, cmd);
@@ -3017,6 +3078,8 @@ pub(crate) fn route_to_other_session(app: &mut AppState, parts: &[&str], cmd: &s
     };
     let _ = stream.set_nodelay(true);
     let _ = writeln!(stream, "AUTH {}", key);
+    // A hook's line runs there with hooks off too (tmux CMDQ_STATE_NOHOOKS).
+    write_nohooks_header(&mut stream);
     let _ = stream.write_all(format!("{}\n", line).as_bytes());
     let _ = stream.flush();
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
@@ -5562,6 +5625,10 @@ mod tests_issue1005_attached_target;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue964_kill_pane_all.rs"]
 mod tests_issue964_kill_pane_all;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_hook_no_recursion.rs"]
+mod tests_hook_no_recursion;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1040_special_pane_targets.rs"]

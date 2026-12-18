@@ -253,7 +253,9 @@ pub(crate) fn queued_starts() -> usize {
 }
 
 thread_local! {
-    static OTHER_SESSION_LINES: std::cell::RefCell<Vec<(String, String)>> =
+    /// (session, line, whether a hook's command queued it: tmux runs those
+    /// with hooks off, CMDQ_STATE_NOHOOKS).
+    static OTHER_SESSION_LINES: std::cell::RefCell<Vec<(String, String, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static PORTED_SESSIONS: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -283,7 +285,8 @@ pub(crate) fn queue_other_session_line(app: &AppState, parts: &[&str], cmd: &str
     if !PORTED_SESSIONS.with(|ported| admit(&mut ported.borrow_mut(), &name, direct)) {
         return false;
     }
-    OTHER_SESSION_LINES.with(|q| q.borrow_mut().push((name, line)));
+    let no_hooks = crate::commands::hooks_suppressed();
+    OTHER_SESSION_LINES.with(|q| q.borrow_mut().push((name, line, no_hooks)));
     true
 }
 
@@ -391,7 +394,7 @@ fn drain_other_session_lines_by_sid(
 ) {
     PORTED_SESSIONS.with(|ported| ported.borrow_mut().clear());
     let lines = OTHER_SESSION_LINES.with(|q| std::mem::take(&mut *q.borrow_mut()));
-    for (name, line) in lines {
+    for (name, line, no_hooks) in lines {
         let found = sessions
             .iter()
             .find(|(sid, s)| s.app.session_name == name && !ended.iter().any(|(e, _)| e == *sid))
@@ -402,6 +405,7 @@ fn drain_other_session_lines_by_sid(
             ));
             continue;
         };
+        let _scope = no_hooks.then(crate::commands::NoHooksScope::enter);
         if run(sessions, sid, &line) == Flow::EndSession {
             ended.push((sid, "panic"));
         }
@@ -620,7 +624,8 @@ fn deliver(p: &Peer, line: &str) {
         });
     }
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = write!(s, "AUTH {}\n{}\n", p.key, line);
+    // A hook's write stays a hook's there (commands::NOHOOKS_LINE).
+    let _ = write!(s, "AUTH {}\n{}{}\n", p.key, crate::commands::nohooks_header(), line);
     let _ = s.flush();
     // No half-close: see NO CLIENT HALF-CLOSE in session.rs. The handler
     // closes this one-shot connection once the command has run.
@@ -1101,6 +1106,13 @@ fn run(ns: Option<String>) -> ! {
                     // A source job's command comes wrapped with its file
                     // (CtrlReq::InFile); `dispatch` unwraps it, and the
                     // switch above has to see the command inside.
+                    // A hook's command sent over TCP runs with hooks off
+                    // (CtrlReq::NoHooks, tmux CMDQ_STATE_NOHOOKS) for the
+                    // rest of this request, as in run_server.
+                    let (req, _no_hooks) = match req {
+                        CtrlReq::NoHooks(inner) => (*inner, Some(crate::commands::NoHooksScope::enter())),
+                        other => (other, None),
+                    };
                     let (in_file, req) = match req {
                         CtrlReq::InFile(file, inner) => (Some(file), *inner),
                         other => (None, other),
