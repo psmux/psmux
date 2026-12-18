@@ -231,6 +231,9 @@ pub const HELD_SERVES: &[&str] = &[
     "save-buffer", "load-buffer",
     "show-messages",
     "__config-warnings",
+    // the CLI's barrier after a set-option (main.rs: `set ...\nsession-info`,
+    // "its response proves the preceding mutation has been applied")
+    "session-info",
 ];
 
 /// True when the held empty server answers `name` (`HELD_SERVES`), in any

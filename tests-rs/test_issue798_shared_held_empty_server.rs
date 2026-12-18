@@ -41,6 +41,8 @@ fn held_server_serves_what_tmux_runs_with_no_session() {
         "list-buffers",
         "show-messages",
         "__config-warnings",
+        // the CLI's set-option barrier line
+        "session-info",
     ] {
         assert_eq!(router::first_needing_session_aliased(line, |_| None), None, "{line}");
     }
