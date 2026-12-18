@@ -232,19 +232,23 @@ fn note_group_kill_line(globals: &Globals, sid: usize, line: &str) {
 thread_local! {
     /// Starts asked for on the loop thread (a hook's, binding's or the
     /// prompt's new-session), each with the session it came from and, for
-    /// `new-session -t`, the group target.
-    static HOOK_STARTS: std::cell::RefCell<Vec<(usize, NewSessionArgs, Option<String>)>> =
+    /// `new-session -t`, the group target, and whether a hook's command
+    /// asked (tmux runs those with CMDQ_STATE_NOHOOKS, so the session they
+    /// make fires no session-created).
+    static HOOK_STARTS: std::cell::RefCell<Vec<(usize, NewSessionArgs, Option<String>, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn queue_start(hook_sid: usize, args: NewSessionArgs) {
-    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args, None)));
+    let no_hooks = crate::commands::hooks_suppressed();
+    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args, None, no_hooks)));
 }
 
 /// `queue_start` for `new-session -t GROUP` (#798): the session joins the
 /// group when the loop makes it.
 pub(crate) fn queue_grouped_start(hook_sid: usize, args: NewSessionArgs, group: String) {
-    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args, Some(group))));
+    let no_hooks = crate::commands::hooks_suppressed();
+    HOOK_STARTS.with(|q| q.borrow_mut().push((hook_sid, args, Some(group), no_hooks)));
 }
 
 #[cfg(test)]
@@ -2410,7 +2414,8 @@ fn run_hook_starts(
 ) -> bool {
     let starts = HOOK_STARTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
     let mut made = false;
-    for (hook_sid, args, group) in starts {
+    for (hook_sid, args, group, no_hooks) in starts {
+        let _scope = no_hooks.then(crate::commands::NoHooksScope::enter);
         made |= run_hook_start(
             sessions, groups, hook_sid, args, group, ids, bufs, ns, msg_tx, pty_system, globals,
         );

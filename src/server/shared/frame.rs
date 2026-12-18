@@ -306,6 +306,9 @@ pub(crate) fn push(app: &mut AppState, lp: &mut SessionLoop) -> io::Result<()> {
 /// a window name changed.
 pub(super) fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
+    // Windows renamed this tick: tmux names.c renames through
+    // window_set_name, which fires window-renamed for each.
+    let mut renamed = 0usize;
     // Out of `app` for the loop, which borrows the windows (#1162).
     let mut named_from_child = std::mem::take(&mut app.auto_named_from_child);
     let mut check_stale = std::mem::take(&mut app.name_check_stale);
@@ -374,12 +377,16 @@ pub(super) fn auto_rename_windows(app: &mut AppState) -> bool {
                 if !new_name.is_empty() && win.name != new_name {
                     win.name = new_name;
                     changed = true;
+                    renamed += 1;
                 }
             }
         }
     }
     app.auto_named_from_child = named_from_child;
     app.name_check_stale = check_stale;
+    for _ in 0..renamed {
+        crate::commands::fire_hooks(app, "window-renamed");
+    }
     changed
 }
 
