@@ -1548,7 +1548,11 @@ $perfTests = @(
     "test_idle_attached_server_cpu",
     # Memory each window, pane and session adds, and an idle detached server
     # holding them (r27). Writes memory-scaling-*.json.
-    "test_perf_memory_scaling"
+    "test_perf_memory_scaling",
+    # The same creation (new-window, splits, new-pane, sessions), echo, memory
+    # and idle CPU numbers in the default mode and PSMUX_SERVER_MODE=shared,
+    # interleaved (r28). Writes server-modes-*.json.
+    "test_perf_server_modes"
 )
 
 # Results tracking
