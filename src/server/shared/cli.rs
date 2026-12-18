@@ -674,12 +674,27 @@ pub(super) fn run(ns: Option<&str>) -> ! {
             "psmux: control mode (-C/-CC) with {}: not supported by the shared server yet (#798)",
             other
         )),
-        Some("start-server") | Some("start") | Some("warmup") => start_server(ns, list.as_ref()),
+        Some("start-server") | Some("start") | Some("warmup") => start_server(ns, start_server_list(&args).as_ref()),
         Some(other) => fail(&format!(
             "psmux: {}: not supported by the shared server yet (step 2 of #798)",
             other
         )),
     }
+}
+
+/// The commands queued after `start-server` in `args` (the whole argv) and
+/// the global flags they run under, as the default mode reads them (main.rs
+/// `start-server`: `split_command_queue` over the words after the command,
+/// whose first group is start-server's own). `split_new_session_list` keeps
+/// a start-server line whole, so the list is read here. None without one.
+fn start_server_list(args: &[String]) -> Option<NewSessionList> {
+    let (Some(index), _) = command_index(args) else { return None };
+    let commands: Vec<Vec<String>> = crate::cli::split_command_queue(&args[index + 1..])
+        .into_iter()
+        .skip(1)
+        .filter(|c| !c.is_empty())
+        .collect();
+    (!commands.is_empty()).then(|| NewSessionList { globals: args[1..index].to_vec(), commands })
 }
 
 /// `start-server` and the commands queued after it (#798 step 3, #897 D).
@@ -879,3 +894,7 @@ pub(super) fn start_grouped_on_connection(words: &[String]) -> Option<Result<(St
 #[cfg(test)]
 #[path = "../../../tests-rs/test_r27_shared_new_session_cli.rs"]
 mod tests_r27_shared_new_session_cli;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_start_server_list.rs"]
+mod tests_issue798_shared_start_server_list;
