@@ -210,6 +210,20 @@ impl<CB: crate::callbacks::Callbacks> WrappedScreen<CB> {
 }
 
 impl<CB: crate::callbacks::Callbacks> WrappedScreen<CB> {
+    /// An APC string ended (see `apc`): it sets the title as OSC 2 does, as in
+    /// tmux (`input_exit_apc`, input.c:2793-2810 at tag 3.8). One that starts
+    /// with `G` and goes on is a kitty graphics command, which tmux after 3.8
+    /// hands to its image code instead of taking as a title (42374342,
+    /// input.c `input_exit_apc`); psmux draws no kitty images and drops it, so
+    /// an image does not turn into a pane title.
+    pub(crate) fn apc_dispatch(&mut self, body: &[u8]) {
+        if body.len() > 1 && body[0] == b'G' {
+            return;
+        }
+        self.callbacks.set_window_title(&mut self.screen, body);
+        self.screen.set_title(body);
+    }
+
     /// A DCS ended in `t` and may still be matching `mux;`.
     pub(crate) fn tmux_prefix_pending(&self) -> bool {
         (1..5).contains(&self.tmux_prefix)

@@ -52,6 +52,7 @@
 #[cfg(test)]
 extern crate self as vt100;
 
+mod apc;
 mod attrs;
 mod callbacks;
 mod cell;
