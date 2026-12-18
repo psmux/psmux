@@ -280,10 +280,15 @@ function Invoke-ModeRound {
 
         # echo: a unique marker typed into A's first pane, to the screen
         $pane = (Get-Text (Invoke-Psmux $inf "display-message -p -t A:0.0 '#{pane_id}'" 'A')).Trim().Trim("'")
-        foreach ($cell in 'echo', 'echo (auth wait)') {
-            $wait = ($cell -ne 'echo')
-            for ($i = 0; $i -lt $EchoCount; $i++) {
-                if ($i % 8 -eq 0) { Invoke-Psmux $inf "send-keys -t $pane Escape" 'A' | Out-Null; Start-Sleep -Milliseconds 300 }
+        # The two variants alternate sample by sample (order flipping each
+        # time), so background work such as the pool refilling after the
+        # creations above lands on both alike.
+        Start-Sleep -Milliseconds $SettleMs
+        for ($i = 0; $i -lt $EchoCount; $i++) {
+            if ($i % 4 -eq 0) { Invoke-Psmux $inf "send-keys -t $pane Escape" 'A' | Out-Null; Start-Sleep -Milliseconds 300 }
+            $cells = if ($i % 2) { @('echo (auth wait)', 'echo') } else { @('echo', 'echo (auth wait)') }
+            foreach ($cell in $cells) {
+                $wait = ($cell -ne 'echo')
                 $mark = "q{0}{1}{2}x{3}" -f $Round, $(if ($wait) { 'w' } else { 'p' }), ([char](97 + ($i % 26))), $i
                 $sw = [Diagnostics.Stopwatch]::StartNew()
                 Invoke-Psmux $inf "send-keys -t $pane -l $mark" 'A' -WaitOk:$wait | Out-Null
