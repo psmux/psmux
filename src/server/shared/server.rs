@@ -972,6 +972,10 @@ fn run(ns: Option<String>) -> ! {
     // branch `new-session -d -P ... ; display-message -p CREATED`, which
     // tmux runs to the end) and goes once it has been quiet a moment.
     let mut held_last_request = Instant::now();
+    // When a real session first stood beside the held one: a line that made
+    // the session after a slow step (an if-shell whose condition runs for
+    // seconds) has its next command still to come.
+    let mut held_superseded_since: Option<Instant> = None;
 
     loop {
         // Sessions to end after this pass, and why.
@@ -1287,12 +1291,18 @@ fn run(ns: Option<String>) -> ! {
                 held_marked = false;
             }
             held_ending_since = None;
-            if sessions.contains_key(&HELD_SID) && held_last_request.elapsed() >= HELD_LINGER {
-                if let Some(s) = sessions.remove(&HELD_SID) {
-                    if let Ok(mut p) = globals.peers.write() {
-                        p.retain(|p| p.sid != HELD_SID);
+            if !sessions.contains_key(&HELD_SID) {
+                held_superseded_since = None;
+            } else {
+                let since = *held_superseded_since.get_or_insert_with(Instant::now);
+                if held_last_request.elapsed() >= HELD_LINGER && since.elapsed() >= HELD_LINGER {
+                    held_superseded_since = None;
+                    if let Some(s) = sessions.remove(&HELD_SID) {
+                        if let Ok(mut p) = globals.peers.write() {
+                            p.retain(|p| p.sid != HELD_SID);
+                        }
+                        end_session_guarded(s, false, pid);
                     }
-                    end_session_guarded(s, false, pid);
                 }
             }
         } else if let Some(h) = sessions.get(&HELD_SID) {
