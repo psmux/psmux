@@ -517,6 +517,14 @@ blink goes out as DEC private mode 12 instead, which asks for the blink alone.
 Either way it is sent only because you asked: leave both options out and
 nothing is sent at all.
 
+A program in the active pane can turn the blink on and off itself with
+`CSI ? 12 h` and `CSI ? 12 l`, and that blink wins over both options, as in
+tmux: with a shape, from the program or from `cursor-style`, psmux sends that
+shape's blinking or steady code, and with none it sends mode 12. A program
+that never uses mode 12 leaves the blink to the options. DECSCUSR 0 hands it
+back to them. A full reset (RIS) does too, except that a shape the program
+set stays, steady.
+
 That last form is the one terminals differ on. Windows Terminal acts on mode
 12; WezTerm 20240203 records it, and reports it back when asked, but goes on
 drawing the cursor it was drawing. Both of them act on the blink a DECSCUSR

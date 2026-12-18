@@ -15,7 +15,7 @@ use crate::layout::LayoutJson;
 
 const LEAF_FULL: &str = r##"{"type":"leaf","id":7,"rows":3,"cols":20,"cursor_row":1,"cursor_col":4,
 "alternate_screen":true,"wants_mouse":true,"hide_cursor":true,"cursor_shape":2,
-"cursor_colour":"#ff8800","default_colours":["#010203",null],"active":true,"copy_mode":true,
+"cursor_colour":"#ff8800","cursor_blink":false,"default_colours":["#010203",null],"active":true,"copy_mode":true,
 "scroll_offset":5,"view_offset":6,"sel_start_row":0,"sel_start_col":1,"sel_end_row":2,"sel_end_col":3,
 "sel_mode":"rect","copy_cursor_row":1,"copy_cursor_col":2,
 "content":[[{"text":"a","fg":"red","bg":"default","bold":true,"italic":false,"underline":false,"inverse":false,"dim":false,"blink":false,"hidden":false,"strikethrough":false}]],
@@ -55,14 +55,14 @@ fn absent_optional_fields_take_their_defaults() {
     let v: LayoutJson = serde_json::from_str(LEAF_MINIMAL).unwrap();
     match v {
         LayoutJson::Leaf {
-            alternate_screen, wants_mouse, hide_cursor, cursor_shape, cursor_colour,
+            alternate_screen, wants_mouse, hide_cursor, cursor_shape, cursor_colour, cursor_blink,
             default_colours, view_offset, sel_mode, copy_cursor_row, content, rows_v2,
             title, copy_hl, images, clock, rows, cols, ..
         } => {
             assert_eq!((rows, cols), (24, 80));
             assert!(!alternate_screen && !wants_mouse && !hide_cursor && !clock);
             assert_eq!(cursor_shape, 0);
-            assert!(cursor_colour.is_none() && default_colours.is_none() && sel_mode.is_none());
+            assert!(cursor_colour.is_none() && cursor_blink.is_none() && default_colours.is_none() && sel_mode.is_none());
             assert!(copy_cursor_row.is_none() && title.is_none());
             assert_eq!(view_offset, 0);
             assert!(content.is_empty() && rows_v2.is_empty() && copy_hl.is_empty() && images.is_empty());
