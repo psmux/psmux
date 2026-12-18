@@ -15,7 +15,8 @@
 #      output must be `<index>|<name>` with the name list-windows shows.
 #      Also reports new-window latency (p50/p90).
 #   2. Starved server: its process at IDLE priority while one busy process
-#      per CPU runs, so each spawn takes seconds. -P must still print, and
+#      per CPU runs for -StarveSec seconds around each call, so each spawn
+#      takes seconds but never a minute. -P must still print, and
 #      each window must exist exactly once. (A slow before-new-window hook is
 #      no use here: the server forwards a hook's if-shell to itself and does
 #      not wait for it.)
@@ -24,7 +25,7 @@
 #
 # Every psmux call uses its own -L namespace; cleanup is kill-server on that
 # namespace only.
-param([int]$Rounds = 18, [int]$PerRound = 10, [int]$Burn = 0, [int]$Starve = [Environment]::ProcessorCount, [int]$SlowCalls = 4)
+param([int]$Rounds = 18, [int]$PerRound = 10, [int]$Burn = 0, [int]$Starve = [Environment]::ProcessorCount, [int]$SlowCalls = 4, [int]$StarveSec = 6)
 
 $ErrorActionPreference = 'Continue'
 $PSMUX = $env:PSMUX_EXE
@@ -93,30 +94,60 @@ Write-Host "`n[Leg 2] starved server: idle priority under $Starve busy processes
 # The server's process gets IDLE priority while one busy process per CPU runs
 # at normal priority, so creating a window takes seconds, as on a loaded
 # machine. -P must still print and each window must be made exactly once.
+#
+# The starvation is BOUNDED: each call gets its own set of busy processes that
+# stop by themselves after $StarveSec seconds. Unbounded starvation (the
+# busy processes running for the whole leg) measured nothing more and broke
+# the leg on slow guests: an idle class process under one busy process per
+# CPU runs only on the scheduler's anti starvation boosts, and so does every
+# pane, conhost and warm standby it spawns (they inherit the idle class). On
+# a 4 vCPU Windows 10 VM a call then took 13 to 70 s, and the ones past the
+# server's 60 s wait ended in "no response from server (timed out)" although
+# the window was made (discussion #1074; 2 of 3 runs failed). No psmux runs
+# at idle class by itself: the server sets its own class at startup and the
+# `priority` option offers only normal, above-normal and high.
 $ns = "${tag}slow"
 & $PSMUX -L $ns new-session -d -s t -x 160 -y 50 2>&1 | Out-Null
 Start-Sleep -Milliseconds 500
 $spid = [int]((& $PSMUX -L $ns display -p '#{pid}' 2>&1 | Out-String).Trim())
-$burners = @(1..$Starve | ForEach-Object {
-    Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while($true){$x=1;for($i=0;$i -lt 1000000;$i++){$x=$x*3%7}}' -WindowStyle Hidden -PassThru
-})
+$burnScript = "`$end=(Get-Date).AddSeconds($StarveSec); while((Get-Date) -lt `$end){`$x=1;for(`$i=0;`$i -lt 200000;`$i++){`$x=`$x*3%7}}"
+$allBurners = New-Object System.Collections.Generic.List[object]
+function Start-Starvation {
+    $b = @(1..$Starve | ForEach-Object {
+        Start-Process pwsh -ArgumentList '-NoProfile', '-Command', $burnScript -WindowStyle Hidden -PassThru
+    })
+    foreach ($p in $b) { $script:allBurners.Add($p) }
+    # Wait until every busy process is really spinning, so the call below
+    # starts starved.
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        $busy = @($b | Where-Object { try { $_.Refresh(); $_.TotalProcessorTime.TotalMilliseconds -gt 300 } catch { $false } }).Count
+        if ($busy -eq $b.Count) { break }
+        Start-Sleep -Milliseconds 100
+    }
+}
 $slowBad = 0; $slowMax = 0
+$origClass = (Get-Process -Id $spid).PriorityClass
 try {
     (Get-Process -Id $spid).PriorityClass = 'Idle'
-    Start-Sleep -Milliseconds 500
     for ($k = 0; $k -lt $SlowCalls; $k++) {
+        Start-Starvation
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $out = (& $PSMUX -L $ns new-window -d -t t -P -F '#{window_index}|#{window_name}' 2>&1 | Out-String).Trim()
         $ms = [int]$sw.Elapsed.TotalMilliseconds; $code = $LASTEXITCODE
         if ($ms -gt $slowMax) { $slowMax = $ms }
+        Write-Host "    starved call $k : $ms ms"
         if (-not ($out -match '^\d+\|.+$' -and $code -eq 0)) { $slowBad++; Write-Host "    starved call $k printed '$out' exit $code after $ms ms" -ForegroundColor Yellow }
+        $allBurners | ForEach-Object { $_.WaitForExit(($StarveSec + 30) * 1000) | Out-Null }
     }
+    Start-Starvation
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $sp = (& $PSMUX -L $ns split-window -d -t t -P -F '#{pane_id}' 2>&1 | Out-String).Trim()
     $spMs = [int]$sw.Elapsed.TotalMilliseconds; $spCode = $LASTEXITCODE
+    Write-Host "    starved split-window: $spMs ms"
 } finally {
-    $burners | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
-    try { (Get-Process -Id $spid).PriorityClass = 'Normal' } catch {}
+    $allBurners | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+    try { (Get-Process -Id $spid).PriorityClass = $origClass } catch {}
 }
 $windows = @(& $PSMUX -L $ns list-windows -t t 2>&1).Count
 Write-Host "  starved: bad -P output $slowBad of $SlowCalls, slowest call $slowMax ms, windows $windows"
