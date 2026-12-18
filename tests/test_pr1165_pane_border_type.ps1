@@ -1,4 +1,4 @@
-# PR #1165: pane-border-type separate / rounded, on a REAL attached
+﻿# PR #1165: pane-border-type separate / rounded, on a REAL attached
 # client. The client runs in a pane of an outer psmux server (-L out), so the
 # outer capture-pane is exactly what the client drew. Default and shared mode.
 param([string]$Modes = 'default,shared')
