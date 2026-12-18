@@ -121,6 +121,15 @@ function Click([int]$x, [int]$y) {
     $null = & $probe $script:Cpid up $x $y
     Start-Sleep -Milliseconds 700
 }
+# A format query that retries when a busy host makes one CLI call come back empty.
+function Q([string]$t, [string]$fmt) {
+    for ($i = 0; $i -lt 4; $i++) {
+        $v = ((P display-message -t $t -p $fmt) | Out-String).Trim()
+        if ($v -ne "") { return $v }
+        Start-Sleep -Milliseconds 250
+    }
+    return ""
+}
 function Active-Pane { ((P display-message -t $script:S -p '#{pane_index}') | Out-String).Trim() }
 function Want([string]$c) { return ($script:OnlyCases.Count -eq 0 -or $script:OnlyCases -contains $c) }
 $script:OnlyCases = $Only
@@ -200,12 +209,18 @@ foreach ($mode in $Modes) {
         # G: double click on a word of L2 copies that word (word bounds are
         # looked up in the drawn pane rect, below a top status line).
         if (Want "G") {
-            Set-Clipboard -Value "i1189-sentinel"
-            $null = & $probe $script:Cpid press ($col + 6) $r2; Start-Sleep -Milliseconds 40
-            $null = & $probe $script:Cpid up ($col + 6) $r2; Start-Sleep -Milliseconds 60
-            $null = & $probe $script:Cpid press ($col + 6) $r2; Start-Sleep -Milliseconds 40
-            $null = & $probe $script:Cpid up ($col + 6) $r2; Start-Sleep -Milliseconds 900
-            $clip = ((Get-Clipboard) -join "\n")
+            # Four probe launches must fit the 400 ms double click window; on
+            # a busy machine one launch can be slow, so one retry.
+            for ($try = 0; $try -lt 2; $try++) {
+                Set-Clipboard -Value "i1189-sentinel"
+                $null = & $probe $script:Cpid press ($col + 6) $r2
+                $null = & $probe $script:Cpid up ($col + 6) $r2
+                $null = & $probe $script:Cpid press ($col + 6) $r2
+                $null = & $probe $script:Cpid up ($col + 6) $r2; Start-Sleep -Milliseconds 900
+                $clip = ((Get-Clipboard) -join "\n")
+                if ($clip -ne "i1189-sentinel") { break }
+                Start-Sleep -Milliseconds 600
+            }
             Cancel-Mode "$($script:S):0.0"
             # Column col+6 is the word "L2" of "M1189-L2-ABCD...".
             if ($clip -ceq 'L2') { Write-Pass "$tag G: double click on screen row $r2 copied '$clip'" }
@@ -224,7 +239,7 @@ foreach ($mode in $Modes) {
             Start-Sleep -Milliseconds 400
             Drag $col $r2 ($col + 12) $r2
             $buf = Get-Buf
-            $im = ((P display-message -t "$($script:S):0.0" -p '#{pane_in_mode}') | Out-String).Trim()
+            $im = Q "$($script:S):0.0" '#{pane_in_mode}'
             Cancel-Mode "$($script:S):0.0"
             $null = P set -g mouse-selection on
             $null = P set -g mouse-drag-enter-copy-mode off
