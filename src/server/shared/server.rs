@@ -56,6 +56,9 @@ const HELD_SID: usize = usize::MAX;
 /// `exit-empty` says, if its CLI never says it is done (`release`).
 const HOLD_PIN: Duration = Duration::from_secs(60);
 
+/// How long the held server stays once nothing holds it (`held_ending_since`).
+const HELD_END_GRACE: Duration = Duration::from_millis(250);
+
 /// tmux's error for a command that needs a session on a server with none.
 const NO_CURRENT_TARGET: &str = "no current target";
 
@@ -954,6 +957,12 @@ fn run(ns: Option<String>) -> ! {
     let mut hold_pin: Option<Instant> = None;
     let mut held_marked = false;
     let mut last_exit_empty = true;
+    // Since when the held server has had exit-empty on with no list holding
+    // it: it ends a moment later, so the reply to the command that turned
+    // it on (and the CLI's `session-info` barrier after a set) still goes
+    // out, as tmux's client hears its command's result before the server
+    // exits.
+    let mut held_ending_since: Option<Instant> = None;
 
     loop {
         // Sessions to end after this pass, and why.
@@ -1262,6 +1271,7 @@ fn run(ns: Option<String>) -> ! {
                     p.retain(|p| p.sid != HELD_SID);
                 }
                 held_marked = false;
+                held_ending_since = None;
                 end_session_guarded(s, false, pid);
             }
         } else if let Some(h) = sessions.get(&HELD_SID) {
@@ -1271,7 +1281,9 @@ fn run(ns: Option<String>) -> ! {
                 held_marked = holds;
             }
             let pinned = hold_pin.is_some_and(|t| Instant::now() < t);
-            if !holds && !pinned {
+            if holds || pinned {
+                held_ending_since = None;
+            } else if held_ending_since.get_or_insert_with(Instant::now).elapsed() >= HELD_END_GRACE {
                 shutdown(&mut sessions, &marker_path, pid, &ns, None);
             }
         } else if had_session && !last_exit_empty {
