@@ -1269,6 +1269,11 @@ fn drain_plugin_req(
     app: &mut AppState,
     req: CtrlReq,
 ) {
+    // A hook's command over TCP (CtrlReq::NoHooks) runs with hooks off.
+    let (req, _no_hooks) = match req {
+        CtrlReq::NoHooks(inner) => (*inner, Some(crate::commands::NoHooksScope::enter())),
+        other => (other, None),
+    };
     // #803: a `-g` write to an option the session overrides lands on the
     // global it shadows (see the main request loop).
     let Some(req) = crate::server::options::divert_shadowed_global_request(app, req) else { return };
@@ -2037,6 +2042,9 @@ pub(crate) fn note_pane_focus_change(app: &AppState, events: &mut Vec<&'static s
 /// clipboard.  Everything a client or a command asks for does, so nothing
 /// overtakes the paste; only frame requests and the loop's own wake go on.
 pub(crate) fn holds_behind_paste(req: &CtrlReq) -> bool {
+    if let CtrlReq::NoHooks(inner) = req {
+        return holds_behind_paste(inner);
+    }
     !matches!(req,
         CtrlReq::DumpState(..)
         | CtrlReq::DumpLayout(_)
@@ -3917,6 +3925,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         held_behind_paste.push(req);
                         continue;
                     }
+                    // A hook's command sent over TCP runs with hooks off, its
+                    // own after hook and notifications included (tmux
+                    // CMDQ_STATE_NOHOOKS); the scope ends with this request.
+                    let (req, _no_hooks) = match req {
+                        CtrlReq::NoHooks(inner) => (*inner, Some(crate::commands::NoHooksScope::enter())),
+                        other => (other, None),
+                    };
                     // A source job's command runs with its file as
                     // #{current_file} (source_job::CURRENT_FILE_PREFIX).
                     let req = match req {
@@ -4549,7 +4564,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 // Unwrapped at the top of this loop; TargetedSender never
                 // nests one inside another.
-                CtrlReq::Targeted(..) | CtrlReq::InFile(..) => {}
+                CtrlReq::Targeted(..) | CtrlReq::InFile(..) | CtrlReq::NoHooks(..) => {}
                 CtrlReq::SessionInfo(resp) => {
                     let num_attached = app.client_registry.len();
                     let attached = if num_attached > 0 { " (attached)" } else { "" };

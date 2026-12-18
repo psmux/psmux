@@ -26,7 +26,7 @@ fn queue(lines: &[(&str, &str)]) {
     OTHER_SESSION_LINES.with(|q| {
         let mut q = q.borrow_mut();
         q.clear();
-        q.extend(lines.iter().map(|(n, l)| (n.to_string(), l.to_string())));
+        q.extend(lines.iter().map(|(n, l)| (n.to_string(), l.to_string(), false)));
     });
 }
 
@@ -198,7 +198,7 @@ fn u6_a_line_queued_while_draining_runs_at_the_next_drain() {
     drain_other_session_lines(&mut all, &mut ended, |_s, line| {
         ran.push(line.to_string());
         if line == "outer" {
-            OTHER_SESSION_LINES.with(|q| q.borrow_mut().push(("B".into(), "inner".into())));
+            OTHER_SESSION_LINES.with(|q| q.borrow_mut().push(("B".into(), "inner".into(), false)));
         }
         Flow::Continue
     });

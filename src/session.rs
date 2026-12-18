@@ -3708,6 +3708,9 @@ pub fn send_control_to_port(port: u16, msg: &str, session_key: &str) -> io::Resu
     if let Ok(mut stream) = std::net::TcpStream::connect(&addr) {
         let _ = stream.set_nodelay(true);
         let _ = write!(stream, "AUTH {}\n", session_key);
+        // A line a hook's command sends runs with hooks off on the server
+        // that reads it (tmux CMDQ_STATE_NOHOOKS); see commands::NOHOOKS_LINE.
+        crate::commands::write_nohooks_header(&mut stream);
         let _ = stream.write_all(msg.as_bytes());
         let _ = stream.flush();
         // Drain the OK response to prevent RST

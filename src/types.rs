@@ -4457,6 +4457,12 @@ pub enum CtrlReq {
     /// carries it (cfg.c:139 and :191). Wraps a `Targeted` when the command
     /// has a -t target.
     InFile(String, Box<CtrlReq>),
+    /// A request of a connection that opened with `commands::NOHOOKS_LINE`:
+    /// a command a hook ran, sent over TCP. The server loop runs `inner`
+    /// with hooks off (tmux CMDQ_STATE_NOHOOKS), so no hook it would fire
+    /// fires, and a line it sends on carries the header again. Outermost:
+    /// wraps an `InFile` or a `Targeted`.
+    NoHooks(Box<CtrlReq>),
     SessionInfo(mpsc::Sender<String>),
     /// `list-sessions -F <fmt>` — render the session row using a tmux format
     /// string. Drop-in compat with iTerm2 and other CC clients that always

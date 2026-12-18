@@ -2524,7 +2524,9 @@ fn relay_to_session(write_stream: &mut ReplyStream, port: u16, key: &str, line: 
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.write_all(format!("AUTH {}\n{}\n", key, line).as_bytes())?;
+    // A hook's line stays a hook's line there (commands::NOHOOKS_LINE).
+    let header = crate::commands::nohooks_header();
+    stream.write_all(format!("AUTH {}\n{}{}\n", key, header, line).as_bytes())?;
     stream.flush()?;
     // No half-close: see NO CLIENT HALF-CLOSE in session.rs. The session
     // server closes this connection once it has answered.
@@ -2610,6 +2612,29 @@ fn session_listing_table(global: bool) -> crate::server::options::UserOptionTabl
     }
 }
 
+/// A sender that hands every request on to `tx` as `CtrlReq::NoHooks`, in
+/// order, for a connection that opened with `commands::NOHOOKS_LINE`. Only a
+/// hook's lines open that way, so the relay thread costs nothing elsewhere;
+/// it ends when the connection's last sender is dropped.
+fn nohooks_sender(tx: mpsc::Sender<CtrlReq>) -> mpsc::Sender<CtrlReq> {
+    let fallback = tx.clone();
+    let (relay_tx, relay_rx) = mpsc::channel::<CtrlReq>();
+    let spawned = std::thread::Builder::new()
+        .name("nohooks-relay".to_string())
+        .spawn(move || {
+            for req in relay_rx {
+                if tx.send(CtrlReq::NoHooks(Box::new(req))).is_err() {
+                    break;
+                }
+            }
+        });
+    match spawned {
+        Ok(_) => relay_tx,
+        // No thread: run the command with hooks rather than not at all.
+        Err(_) => fallback,
+    }
+}
+
 /// Handle a single TCP connection from a client.
 /// Parses auth, optional TARGET/PERSISTENT flags, then dispatches commands
 /// to the main server event loop via the `tx` channel.
@@ -2690,6 +2715,22 @@ let mut line = String::new();
 if r.read_line(&mut line).is_err() {
     return;
 }
+
+// A hook's command sent over TCP (commands::NOHOOKS_LINE): every request
+// this connection makes runs with hooks off, as tmux runs a hook's commands
+// (CMDQ_STATE_NOHOOKS). A line this connection relays to another session's
+// server carries the header on (the scope marks this thread).
+let no_hooks = line.trim() == crate::commands::NOHOOKS_LINE;
+let _no_hooks_scope = no_hooks.then(crate::commands::NoHooksScope::enter);
+let tx = if no_hooks {
+    line.clear();
+    if r.read_line(&mut line).is_err() {
+        return;
+    }
+    nohooks_sender(tx)
+} else {
+    tx
+};
 
 // A one-shot connection is counted until it closes (see ONE_SHOT_OPEN).
 let _one_shot = if line.trim() == "PERSISTENT" { None } else { Some(OneShotGuard::new(&line)) };
