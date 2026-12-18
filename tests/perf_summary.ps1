@@ -683,6 +683,7 @@ function Show-T {
         @("new-window", "creation new-window p50"),
         @("split-window -v", "creation split -v p50"),
         @("split-window -h", "creation split -h p50"),
+        @("new-pane", "creation new-pane (float) p50"),
         @("split -f", "creation split -f p50"),
         @("split -b", "creation split -b p50"),
         @("split -bh", "creation split -bh p50"),
@@ -783,6 +784,18 @@ function Show-T {
     Show-TrendRow "tree private per pane (shell)" "MB" 1 (Get-TrendSeries "memory-scaling-*.json" @() { param($j) Prop (Prop (Prop $j "per") "pane") "tree_private_mb_each" })
     Show-TrendRow "idle detached server wakes/s" "n/s" 1 (Get-TrendSeries "memory-scaling-*.json" @() { param($j) Prop (Prop $j "idle_detached") "server_wakes_per_sec" })
     Show-TrendRow "idle detached server cpu" "%core" 2 (Get-TrendSeries "memory-scaling-*.json" @() { param($j) Prop (Prop $j "idle_detached") "server_cpu_pct_one_core" })
+    # E: both server modes, same numbers (test_perf_server_modes, r28)
+    foreach ($m in @("default", "shared")) {
+        foreach ($c in @(
+            @("first session", "p50", "ms", 0), @("later session", "p50", "ms", 0),
+            @("new-window", "p50", "ms", 0), @("split-window -h", "p50", "ms", 0), @("split-window -v", "p50", "ms", 0),
+            @("new-pane", "p50", "ms", 0), @("echo", "p50", "ms", 1), @("echo", "p99", "ms", 1),
+            @("memory_tree_private_mb", "p50", "MB", 0), @("idle_cpu_pct_one_core", "p50", "%core", 2)
+        )) {
+            $key = $c[0]; $stat = $c[1]; $mode = $m
+            Show-TrendRow ("{0} mode {1} {2}" -f $m, $key, $stat) $c[2] $c[3] (Get-TrendSeries "server-modes-*.json" @() { param($j) Prop (Prop (Prop (Prop $j "stats") $mode) $key) $stat }.GetNewClosure())
+        }
+    }
     Show-TrendRow "vs terms: psmux idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "psmux_attached" "idle_cpu_pct_psmux" })
     Show-TrendRow "vs terms: WT idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "wt_pwsh" "idle_cpu_pct_host" })
     Show-TrendRow "vs terms: WezTerm idle cpu" "%core" 2 (Get-TrendSeries "perf_vs_terminals-*.json" @() { param($j) & $vtCell $j "wezterm_pwsh" "idle_cpu_pct_host" })
