@@ -651,3 +651,7 @@ pub fn new_session_args_from_fields(fields: &[(String, String)]) -> NewSessionAr
 #[cfg(test)]
 #[path = "../../../tests-rs/test_r27_shared_listener_new_session_link.rs"]
 mod tests_r27_shared_listener_new_session_link;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_held_empty_server.rs"]
+mod tests_issue798_shared_held_empty_server;
