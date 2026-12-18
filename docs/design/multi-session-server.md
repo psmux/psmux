@@ -1381,26 +1381,46 @@ Step 3, the next one, each item its own PR and still entirely behind the switch:
      per invocation with the same global flags, those before the list's
      `new-session` addressed to the held session (`PSMUX_ROUTE_WARM`, as
      the default mode does), and the list stops at its first error.
-   * The loop: a real session replaces the held one (its files go); with
-     no real session the held one stays while its `exit-empty` is off
-     (`.held` written), and the server ends once it is on and no list
-     holds it; the last session ending with exit-empty off makes a held
-     session (the server's exit-empty is the one that session had).
+   * The loop: a real session replaces the held one: `.held` goes at once,
+     and the held session ends once it has had no request for 2 s and the
+     real session has stood 2 s, so a line already sent to it (an if-shell
+     branch `new-session -d -P ... ; display -p CREATED`) runs to its end.
+     With no real session the held one stays while its `exit-empty` is off
+     (`.held` written), and the server ends 250 ms after it goes on with
+     no list holding it (the reply to that `set` and the CLI's
+     `session-info` barrier still go out); the last session ending with
+     exit-empty off makes a held session (the server's exit-empty is the
+     one that session had).
    * On the held listener only `router::HELD_SERVES` runs (display, show,
      set, environment, hooks, keys, ls, list-clients, kill-server,
      new-session, source-file, if-shell, run-shell, wait-for, buffers,
-     show-messages); any other command, also inside an alias or an if-shell
-     branch, answers `no current target`; an attach or a control client
-     answers `no sessions`. Its formats are sessionless (`#{session_name}`
-     empty), as the default mode's held standby.
+     show-messages, session-info, `list-windows -a`, `list-panes -a`); any
+     other command, also inside an alias or an if-shell branch, answers
+     `no current target`; a control client answers `no sessions`, and a
+     client that reads `OK` first (an attach, or a script's raw TCP one
+     shot) is served line by line, so the attach's lines are refused and a
+     served command runs. Its formats are sessionless (`#{session_name}`
+     empty), as the default mode's held standby; `#{socket_path}` is put in
+     before expansion (a windowless state resolves few server variables),
+     and the sessionless flag is cleared after every request.
    * Not changed: the config's kept commands and plugins still run with the
      first real session (the held session parses the config as a standby
      does); a namespace that also has a per session standby (mixed modes)
-     cannot hold (`duplicate session`).
+     cannot hold (`duplicate session`); a command after `new-session` in a
+     line sent to the held server runs there (sessionless), where tmux runs
+     it on the new session. The CLI's own reply handling (default path,
+     both modes) gives these differences on the empty server: `list-windows`
+     and `list-panes` print the `no current target` reply at rc 0,
+     `send-keys` reads no reply (rc 0), `kill-session` waits 5 s for the
+     session's files and fails with its own message.
    Tests: `tests/test_issue798_shared_empty_server.ps1` (three namespaces
    with three sessions each, both modes), `tests-rs/
-   test_issue798_shared_held_empty_server.rs`; test_issue734_start_server_query
-   and test_issue1147 run in shared mode now.
+   test_issue798_shared_held_empty_server.rs`,
+   `tests-rs/test_issue798_shared_start_server_list.rs`;
+   test_issue734_start_server_query, test_issue1147 (part 5, the warm
+   claim, still needs the shared warm pool), test_issue734_ifshell_format
+   part A, test_issue734_side_findings and test_issue734_followup_queue
+   run in shared mode now without a holder session.
 
 ### link-window, the plan (round 24, not implemented)
 
