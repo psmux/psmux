@@ -203,6 +203,8 @@ param(
     # 51aea044), so the floor stays and the backstop moves above it.
     [int]$MaxLimitMs = 2500,
     [int]$PollMs = 10,
+    # Skip the floating pane (new-pane) cell.
+    [switch]$SkipNewPane,
     # The resource cell: how many windows and splits are stacked up before the
     # second memory sample is taken, and how long the quiet windows are.
     [int]$ResourceWindows = 20,
@@ -1059,6 +1061,11 @@ Write-Info ("machine load at the start: {0}% of total cpu" -f (Get-PerfLoadSumma
 Test-Cell -Label "new-window"      -Cmd "new-window"
 Test-Cell -Label "split-window -v" -Cmd "split-window -v" -KillAfter
 Test-Cell -Label "split-window -h" -Cmd "split-window -h" -KillAfter
+# A floating pane (`new-pane`, psmux's overlay pane above the tiled layout).
+# It takes focus, so the active pane id changes exactly as for a split, and
+# kill-pane after each sample removes the float again. The owner asks for this
+# creation time next to new-window and the splits every round (r28).
+if (-not $SkipNewPane) { Test-Cell -Label "new-pane" -Cmd "new-pane" -KillAfter }
 if (-not $SkipColdLaunch) { Test-ColdLaunchRun }
 if (-not $SkipVariants) { Test-Variants }
 if (-not $SkipAttached) { Test-DetachedAndAttached }
