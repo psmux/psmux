@@ -602,11 +602,11 @@ fn extract_selection_text_block_mode() {
     };
 
     // Block select cols 2..5, rows 0..2
-    let text = extract_selection_text(&layout, 10, 3, (2, 0), (5, 2), true, None, "off", "");
+    let text = extract_selection_text(&layout, content_area_at(0, 10, 3), (2, 0), (5, 2), true, None, "off", "");
     assert_eq!(text, "2345\ncdef\nCDEF");
 
     // Non-block (reading order) same coordinates should give full intermediate rows
-    let text_normal = extract_selection_text(&layout, 10, 3, (2, 0), (5, 2), false, None, "off", "");
+    let text_normal = extract_selection_text(&layout, content_area_at(0, 10, 3), (2, 0), (5, 2), false, None, "off", "");
     assert_eq!(text_normal, "23456789\nabcdefghij\nABCDEF");
 }
 
@@ -623,7 +623,7 @@ fn extract_selection_text_clips_reading_order_to_origin_pane() {
     };
     let pane_clip = ratatui::layout::Rect { x: 0, y: 0, width: 5, height: 3 };
 
-    let text = extract_selection_text(&layout, 11, 3, (1, 0), (3, 2), false, Some(pane_clip), "off", "");
+    let text = extract_selection_text(&layout, content_area_at(0, 11, 3), (1, 0), (3, 2), false, Some(pane_clip), "off", "");
 
     assert_eq!(text, "bcde\nfghij\nklmn");
 }
@@ -641,9 +641,54 @@ fn extract_selection_text_clips_block_mode_to_origin_pane() {
     };
     let pane_clip = ratatui::layout::Rect { x: 0, y: 0, width: 5, height: 3 };
 
-    let text = extract_selection_text(&layout, 11, 3, (1, 0), (8, 2), true, Some(pane_clip), "off", "");
+    let text = extract_selection_text(&layout, content_area_at(0, 11, 3), (1, 0), (8, 2), true, Some(pane_clip), "off", "");
 
     assert_eq!(text, "bcde\nghij\nlmno");
+}
+
+/// The drawn window area: `y` rows of top status line above it.
+#[cfg(windows)]
+fn content_area_at(y: u16, width: u16, height: u16) -> ratatui::layout::Rect {
+    ratatui::layout::Rect { x: 0, y, width, height }
+}
+
+/// #1189: with `status-position top` the panes are drawn one row (two with
+/// `status 2`) below the terminal top. A drag over the second visible pane row
+/// must copy that row, not the one below it.
+#[cfg(windows)]
+#[test]
+fn extract_selection_text_follows_top_status_rows_issue1189() {
+    let layout = make_leaf(0, &["L1-abcdef", "L2-ghijkl", "L3-mnopqr"]);
+    for top in [1u16, 2u16] {
+        let area = content_area_at(top, 9, 3);
+        // Terminal row top + 1 shows "L2-ghijkl".
+        let row = top + 1;
+        let text = extract_selection_text(&layout, area, (0, row), (5, row), false, None, "off", "");
+        assert_eq!(text, "L2-ghi", "status top with {} rows", top);
+        let clip = Some(area);
+        let text = extract_selection_text(&layout, area, (0, row), (8, row + 1), false, clip, "off", "");
+        assert_eq!(text, "L2-ghijkl\nL3-mnopqr", "status top with {} rows, clipped", top);
+        // A row above the window (the status line itself) holds no pane text.
+        let text = extract_selection_text(&layout, area, (0, 0), (2, 0), false, None, "off", "");
+        assert_eq!(text, "", "status top with {} rows: status row", top);
+    }
+    // Status at the bottom (or off) keeps the window at row 0.
+    let text = extract_selection_text(&layout, content_area_at(0, 9, 3), (0, 1), (5, 1), false, None, "off", "");
+    assert_eq!(text, "L2-ghi");
+}
+
+/// #1189: double click word selection matches the clicked pane by its drawn
+/// rect, which sits below a top status line.
+#[cfg(windows)]
+#[test]
+fn word_bounds_at_follows_top_status_rows_issue1189() {
+    let layout = make_leaf(0, &["alpha beta ", "gamma delta"]);
+    let area = content_area_at(1, 11, 2);
+    // The rect the client drew the pane in.
+    let pane_rect = area;
+    // Terminal row 2 is pane row 1: "gamma delta".
+    assert_eq!(word_bounds_at(&layout, area, pane_rect, 7, 2, "off", ""), Some((6, 10)));
+    assert_eq!(word_bounds_at(&layout, area, pane_rect, 1, 1, "off", ""), Some((0, 4)));
 }
 
 #[cfg(windows)]
@@ -681,15 +726,15 @@ fn word_bounds_at_finds_word() {
     let pane_rect = ratatui::layout::Rect { x: 0, y: 0, width: 20, height: 1 };
 
     // Click on 'h' (col 0): word is "hello" -> (0, 4)
-    assert_eq!(word_bounds_at(&layout, 20, 1, pane_rect, 0, 0, "off", ""), Some((0, 4)));
+    assert_eq!(word_bounds_at(&layout, content_area_at(0, 20, 1), pane_rect, 0, 0, "off", ""), Some((0, 4)));
     // Click on 'l' (col 3): still "hello" -> (0, 4)
-    assert_eq!(word_bounds_at(&layout, 20, 1, pane_rect, 3, 0, "off", ""), Some((0, 4)));
+    assert_eq!(word_bounds_at(&layout, content_area_at(0, 20, 1), pane_rect, 3, 0, "off", ""), Some((0, 4)));
     // Click on space (col 5): no word
-    assert_eq!(word_bounds_at(&layout, 20, 1, pane_rect, 5, 0, "off", ""), None);
+    assert_eq!(word_bounds_at(&layout, content_area_at(0, 20, 1), pane_rect, 5, 0, "off", ""), None);
     // Click on 'w' (col 6): "world_test" -> (6, 15)
-    assert_eq!(word_bounds_at(&layout, 20, 1, pane_rect, 6, 0, "off", ""), Some((6, 15)));
+    assert_eq!(word_bounds_at(&layout, content_area_at(0, 20, 1), pane_rect, 6, 0, "off", ""), Some((6, 15)));
     // Click on '_' (col 11): still "world_test" since _ is a word char -> (6, 15)
-    assert_eq!(word_bounds_at(&layout, 20, 1, pane_rect, 11, 0, "off", ""), Some((6, 15)));
+    assert_eq!(word_bounds_at(&layout, content_area_at(0, 20, 1), pane_rect, 11, 0, "off", ""), Some((6, 15)));
 }
 
 #[cfg(windows)]

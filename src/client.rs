@@ -1213,10 +1213,14 @@ fn selection_row_cols(
     (col_start <= col_end).then_some((col_start, col_end))
 }
 
+/// `content_area` is the window area as DRAWN, in terminal cells: the frame's
+/// content chunk, which starts below a top status line (`status-position
+/// top`). The selection endpoints are terminal cells too, so the leaves must
+/// be laid out in the same area; laying them out from row 0 read the text one
+/// row per top status line BELOW the highlight (#1189).
 fn extract_selection_text(
     layout: &LayoutJson,
-    term_width: u16,
-    content_height: u16,
+    content_area: Rect,
     start: (u16, u16),
     end: (u16, u16),
     block: bool,
@@ -1225,13 +1229,8 @@ fn extract_selection_text(
     border_format: &str,
 ) -> String {
     let (r0, c0, r1, c1) = normalize_selection(start, end, block);
+    let term_width = content_area.x.saturating_add(content_area.width);
 
-    let content_area = Rect {
-        x: 0,
-        y: 0,
-        width: term_width,
-        height: content_height,
-    };
     let mut leaves: Vec<PaneLeaf> = Vec::new();
     collect_leaves(layout, crate::tree::tiled_area(content_area), &mut leaves);
 
@@ -1637,15 +1636,15 @@ fn is_word_char(c: char) -> bool {
 /// content, so we do a single targeted descent.
 fn word_bounds_at(
     layout: &LayoutJson,
-    term_width: u16,
-    content_height: u16,
+    content_area: Rect,
     pane_rect: Rect,
     col: u16,
     row: u16,
     border_status: &str,
     border_format: &str,
 ) -> Option<(u16, u16)> {
-    let content_area = Rect { x: 0, y: 0, width: term_width, height: content_height };
+    // `content_area` is the drawn window area (below a top status line), the
+    // same area `pane_rect` was computed in, or no leaf matches (#1189).
     let mut leaves: Vec<PaneLeaf> = Vec::new();
     collect_leaves(layout, crate::tree::tiled_area(content_area), &mut leaves);
 
@@ -8068,8 +8067,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                             if let Ok(state) = serde_json::from_str::<DumpState>(&prev_dump_buf) {
                                                 let text = extract_selection_text(
                                                     &state.layout,
-                                                    last_sent_size.0,
-                                                    last_sent_size.1,
+                                                    client_content_area,
                                                     s, e,
                                                     rsel_block,
                                                     rsel_pane_rect, &client_border_status, &client_border_format,
@@ -8116,8 +8114,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         if let Ok(state) = serde_json::from_str::<DumpState>(&prev_dump_buf) {
                                             let text = extract_selection_text(
                                                 &state.layout,
-                                                last_sent_size.0,
-                                                last_sent_size.1,
+                                                client_content_area,
                                                 s, e,
                                                 rsel_block,
                                                 rsel_pane_rect, &client_border_status, &client_border_format,
@@ -8716,6 +8713,16 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                                     rsel_block = false;
                                                     rsel_dragged = false;
                                                     selection_changed = true;
+                                                    // mouse-drag-enter-copy-mode asks for tmux's
+                                                    // MouseDrag1Pane -> copy-mode -M, which does not
+                                                    // depend on the client-side overlay: with
+                                                    // mouse-selection off a drag did nothing at all
+                                                    // (#1189). A pane that tracks the mouse still
+                                                    // gets the drag.
+                                                    copy_mode_drag_pending = (mouse_drag_enter_copy_mode
+                                                        && !pane_handles_mouse
+                                                        && !client_copy_mode)
+                                                        .then_some((pane_id, pane_rect, rel_col, rel_row));
                                                 } else {
                                                 // Ctrl+click extends an existing selection to the click
                                                 // position without starting a new one. (Shift+click
@@ -8754,8 +8761,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                                         serde_json::from_str::<DumpState>(&prev_dump_buf).ok()
                                                             .and_then(|s| word_bounds_at(
                                                                 &s.layout,
-                                                                last_sent_size.0,
-                                                                last_sent_size.1,
+                                                                client_content_area,
                                                                 pane_rect,
                                                                 me.column, me.row,
                                                                 &client_border_status, &client_border_format,
@@ -8882,8 +8888,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         if let Ok(state) = serde_json::from_str::<DumpState>(&prev_dump_buf) {
                                             let text = extract_selection_text(
                                                 &state.layout,
-                                                last_sent_size.0,
-                                                last_sent_size.1,
+                                                client_content_area,
                                                 s, e,
                                                 rsel_block,
                                                 rsel_pane_rect, &client_border_status, &client_border_format,
@@ -9196,8 +9201,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                             if let Ok(state) = serde_json::from_str::<DumpState>(&prev_dump_buf) {
                                                 let text = extract_selection_text(
                                                     &state.layout,
-                                                    last_sent_size.0,
-                                                    last_sent_size.1,
+                                                    client_content_area,
                                                     s, e,
                                                     rsel_block,
                                                     rsel_pane_rect, &client_border_status, &client_border_format,
@@ -9222,8 +9226,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                             if let Ok(state) = serde_json::from_str::<DumpState>(&prev_dump_buf) {
                                                 let text = extract_selection_text(
                                                     &state.layout,
-                                                    last_sent_size.0,
-                                                    last_sent_size.1,
+                                                    client_content_area,
                                                     s, e,
                                                     false,
                                                     rsel_pane_rect, &client_border_status, &client_border_format,
