@@ -204,7 +204,7 @@ pub fn first_unsupported_aliased(line: &str, alias: impl Fn(&str) -> Option<Stri
 }
 
 fn first_unsupported_in(line: &str, alias: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    first_refused_in(line, alias, &is_supported)
+    first_refused_in(line, alias, &|words: &[String]| is_supported(&words[0]))
 }
 
 /// Commands the namespace's held EMPTY server answers (#798 step 3, #897 D):
@@ -243,26 +243,66 @@ pub fn held_serves(name: &str) -> bool {
         || crate::cli::full_command_name(name).is_some_and(|full| HELD_SERVES.contains(&full))
 }
 
+/// `held_serves` for a whole command: `list-windows -a` and `list-panes -a`
+/// list the server's windows and panes, which needs no session (tmux prints
+/// nothing for them on an empty server, at exit 0); without `-a` they list a
+/// session's.
+fn held_serves_command(words: &[String]) -> bool {
+    let name = words[0].as_str();
+    if held_serves(name) {
+        return true;
+    }
+    let full = crate::cli::full_command_name(name).unwrap_or(name);
+    if !matches!(full, "list-windows" | "list-panes") {
+        return false;
+    }
+    // getopt: `-F`, `-f` and `-t` take a value (the rest of the word or the
+    // next one), so the `-a` in `-F -a` is a format, not the flag.
+    let mut i = 1;
+    while let Some(w) = words.get(i) {
+        if !w.starts_with('-') || w.len() < 2 || w == "--" {
+            break;
+        }
+        for (k, c) in w[1..].char_indices() {
+            match c {
+                'a' => return true,
+                'F' | 'f' | 't' => {
+                    if k + 2 == w.len() {
+                        i += 1;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// The first command of a line (aliases and if-shell branches as
 /// `first_unsupported_aliased`) that needs a session, which the held empty
 /// server does not have: tmux answers it `no current target`.
 pub fn first_needing_session_aliased(line: &str, alias: impl Fn(&str) -> Option<String>) -> Option<String> {
-    first_refused_in(line, &alias, &held_serves)
+    first_refused_in(line, &alias, &held_serves_command)
 }
 
-fn first_refused_in(line: &str, alias: &dyn Fn(&str) -> Option<String>, accept: &dyn Fn(&str) -> bool) -> Option<String> {
+/// The first command of `line` (aliases expanded, if-shell branches walked)
+/// whose words `accept` refuses, by name.
+fn first_refused_in(line: &str, alias: &dyn Fn(&str) -> Option<String>, accept: &dyn Fn(&[String]) -> bool) -> Option<String> {
     for part in crate::config::split_chained_commands_pub(line.trim()) {
         let words = crate::commands::parse_command_line(&part);
-        let Some(name) = words.into_iter().next() else { continue };
-        let names: Vec<String> = match alias(&name) {
+        let Some(name) = words.first().cloned() else { continue };
+        let commands: Vec<Vec<String>> = match alias(&name) {
             Some(value) => crate::config::split_chained_commands_pub(&value)
                 .iter()
-                .filter_map(|command| crate::commands::parse_command_line(command).into_iter().next())
+                .map(|command| crate::commands::parse_command_line(command))
+                .filter(|w| !w.is_empty())
                 .collect(),
-            None => vec![name],
+            None => vec![words],
         };
-        if let Some(name) = names.into_iter().find(|name| !accept(name)) {
-            return Some(name);
+        if let Some(words) = commands.into_iter().find(|w| !accept(w)) {
+            return Some(words[0].clone());
         }
         // round 22: an if-shell's branches, aliases applied the same way.
         for branch in if_shell_branches_of(&part, alias) {

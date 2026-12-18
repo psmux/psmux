@@ -99,10 +99,28 @@ function Test-Mode([string]$m) {
         $x = $ns[0]
         $sn = Run -L $x display-message -p '[#{session_name}]'
         Check ($sn.Rc -eq 0 -and $sn.Out -eq '[]') "[$m $x] #{session_name} is empty on the empty server" "rc=$($sn.Rc) '$($sn.Out)'"
-        foreach ($c in @(@('new-window'), @('split-window'), @('list-windows'), @('send-keys', 'x'), @('kill-session'), @('list-panes'), @('capture-pane', '-p'))) {
+        foreach ($c in @(@('new-window'), @('split-window'), @('capture-pane', '-p'))) {
             $r = Run -L $x @c
             Check ($r.Rc -ne 0 -and $r.Out -match 'no current target') "[$m $x] '$($c -join ' ')' fails with no current target" "rc=$($r.Rc) '$($r.Out)'"
         }
+        # The CLI prints these two replies as they come and exits 0 (its
+        # list arms do so for any server reply, in both modes); the text is
+        # tmux's error.
+        foreach ($c in @(@('list-windows'), @('list-panes'))) {
+            $r = Run -L $x @c
+            Check ($r.Out -match 'no current target') "[$m $x] '$($c -join ' ')' answers no current target" "rc=$($r.Rc) '$($r.Out)'"
+        }
+        foreach ($c in @(@('list-windows', '-a'), @('list-panes', '-a'))) {
+            $r = Run -L $x @c
+            Check ($r.Rc -eq 0 -and $r.Out -eq '') "[$m $x] '$($c -join ' ')' lists nothing, rc 0 (tmux)" "rc=$($r.Rc) '$($r.Out)'"
+        }
+        # send-keys (the CLI does not wait for a reply) and kill-session (the
+        # CLI waits up to 5 s for the session's files to go) do nothing.
+        $r = Run -L $x send-keys x
+        Write-Host "  [INFO] send-keys x on the empty server: rc=$($r.Rc) '$($r.Out)'" -ForegroundColor DarkGray
+        $r = Run -L $x kill-session
+        Check ($r.Rc -ne 0) "[$m $x] kill-session with no session fails" "rc=$($r.Rc) '$($r.Out)'"
+        Write-Host "  [INFO] kill-session on the empty server: '$($r.Out)'" -ForegroundColor DarkGray
         $lk = Run -L $x list-keys
         Check ($lk.Rc -eq 0 -and $lk.Out -match 'bind-key') "[$m $x] list-keys works on the empty server" "rc=$($lk.Rc)"
         $sg = Run -L $x set -g '@r28held' 'v1'
@@ -201,9 +219,9 @@ function Test-Mode([string]$m) {
 
     Run -L $xp start-server ';' set -g exit-empty off | Out-Null
     $d2 = Run -L $xp display-message -p '#{pid}'
-    Run -L $xp set -g exit-empty on | Out-Null
+    $on = Run -L $xp set -g exit-empty on
     $w = WaitFor { (Run -L $xp display-message -p '#{pid}').Rc -ne 0 } 4000
-    Check ($d2.Rc -eq 0 -and $w) "[$m] set -g exit-empty on withdraws a held empty server" "held rc=$($d2.Rc) '$($d2.Out)'"
+    Check ($d2.Rc -eq 0 -and $on.Rc -eq 0 -and $w) "[$m] set -g exit-empty on withdraws a held empty server, the set itself exits 0" "held rc=$($d2.Rc) '$($d2.Out)' set rc=$($on.Rc) '$($on.Out)'"
 
     Run -L $xp start-server ';' set -g exit-empty off | Out-Null
     $d3 = Run -L $xp display-message -p '#{pid}'

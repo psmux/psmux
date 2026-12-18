@@ -2680,7 +2680,13 @@ fn serve_session_connection(
         // Nothing attaches to the held empty server: tmux's `attach` with no
         // session says `no sessions`.
         router::Opening::Control { key: k } if k == key && sid == HELD_SID => refuse(stream, &Outcome::Failed("no sessions".into()), 1),
-        router::Opening::Undecided if waits_for_ok && sid == HELD_SID => refuse(stream, &Outcome::Failed("no sessions".into()), 1),
+        // A client that waits for `OK` before its first line: an attach,
+        // or a one shot that reads the `OK` first (a script's raw TCP). On
+        // the held server every line after AUTH is checked, so an attach's
+        // lines are refused and a served command still runs.
+        router::Opening::Undecided if waits_for_ok && sid == HELD_SID => {
+            serve_gated(stream, tx, key, aliases, sid, globals, 1, identity.clone());
+        }
         router::Opening::Control { key: k } if k == key => connection::handle_connection(stream, tx, key, aliases),
         // A client waiting for `OK` (an attach): the handler answers it, as
         // before; its second line is `PERSISTENT`, and an attached client's

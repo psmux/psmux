@@ -20,7 +20,42 @@
 use super::super::*;
 use super::server::{Flow, SessionLoop};
 
+/// Run one request of a session (`dispatch_request`). #798 step 3: the held
+/// empty server's formats are expanded as on a server with no session, and
+/// only for its own request: the flag is per thread and the loop thread runs
+/// every session, so it is cleared after each request (a session made next,
+/// its `new-session -P -F` record, saw it still set).
 pub(crate) fn dispatch(
+    app: &mut AppState,
+    lp: &mut SessionLoop,
+    req: CtrlReq,
+    pty_system: &dyn portable_pty::PtySystem,
+) -> io::Result<Flow> {
+    let req = if app.is_warm_server() && app.windows.is_empty() { held_formats(req, app) } else { req };
+    let out = dispatch_request(app, lp, req, pty_system);
+    crate::format::set_sessionless(false);
+    out
+}
+
+/// The held empty server has no window, and a windowless `AppState` resolves
+/// only a few server scope variables (format.rs `expand_var_inner`), so
+/// `#{socket_path}`, the identity a client captures from the empty server
+/// (#734), is put in before the format is expanded. tmux resolves it on a
+/// server with no session.
+fn held_formats(req: CtrlReq, app: &AppState) -> CtrlReq {
+    let path = crate::socket_path::server_socket_path(app.socket_name.as_deref()).replace('#', "##");
+    let fix = |f: String| f.replace("#{socket_path}", &path);
+    match req {
+        CtrlReq::ExpandFormat(f, r) => CtrlReq::ExpandFormat(fix(f), r),
+        CtrlReq::ExpandFormatNoTarget(f, r) => CtrlReq::ExpandFormatNoTarget(fix(f), r),
+        CtrlReq::DisplayMessage(resp, f, pane, status, ms, client, flags) if !flags.literal => {
+            CtrlReq::DisplayMessage(resp, fix(f), pane, status, ms, client, flags)
+        }
+        other => other,
+    }
+}
+
+fn dispatch_request(
     // `mut` so the copied arms' `&mut app` / `&app` (run_server owns its
     // AppState by value) coerce to the session's state unchanged.
     mut app: &mut AppState,

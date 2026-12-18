@@ -89,3 +89,15 @@ fn every_held_command_is_also_served_by_the_shared_server() {
         assert!(router::is_supported(name), "{name}");
     }
 }
+
+#[test]
+fn server_wide_listings_are_served_and_session_ones_are_not() {
+    // tmux 3.4 on an empty server: `list-windows -a` and `list-panes -a`
+    // print nothing at exit 0; without -a they need a session.
+    for line in ["list-windows -a", "lsw -a", "list-windows -aF '#{window_id}'", "list-panes -a", "lsp -a -F x"] {
+        assert_eq!(router::first_needing_session_aliased(line, |_| None), None, "{line}");
+    }
+    for line in ["list-windows", "list-windows -F '#{window_id}'", "list-panes -t x", "list-windows -F -a"] {
+        assert!(router::first_needing_session_aliased(line, |_| None).is_some(), "{line}");
+    }
+}

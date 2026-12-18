@@ -75,27 +75,18 @@ function Run([string[]]$argv) {
     [pscustomobject]@{ Lines = @($out | ForEach-Object { "$_" }); Err = $err; Rc = $rc; Ms = $ms }
 }
 
-# Shared server mode (#798, PSMUX_SERVER_MODE=shared): the shared server does
-# not hold an EMPTY server yet (start-server with exit-empty off, step 3, see
-# docs/design/multi-session-server.md), which test_issue734_start_server_query
-# covers. What this suite checks is the command queue, so there the server is
-# held by a session of its own, $HOLD, which Sessions leaves out.
-$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
-$HOLD = 'hold734'
+# Shared server mode (#798, PSMUX_SERVER_MODE=shared): the shared server
+# holds an EMPTY server too since #798 step 3, so the suite runs the same way
+# in both modes.
 function New-HeldServer([string]$name) {
     $s = Join-Path $root "$name.sock"
     $script:Sockets += $s
-    if ($SharedMode) {
-        $r = Run @('-f', 'NUL', '-S', $s, 'new-session', '-d', '-s', $HOLD)
-        if ($r.Rc -ne 0) { Write-Info "holder new-session rc=$($r.Rc) err='$($r.Err)'" }
-        return $s
-    }
     $r = Run @('-f', 'NUL', '-S', $s, 'start-server', ';', 'set-option', '-g', 'exit-empty', 'off')
     if ($r.Rc -ne 0) { Write-Info "start-server rc=$($r.Rc) err='$($r.Err)'" }
     return $s
 }
 
-function Sessions([string]$s) { @((Run @('-S', $s, 'list-sessions', '-F', '#{session_name}')).Lines | Where-Object { -not $SharedMode -or $_ -ne $HOLD }) }
+function Sessions([string]$s) { @((Run @('-S', $s, 'list-sessions', '-F', '#{session_name}')).Lines) }
 
 $FMT = "#S:#{window_index}`t#{pane_id}`t#{socket_path}`t#{pid}"
 
