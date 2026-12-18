@@ -123,28 +123,27 @@ foreach ($mode in 'default', 'shared') {
     Start-Sleep -Milliseconds 900
     $n = ("$(& $Exe -L $ns show-options -gv '@c' 2>$null)").Trim().Length
     if ($n -eq 1) { Ok "C window-renamed ran once [$mode]" } else { Bad "C window-renamed ran $n time(s), want 1 [$mode]" }
-    # A rename the pane makes itself (allow-rename, OSC 2 title): tmux
-    # input.c renames through window_set_name, so window-renamed fires too.
-    & $Exe -L $ns new-window -d -t A:7 -n oscw 2>&1
-    Start-Sleep -Milliseconds 2500
-    & $Exe -L $ns set-option -w -t A:7 automatic-rename off 2>&1
-    & $Exe -L $ns set-option -g allow-rename on 2>&1
+    # automatic-rename: a window renamed for its foreground process. tmux
+    # names.c renames through window_set_name, so window-renamed fires too.
+    & $Exe -L $ns new-window -d -t A:7 2>&1
+    Start-Sleep -Milliseconds 3000
+    $before = & $Exe -L $ns display-message -p -t A:7 '#{window_name}' 2>&1
     & $Exe -L $ns set-option -g '@c' '' 2>&1 | Out-Null
-    & $Exe -L $ns send-keys -t A:7 'Write-Host -NoNewline "$([char]27)]2;osct$([char]7)"' Enter 2>&1
+    & $Exe -L $ns send-keys -t A:7 'cmd.exe' Enter 2>&1
     $wn = ''
-    for ($i = 0; $i -lt 20; $i++) {
+    for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 300
         $wn = & $Exe -L $ns display-message -p -t A:7 '#{window_name}' 2>&1
-        if ($wn -eq 'osct') { break }
+        if ($wn -ne $before) { break }
     }
     Start-Sleep -Milliseconds 900
     $n = ("$(& $Exe -L $ns show-options -gv '@c' 2>$null)").Trim().Length
-    if ($wn -ne 'osct') { "-- OSC rename did not land (window name '$wn'), skipped" }
-    elseif ($n -ge 1) { Ok "C window-renamed fired for the pane's own rename ($n) [$mode]" }
-    else { Bad "C window-renamed did not fire for the pane's own rename [$mode]" }
-    & $Exe -L $ns set-hook -gu window-renamed 2>&1
-    & $Exe -L $ns set-option -g allow-rename off 2>&1
+    "-- automatic rename: '$before' -> '$wn'"
+    if ($wn -eq $before) { "-- automatic rename did not happen, skipped" }
+    elseif ($n -ge 1) { Ok "C window-renamed fired for an automatic rename ($n) [$mode]" }
+    else { Bad "C window-renamed did not fire for an automatic rename [$mode]" }
     & $Exe -L $ns kill-window -t A:7 2>&1
+    & $Exe -L $ns set-hook -gu window-renamed 2>&1
 
     # A hook's new-session fires no session-created (tmux NOHOOKS).
     & $Exe -L $ns set-option -g '@c' '' 2>&1 | Out-Null
