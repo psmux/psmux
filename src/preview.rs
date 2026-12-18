@@ -712,6 +712,8 @@ pub fn render_preview_layout(
     floating_pane_focused: bool,
 ) {
     if area.width == 0 || area.height == 0 { return; }
+    // Separate borders: the cells leave the last column and row for boxes.
+    let area = crate::tree::tiled_area(area);
     let active_rect = crate::client::compute_active_rect_json(layout, area);
     let (active_rect, active_border_style) = crate::client::tiled_border_focus(
         active_rect,

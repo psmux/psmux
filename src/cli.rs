@@ -1720,6 +1720,7 @@ SET OPTIONS (use with: set -g <option> <value>):
     pane-active-border-style Str Active pane border style
     pane-border-hover-style Str Border hover highlight style
     pane-border-indicators Str Active pane indicator (off/colour/arrows/both)
+    pane-border-type    Str  Box per pane (joined/separate/separate-active)
     window-status-format        Str  Inactive window tab format
     window-status-current-format Str  Active window tab format
     window-status-separator     Str  Separator between tabs

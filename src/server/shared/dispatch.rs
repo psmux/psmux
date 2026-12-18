@@ -1914,7 +1914,7 @@ pub(crate) fn dispatch(
                         let sync = crate::warm_pane_sync::for_option_change(&option, &app);
                         crate::warm_pane_sync::apply(&mut app, &*pty_system, sync);
                         // pane-border-status changes the effective content height (#288)
-                        if option == "pane-border-status" {
+                        if option == "pane-border-status" || option == "pane-border-type" {
                             resize_all_panes(&mut app);
                         }
                         if option == "window-size" && crate::resize_window::refresh_dynamic_window_sizes(&mut app) {
@@ -2005,7 +2005,7 @@ pub(crate) fn dispatch(
                         let sync = crate::warm_pane_sync::for_option_change(&option, &app);
                         crate::warm_pane_sync::apply(&mut app, &*pty_system, sync);
                         // pane-border-status changes the effective content height (#288)
-                        if option == "pane-border-status" {
+                        if option == "pane-border-status" || option == "pane-border-type" {
                             resize_all_panes(&mut app);
                         }
                         if option == "window-size" && crate::resize_window::refresh_dynamic_window_sizes(&mut app) {

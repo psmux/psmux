@@ -2302,6 +2302,8 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 }) { (rect.y + rect.height).saturating_sub(1).to_string() } else { "23".into() }
             } else { "23".into() }
         }
+        // The rects are content rects, so under separate borders a pane on
+        // an edge is one cell in from it (tmux format.c checks `yoff <= 1`).
         "pane_at_top" => {
             if let Some(p) = target_pane() {
                 let mut rects = Vec::new();
@@ -2309,7 +2311,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 if let Some((_, rect)) = rects.iter().find(|(path, _)| {
                     crate::tree::get_active_pane_id_at_path(&win.root, path) == Some(p.id)
                 }) {
-                    if rect.y == win.area.y { "1".into() } else { "0".into() }
+                    if rect.y <= win.area.y + crate::tree::separate_borders() as u16 { "1".into() } else { "0".into() }
                 } else { "1".into() }
             } else { "1".into() }
         }
@@ -2322,7 +2324,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 }) {
                     let bottom = rect.y + rect.height;
                     let win_bottom = win.area.y + win.area.height;
-                    if bottom >= win_bottom { "1".into() } else { "0".into() }
+                    if bottom + crate::tree::separate_borders() as u16 >= win_bottom { "1".into() } else { "0".into() }
                 } else { "1".into() }
             } else { "1".into() }
         }
@@ -2333,7 +2335,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 if let Some((_, rect)) = rects.iter().find(|(path, _)| {
                     crate::tree::get_active_pane_id_at_path(&win.root, path) == Some(p.id)
                 }) {
-                    if rect.x == win.area.x { "1".into() } else { "0".into() }
+                    if rect.x <= win.area.x + crate::tree::separate_borders() as u16 { "1".into() } else { "0".into() }
                 } else { "1".into() }
             } else { "1".into() }
         }
@@ -2346,7 +2348,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 }) {
                     let right = rect.x + rect.width;
                     let win_right = win.area.x + win.area.width;
-                    if right >= win_right { "1".into() } else { "0".into() }
+                    if right + crate::tree::separate_borders() as u16 >= win_right { "1".into() } else { "0".into() }
                 } else { "1".into() }
             } else { "1".into() }
         }

@@ -85,6 +85,9 @@ pub enum ChoiceKind {
     /// tmux `options_table_copy_mode_line_numbers_list`: a CHOICE option, so
     /// tmux refuses anything else with `unknown value` (#706).
     CopyModeLineNumbers,
+    /// tmux `options_table_pane_border_type_list`: joined, separate or
+    /// separate-active.
+    PaneBorderType,
     /// tmux `options_table_extended_keys_list` (options-table.c:102).
     ExtendedKeys,
     /// tmux `options_table_extended_keys_format_list` (options-table.c:105).
@@ -124,6 +127,8 @@ pub const REMAIN_ON_EXIT_FORMAT_DEFAULT: &str = concat!(
 pub const EXTENDED_KEYS_CHOICES: &[&str] = &["off", "on", "always"];
 /// The values tmux's CHOICE option `extended-keys-format` takes.
 pub const EXTENDED_KEYS_FORMAT_CHOICES: &[&str] = &["csi-u", "xterm"];
+/// The values tmux's CHOICE option `pane-border-type` takes.
+pub const PANE_BORDER_TYPE_CHOICES: &[&str] = &["joined", "separate", "separate-active"];
 
 impl ChoiceKind {
     fn validate_value(self, value: &str) -> Result<(), String> {
@@ -192,6 +197,13 @@ impl ChoiceKind {
             Self::PaneBorderIndicators => {
                 crate::pane_border::PaneBorderIndicators::parse(value).map(|_| ())
             }
+            Self::PaneBorderType => {
+                if PANE_BORDER_TYPE_CHOICES.contains(&value.trim()) {
+                    Ok(())
+                } else {
+                    Err(format!("unknown value: {}", value))
+                }
+            }
             Self::Priority | Self::Unvalidated => Ok(()),
         }
     }
@@ -202,7 +214,7 @@ impl ChoiceKind {
             | Self::ExtendedKeys | Self::ExtendedKeysFormat | Self::RemainOnExit | Self::Sixel
             | Self::StatusJustify | Self::StatusPosition | Self::GetClipboard | Self::ClockModeStyle
             | Self::WindowSize => true,
-            Self::PaneBorderIndicators => false,
+            Self::PaneBorderIndicators | Self::PaneBorderType => false,
         }
     }
 
@@ -212,7 +224,9 @@ impl ChoiceKind {
             | Self::ExtendedKeys | Self::ExtendedKeysFormat | Self::RemainOnExit | Self::Sixel
             | Self::StatusJustify | Self::StatusPosition | Self::GetClipboard | Self::ClockModeStyle
             | Self::WindowSize => true,
-            Self::PaneBorderIndicators => false,
+            // pane-border-type changes every layout walk in the process
+            // (`tree::separate_borders`), so it is server wide here.
+            Self::PaneBorderIndicators | Self::PaneBorderType => false,
         }
     }
 }
@@ -494,6 +508,7 @@ pub static OPTION_CATALOG: &[OptionDef] = &[
     // Already agreed with AppState::default() and with the renderer fallback.
     OptionDef { name: "pane-active-border-style", scope: Pane, option_type: OptionType::String, default: "fg=green", description: "Active pane border style" },
     OptionDef { name: "pane-border-lines", scope: Pane, option_type: UNVALIDATED_CHOICE, default: "single", description: "Pane border line style (single/double/heavy/simple/number/spaces/none)" },
+    OptionDef { name: "pane-border-type", scope: Window, option_type: Choice(ChoiceKind::PaneBorderType), default: "joined", description: "Pane borders: one line between adjacent panes (joined), a full box around each pane (separate), or that box around the active pane only (separate-active)" },
     // See the `set-option -u` note above (#619).
     OptionDef { name: "pane-border-hover-style", scope: Pane, option_type: OptionType::String, default: "fg=yellow", description: "Pane border style under the mouse pointer" },
 ];
@@ -565,7 +580,7 @@ pub static TMUX_OPTION_NAMES: &[&str] = &[
     "monitor-silence", "mouse", "other-pane-height", "other-pane-width",
     "pane-active-border-style", "pane-activity", "pane-base-index", "pane-bell",
     "pane-border-format", "pane-border-indicators", "pane-border-lines",
-    "pane-border-status", "pane-border-style", "pane-colors", "pane-colours",
+    "pane-border-status", "pane-border-type", "pane-border-style", "pane-colors", "pane-colours",
     "pane-command-finished", "pane-command-started", "pane-created", "pane-died",
     "pane-exited", "pane-focus-in", "pane-focus-out", "pane-mode-changed",
     "pane-mode-entered", "pane-mode-exited", "pane-moved", "pane-prompt-closed",
@@ -722,6 +737,7 @@ pub static WINDOW_OPTION_NAMES: &[&str] = &[
     "pane-border-format",
     "pane-border-lines",
     "pane-border-status",
+    "pane-border-type",
     "main-pane-width",
     "main-pane-height",
     "window-size",
