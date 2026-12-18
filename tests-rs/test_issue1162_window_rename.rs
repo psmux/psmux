@@ -170,6 +170,53 @@ fn a_check_made_on_a_stale_table_stays_owed() {
     assert!(super::window_name_check_pending(&app), "owed again once 1 s from the table has passed");
 }
 
+/// The check of `auto_rename_windows` without the lookup: dated by the table
+/// taken `table_ms` ago, for output `out_ms` ago.
+fn check_on_table(app: &mut AppState, out_ms: u64, table_ms: u64) {
+    let now = Instant::now();
+    let table_at = now.checked_sub(Duration::from_millis(table_ms));
+    let mut stale = std::mem::take(&mut app.name_check_stale);
+    let win = &mut app.windows[0];
+    win.last_output_time = now.checked_sub(Duration::from_millis(out_ms)).unwrap();
+    win.last_seen_version = super::window_data_version(win);
+    let out = win.last_output_time;
+    let p = crate::tree::active_pane_mut(&mut win.root, &win.active_path).unwrap();
+    p.last_title_check = super::name_check_dated_by_table(now, table_at);
+    super::note_name_check_table(&mut stale, p.id, table_at, out);
+    app.name_check_stale = stale;
+}
+
+#[test]
+fn a_quick_program_after_the_previous_check_is_not_lost() {
+    // #1192, the times of a recorded run: table at 3502 ms, output at 3582,
+    // check at 4512 on that table. The 900 ms floor dates the check 3611,
+    // after the output, so only the table's age says it is owed.
+    let mut app = app_with_pane();
+    app.automatic_rename = true;
+    check_on_table(&mut app, 930, 1010);
+    let checked = crate::tree::active_pane(&app.windows[0].root, &app.windows[0].active_path).unwrap().last_title_check;
+    assert!(app.windows[0].last_output_time < checked, "the floor put the check after the output");
+    assert!(!super::window_name_check_pending(&app), "not before the throttle");
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(super::window_name_check_pending(&app), "the table was older than the output");
+
+    // The retry reads the refreshed table: settled, and nothing more is owed.
+    check_on_table(&mut app, 1080, 90);
+    set_times(&mut app, 3000, 2000);
+    assert!(!super::window_name_check_pending(&app), "a newer table settles it");
+}
+
+#[test]
+fn a_quiet_window_on_an_old_table_owes_nothing() {
+    // Output older than the table: no check, no process table walk, however
+    // old both are.
+    let mut app = app_with_pane();
+    app.automatic_rename = true;
+    check_on_table(&mut app, 60_000, 30_000);
+    set_times(&mut app, 60_000, 5_000);
+    assert!(!super::window_name_check_pending(&app));
+}
+
 #[test]
 fn back_to_the_shell_after_the_program_exits() {
     // Case 2 of the issue: nvim, then exit nvim. tmux shows the shell again.
