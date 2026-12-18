@@ -87,46 +87,40 @@ $defaultBefore = ((& $PSMUX ls 2>&1) -join "`n")
 # ======================================================================
 Write-Head "1A: held empty server, CLI"
 # ======================================================================
-# Shared server mode (#798): the shared server does not keep a held EMPTY
-# server yet (start-server with exit-empty off is step 3, docs/design/
-# multi-session-server.md, #897 D), so 1A and 1B have nothing to ask there,
-# and 1C and the TUI part only check what does not need it.
-$SharedMode = $env:PSMUX_SERVER_MODE -eq 'shared'
-if ($SharedMode) {
-    Write-Skip "1A, 1B: the shared server keeps no held EMPTY server yet (#798 step 3, #897 D)"
-} else {
-    P -f NUL start-server ';' set -g exit-empty off | Out-Null
-    Start-Sleep -Milliseconds 800
-    $spid = D '#{pid}'
-    Check ($spid -match '^\d+$') "held server answers #{pid} = $spid" "held server #{pid} gave '$spid'"
-    $fmt = D '[#{session_name}][#S][#{session_id}][#{window_index}][#I][#W][#{pane_id}][#{session_windows}]'
-    Check ($fmt -eq '[][][][][][][][]') "no session: session, window and pane formats are empty" "no session formats gave '$fmt'"
-    Check ($fmt -notmatch 'warm') "the internal name never shows" "internal name leaked: '$fmt'"
-    $cnt = D '#{server_sessions}'
-    Check ($cnt -eq '0') "#{server_sessions} is 0" "#{server_sessions} gave '$cnt'"
-    $loops = D '[#{S:#{session_name}}][#{W:#{window_name}}][#{P:#{pane_id}}]'
-    Check ($loops -eq '[][][]') "S: W: P: loops walk nothing" "loops gave '$loops'"
-    $ls = P list-sessions; $lsRc = $LASTEXITCODE
-    Check ($lsRc -eq 0 -and (J $ls) -eq '') "list-sessions prints nothing, exit 0" "list-sessions rc=$lsRc out='$(J $ls)'"
-    $lsf = J (P list-sessions -F '#{session_name}')
-    Check ($lsf -eq '') "list-sessions -F prints nothing" "list-sessions -F gave '$lsf'"
-    $lw = J (P list-windows -a)
-    Check ($lw -eq '') "list-windows -a prints nothing" "list-windows -a gave '$lw'"
-    P has-session -t __warm__ | Out-Null; $hrc = $LASTEXITCODE
-    Check ($hrc -ne 0) "has-session -t __warm__ finds no session" "has-session -t __warm__ rc=$hrc"
+# Shared server mode (#798): every part runs there too since #798 step 3,
+# which holds the shared server's EMPTY server; a new session lands in that
+# same process there as well.
+P -f NUL start-server ';' set -g exit-empty off | Out-Null
+Start-Sleep -Milliseconds 800
+$spid = D '#{pid}'
+Check ($spid -match '^\d+$') "held server answers #{pid} = $spid" "held server #{pid} gave '$spid'"
+$fmt = D '[#{session_name}][#S][#{session_id}][#{window_index}][#I][#W][#{pane_id}][#{session_windows}]'
+Check ($fmt -eq '[][][][][][][][]') "no session: session, window and pane formats are empty" "no session formats gave '$fmt'"
+Check ($fmt -notmatch 'warm') "the internal name never shows" "internal name leaked: '$fmt'"
+$cnt = D '#{server_sessions}'
+Check ($cnt -eq '0') "#{server_sessions} is 0" "#{server_sessions} gave '$cnt'"
+$loops = D '[#{S:#{session_name}}][#{W:#{window_name}}][#{P:#{pane_id}}]'
+Check ($loops -eq '[][][]') "S: W: P: loops walk nothing" "loops gave '$loops'"
+$ls = P list-sessions; $lsRc = $LASTEXITCODE
+Check ($lsRc -eq 0 -and (J $ls) -eq '') "list-sessions prints nothing, exit 0" "list-sessions rc=$lsRc out='$(J $ls)'"
+$lsf = J (P list-sessions -F '#{session_name}')
+Check ($lsf -eq '') "list-sessions -F prints nothing" "list-sessions -F gave '$lsf'"
+$lw = J (P list-windows -a)
+Check ($lw -eq '') "list-windows -a prints nothing" "list-windows -a gave '$lw'"
+P has-session -t __warm__ | Out-Null; $hrc = $LASTEXITCODE
+Check ($hrc -ne 0) "has-session -t __warm__ finds no session" "has-session -t __warm__ rc=$hrc"
 
-    # ======================================================================
-    Write-Head "1B: held empty server, raw TCP"
-    # ======================================================================
-    $warmBase = "${NS}____warm__"
-    if (Test-Path "$psmuxDir\$warmBase.port") {
-        $r = Send-Tcp $warmBase "display-message -p '[#{session_name}][#S][#{window_name}]'"
-        Check ($r -eq '[][][]') "TCP display-message on the held server: '$r'" "TCP display-message gave '$r'"
-        $si = Send-Tcp $warmBase "session-info"
-        Check ($si -like '__warm__:*') "session-info (internal, not a format) still identifies the standby" "session-info gave '$si'"
-    } else {
-        Write-Fail "held standby registry file $warmBase.port missing"
-    }
+# ======================================================================
+Write-Head "1B: held empty server, raw TCP"
+# ======================================================================
+$warmBase = "${NS}____warm__"
+if (Test-Path "$psmuxDir\$warmBase.port") {
+    $r = Send-Tcp $warmBase "display-message -p '[#{session_name}][#S][#{window_name}]'"
+    Check ($r -eq '[][][]') "TCP display-message on the held server: '$r'" "TCP display-message gave '$r'"
+    $si = Send-Tcp $warmBase "session-info"
+    Check ($si -like '__warm__:*') "session-info (internal, not a format) still identifies the standby" "session-info gave '$si'"
+} else {
+    Write-Fail "held standby registry file $warmBase.port missing"
 }
 
 # ======================================================================
@@ -135,8 +129,7 @@ Write-Head "1C: the next new-session claims that same server"
 P new-session -d -s $SESS | Out-Null
 Start-Sleep -Milliseconds 800
 $cpid = DT $SESS '#{pid}'
-if ($SharedMode) { Write-Skip "1C: no held process to claim in shared mode (#798 step 3)" }
-else { Check ($cpid -eq $spid) "claim landed in the held process ($cpid)" "claim pid $cpid, held pid $spid" }
+Check ($cpid -eq $spid) "claim landed in the held process ($cpid)" "claim pid $cpid, held pid $spid"
 $named = DT $SESS '#{session_name}|#S|#{session_windows}'
 Check ($named -eq "$SESS|$SESS|1") "the claimed session formats its name: '$named'" "claimed session formats '$named'"
 $untargeted = D '#{session_name}'
@@ -275,8 +268,7 @@ Start-Sleep -Milliseconds 2000
 if (-not $up) {
     Write-Fail "TUI: attached session never came up"
 } else {
-    if ($SharedMode) { Write-Skip "TUI: no held process to claim in shared mode (#798 step 3)" }
-    else { Check ((DT $SESS '#{pid}') -eq $hpid) "TUI: the attached new-session claimed the held server" "TUI: claimed pid $(DT $SESS '#{pid}') vs held $hpid" }
+    Check ((DT $SESS '#{pid}') -eq $hpid) "TUI: the attached new-session claimed the held server" "TUI: claimed pid $(DT $SESS '#{pid}') vs held $hpid"
     Check ((DT $SESS '#{client_session}') -eq $SESS) "TUI: client_session names the session" "TUI: client_session '$(DT $SESS '#{client_session}')'"
     if (-not (Test-Path $INJ)) {
         Write-Skip "injector could not be built (csc.exe unavailable)"

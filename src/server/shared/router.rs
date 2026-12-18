@@ -204,22 +204,109 @@ pub fn first_unsupported_aliased(line: &str, alias: impl Fn(&str) -> Option<Stri
 }
 
 fn first_unsupported_in(line: &str, alias: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    first_refused_in(line, alias, &|words: &[String]| is_supported(&words[0]))
+}
+
+/// Commands the namespace's held EMPTY server answers (#798 step 3, #897 D):
+/// the ones tmux runs on a server with no session (measured, tmux 3.4:
+/// `start-server \; set -g exit-empty off`, then `display -p '#{pid}'`,
+/// `show -g`, `ls`, `list-keys` and `new-session` work there, while
+/// `new-window`, `split-window`, `list-windows`, `send-keys`,
+/// `kill-session`, `has-session`, `capture-pane` and `list-panes` fail with
+/// `no current target`). The held server is an `AppState` with no window, so
+/// anything else would act on that hidden state instead of failing.
+pub const HELD_SERVES: &[&str] = &[
+    "display-message",
+    "show-options", "show-window-options",
+    "set-option", "set-window-option",
+    "set-environment", "show-environment",
+    "set-hook", "show-hooks",
+    "bind-key", "unbind-key", "list-keys",
+    "list-commands",
+    "list-sessions", "list-clients",
+    "kill-server",
+    "new-session",
+    "source-file", "if-shell", "run-shell", "wait-for",
+    "set-buffer", "show-buffer", "list-buffers", "delete-buffer",
+    "save-buffer", "load-buffer",
+    "show-messages",
+    "__config-warnings",
+    // the CLI's barrier after a set-option (main.rs: `set ...\nsession-info`,
+    // "its response proves the preceding mutation has been applied")
+    "session-info",
+];
+
+/// True when the held empty server answers `name` (`HELD_SERVES`), in any
+/// spelling the CLI takes.
+pub fn held_serves(name: &str) -> bool {
+    HELD_SERVES.contains(&name)
+        || crate::cli::full_command_name(name).is_some_and(|full| HELD_SERVES.contains(&full))
+}
+
+/// `held_serves` for a whole command: `list-windows -a` and `list-panes -a`
+/// list the server's windows and panes, which needs no session (tmux prints
+/// nothing for them on an empty server, at exit 0); without `-a` they list a
+/// session's.
+fn held_serves_command(words: &[String]) -> bool {
+    let name = words[0].as_str();
+    if held_serves(name) {
+        return true;
+    }
+    let full = crate::cli::full_command_name(name).unwrap_or(name);
+    if !matches!(full, "list-windows" | "list-panes") {
+        return false;
+    }
+    // getopt: `-F`, `-f` and `-t` take a value (the rest of the word or the
+    // next one), so the `-a` in `-F -a` is a format, not the flag.
+    let mut i = 1;
+    while let Some(w) = words.get(i) {
+        if !w.starts_with('-') || w.len() < 2 || w == "--" {
+            break;
+        }
+        for (k, c) in w[1..].char_indices() {
+            match c {
+                'a' => return true,
+                'F' | 'f' | 't' => {
+                    if k + 2 == w.len() {
+                        i += 1;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The first command of a line (aliases and if-shell branches as
+/// `first_unsupported_aliased`) that needs a session, which the held empty
+/// server does not have: tmux answers it `no current target`.
+pub fn first_needing_session_aliased(line: &str, alias: impl Fn(&str) -> Option<String>) -> Option<String> {
+    first_refused_in(line, &alias, &held_serves_command)
+}
+
+/// The first command of `line` (aliases expanded, if-shell branches walked)
+/// whose words `accept` refuses, by name.
+fn first_refused_in(line: &str, alias: &dyn Fn(&str) -> Option<String>, accept: &dyn Fn(&[String]) -> bool) -> Option<String> {
     for part in crate::config::split_chained_commands_pub(line.trim()) {
         let words = crate::commands::parse_command_line(&part);
-        let Some(name) = words.into_iter().next() else { continue };
-        let names: Vec<String> = match alias(&name) {
+        let Some(name) = words.first().cloned() else { continue };
+        let commands: Vec<Vec<String>> = match alias(&name) {
             Some(value) => crate::config::split_chained_commands_pub(&value)
                 .iter()
-                .filter_map(|command| crate::commands::parse_command_line(command).into_iter().next())
+                .map(|command| crate::commands::parse_command_line(command))
+                .filter(|w| !w.is_empty())
                 .collect(),
-            None => vec![name],
+            None => vec![words],
         };
-        if let Some(name) = names.into_iter().find(|name| !is_supported(name)) {
-            return Some(name);
+        if let Some(words) = commands.into_iter().find(|w| !accept(w)) {
+            return Some(words[0].clone());
         }
         // round 22: an if-shell's branches, aliases applied the same way.
         for branch in if_shell_branches_of(&part, alias) {
-            if let Some(name) = first_unsupported_in(&branch, alias) {
+            if let Some(name) = first_refused_in(&branch, alias, accept) {
                 return Some(name);
             }
         }
@@ -607,3 +694,7 @@ pub fn new_session_args_from_fields(fields: &[(String, String)]) -> NewSessionAr
 #[cfg(test)]
 #[path = "../../../tests-rs/test_r27_shared_listener_new_session_link.rs"]
 mod tests_r27_shared_listener_new_session_link;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_held_empty_server.rs"]
+mod tests_issue798_shared_held_empty_server;

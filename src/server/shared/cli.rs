@@ -674,15 +674,91 @@ pub(super) fn run(ns: Option<&str>) -> ! {
             "psmux: control mode (-C/-CC) with {}: not supported by the shared server yet (#798)",
             other
         )),
-        Some("start-server") | Some("start") | Some("warmup") => match ensure_server(ns) {
-            Ok(_) => std::process::exit(0),
-            Err(e) => fail(&format!("psmux: {e}")),
-        },
+        Some("start-server") | Some("start") | Some("warmup") => start_server(ns, start_server_list(&args).as_ref()),
         Some(other) => fail(&format!(
             "psmux: {}: not supported by the shared server yet (step 2 of #798)",
             other
         )),
     }
+}
+
+/// The commands queued after `start-server` in `args` (the whole argv) and
+/// the global flags they run under, as the default mode reads them (main.rs
+/// `start-server`: `split_command_queue` over the words after the command,
+/// whose first group is start-server's own). `split_new_session_list` keeps
+/// a start-server line whole, so the list is read here. None without one.
+fn start_server_list(args: &[String]) -> Option<NewSessionList> {
+    let (Some(index), _) = command_index(args) else { return None };
+    let commands: Vec<Vec<String>> = crate::cli::split_command_queue(&args[index + 1..])
+        .into_iter()
+        .skip(1)
+        .filter(|c| !c.is_empty())
+        .collect();
+    (!commands.is_empty()).then(|| NewSessionList { globals: args[1..index].to_vec(), commands })
+}
+
+/// `start-server` and the commands queued after it (#798 step 3, #897 D).
+///
+/// tmux starts the server and runs the whole list there before its
+/// server_loop looks at `exit-empty` (client.c, server.c): `start-server \;
+/// set -g exit-empty off` leaves an empty server that answers commands, and
+/// a plain `start-server` with exit-empty on leaves nothing. Here the shared
+/// server holds its empty server for the list (`hold`), each command runs as
+/// one invocation of this binary with the same global flags, the ones before
+/// the list's `new-session` addressed to the held server (the default mode's
+/// standby routing, main.rs `start-server`), and `release` hands the
+/// decision back to `exit-empty`. The list stops at its first error.
+fn start_server(ns: Option<&str>, list: Option<&NewSessionList>) -> ! {
+    let marker = match ensure_server(ns) {
+        Ok(m) => m,
+        Err(e) => fail(&format!("psmux: {e}")),
+    };
+    if let Err(e) = control_request(&marker, &["hold".to_string()]) {
+        fail(&format!("psmux: {e}"));
+    }
+    let mut code = 0;
+    if let Some(list) = list {
+        let held = crate::session::warm_base_for(ns);
+        let makes_session = list
+            .commands
+            .iter()
+            .any(|c| matches!(c.first().map(String::as_str), Some("new-session" | "new")));
+        let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
+        let mut to_held = true;
+        for command in &list.commands {
+            let mut child = std::process::Command::new(&exe);
+            child.args(&list.globals).args(command);
+            if to_held {
+                child.env(crate::session::ROUTE_WARM_ENV, &held);
+                if makes_session {
+                    child.env(crate::session::ROUTE_WARM_PIN_ENV, "1");
+                }
+            } else {
+                child.env_remove(crate::session::ROUTE_WARM_ENV);
+                child.env_remove(crate::session::ROUTE_WARM_PIN_ENV);
+            }
+            let _ = io::stdout().flush();
+            let status = child.status();
+            if matches!(command.first().map(String::as_str), Some("new-session" | "new")) {
+                to_held = false;
+            }
+            match status {
+                Ok(st) if st.success() => {}
+                Ok(st) => {
+                    code = st.code().unwrap_or(1);
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("psmux: {e}");
+                    code = 1;
+                    break;
+                }
+            }
+        }
+    }
+    // The server may already be gone (a `kill-server` in the list).
+    let _ = control_request(&marker, &["release".to_string()]);
+    std::process::exit(code)
 }
 
 /// The default mode's `control_mode` number for a control flag: 0 without
@@ -818,3 +894,7 @@ pub(super) fn start_grouped_on_connection(words: &[String]) -> Option<Result<(St
 #[cfg(test)]
 #[path = "../../../tests-rs/test_r27_shared_new_session_cli.rs"]
 mod tests_r27_shared_new_session_cli;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_issue798_shared_start_server_list.rs"]
+mod tests_issue798_shared_start_server_list;
