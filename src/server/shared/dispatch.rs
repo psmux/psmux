@@ -100,7 +100,10 @@ pub(crate) fn dispatch(
         let mut notify_events: Vec<&str> = Vec::new();
         let _prev_active_idx = app.active_idx;
         let _req_tag: &str = "";
-        crate::format::set_sessionless(false);
+        // #798 step 3: the held empty server (the only `__warm__` session
+        // of a shared server) answers as a server with no session, as the
+        // default mode's held standby does (run_server, #734).
+        crate::format::set_sessionless(app.is_warm_server());
         match req {
                 // shared: session and server lifetime
                 CtrlReq::KillSession => {

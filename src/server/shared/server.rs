@@ -43,6 +43,22 @@ mod across;
 
 static IN_SHARED_SERVER: AtomicBool = AtomicBool::new(false);
 
+/// The session id of the namespace's held EMPTY server (#798 step 3, #897
+/// D): the hidden session a shared server keeps while it has no session and
+/// `exit-empty` is off, or while a `start-server` list runs. It is registered
+/// as the namespace's standby (`<ns>____warm__`, with a `.held` marker while
+/// it holds), the form of an empty server the CLI already routes to (#734),
+/// so `display -p`, `show -g`, `set -g`, `ls` and `kill-server` reach it. It
+/// has no window and never takes an id from the data dir's session counter.
+const HELD_SID: usize = usize::MAX;
+
+/// How long a `start-server` list holds the empty server whatever
+/// `exit-empty` says, if its CLI never says it is done (`release`).
+const HOLD_PIN: Duration = Duration::from_secs(60);
+
+/// tmux's error for a command that needs a session on a server with none.
+const NO_CURRENT_TARGET: &str = "no current target";
+
 /// True inside the shared server process.
 pub(crate) fn in_shared_server() -> bool {
     IN_SHARED_SERVER.load(Ordering::Relaxed)
@@ -539,6 +555,14 @@ enum ControlCmd {
     /// a CLI typed in a pane that moved goes where the pane is (tmux finds
     /// the current pane from TMUX_PANE, cmd-find.c).
     PaneSession(usize),
+    /// `hold` (#798 step 3): a `start-server` is about to run its list; with
+    /// no session, the held empty server is made (if it is not there) and
+    /// kept until `release`, whatever `exit-empty` says, as tmux's server
+    /// runs a client's whole command list before it looks at exit-empty.
+    Hold,
+    /// `release`: the `start-server` list is done; from now on the empty
+    /// server stays only while `exit-empty` is off.
+    Release,
 }
 
 enum Msg {
@@ -924,6 +948,12 @@ fn run(ns: Option<String>) -> ! {
     let mut seen_windows: Option<WindowSeen> = None;
     let started = Instant::now();
     let mut last_client_activity = Instant::now();
+    // #798 step 3: until when a `start-server` list holds the empty server
+    // (`ControlCmd::Hold`), whether the held server's `.held` marker is
+    // written, and the `exit-empty` of the last session that ended.
+    let mut hold_pin: Option<Instant> = None;
+    let mut held_marked = false;
+    let mut last_exit_empty = true;
 
     loop {
         // Sessions to end after this pass, and why.
@@ -1093,6 +1123,34 @@ fn run(ns: Option<String>) -> ! {
                     let is_new_session = matches!(cmd, ControlCmd::NewSession(_));
                     let outcome = match cmd {
                         ControlCmd::Ping => Outcome::Done(String::new()),
+                        ControlCmd::Hold => {
+                            hold_pin = Some(Instant::now() + HOLD_PIN);
+                            let has_real = sessions.keys().any(|k| *k != HELD_SID);
+                            if has_real || sessions.contains_key(&HELD_SID) {
+                                Outcome::Done(String::new())
+                            } else {
+                                match create_held_session_guarded(&mut ids, &mut bufs, &ns, &msg_tx, &*pty_system, &globals) {
+                                    Ok(s) => {
+                                        sessions.insert(HELD_SID, s);
+                                        Outcome::Done(String::new())
+                                    }
+                                    Err(msg) => Outcome::Failed(msg),
+                                }
+                            }
+                        }
+                        ControlCmd::Release => {
+                            hold_pin = None;
+                            // The marker as the list left exit-empty, before
+                            // the CLI that ran the list returns.
+                            if let Some(h) = sessions.get(&HELD_SID) {
+                                let holds = !h.app.exit_empty;
+                                if holds != held_marked {
+                                    crate::session::set_held_marker(&h.app.port_file_base(), holds);
+                                    held_marked = holds;
+                                }
+                            }
+                            Outcome::Done(String::new())
+                        }
                         ControlCmd::PaneSession(id) => Outcome::Done(sessions_holding_pane(&sessions, &groups, id).join("
 ")),
                         ControlCmd::NewSession(args) => {
@@ -1145,7 +1203,9 @@ fn run(ns: Option<String>) -> ! {
         // self heal, frames for attached clients.
         let sids: Vec<usize> = sessions.keys().copied().collect();
         for sid in sids {
-            if ended.iter().any(|(e, _)| *e == sid) {
+            // The held empty server has no pane to reap and no client: its
+            // end is decided below, from exit-empty.
+            if sid == HELD_SID || ended.iter().any(|(e, _)| *e == sid) {
                 continue;
             }
             let flow = run_in(&mut sessions, &groups, sid, &mut ids, &mut bufs, &ns, false, |app, lp| {
@@ -1181,10 +1241,54 @@ fn run(ns: Option<String>) -> ! {
                 if let Ok(mut p) = globals.peers.write() {
                     p.retain(|p| p.sid != sid);
                 }
+                if sid == HELD_SID {
+                    held_marked = false;
+                } else {
+                    last_exit_empty = s.app.exit_empty;
+                }
                 end_session_guarded(s, sessions.is_empty(), pid);
             }
         }
         notify_unlinked_windows(&sessions, &groups, &mut seen_windows);
+        // #798 step 3 (#897 D): the held empty server. tmux's server_loop
+        // keeps a server with no session while exit-empty is off, and runs a
+        // client's whole command list first (`start-server ; set -g
+        // exit-empty off`).
+        let has_real = sessions.keys().any(|k| *k != HELD_SID);
+        if has_real {
+            // A session exists: the namespace's server is found through it.
+            if let Some(s) = sessions.remove(&HELD_SID) {
+                if let Ok(mut p) = globals.peers.write() {
+                    p.retain(|p| p.sid != HELD_SID);
+                }
+                held_marked = false;
+                end_session_guarded(s, false, pid);
+            }
+        } else if let Some(h) = sessions.get(&HELD_SID) {
+            let holds = !h.app.exit_empty;
+            if holds != held_marked {
+                crate::session::set_held_marker(&h.app.port_file_base(), holds);
+                held_marked = holds;
+            }
+            let pinned = hold_pin.is_some_and(|t| Instant::now() < t);
+            if !holds && !pinned {
+                shutdown(&mut sessions, &marker_path, pid, &ns, None);
+            }
+        } else if had_session && !last_exit_empty {
+            // The last session ended with exit-empty off: the server stays,
+            // empty, as tmux's does.
+            match create_held_session_guarded(&mut ids, &mut bufs, &ns, &msg_tx, &*pty_system, &globals) {
+                Ok(mut s) => {
+                    // exit-empty is a server option: what the last session
+                    // had is the server's, whatever the replay says.
+                    s.app.exit_empty = false;
+                    crate::session::set_held_marker(&s.app.port_file_base(), true);
+                    held_marked = true;
+                    sessions.insert(HELD_SID, s);
+                }
+                Err(_) => shutdown(&mut sessions, &marker_path, pid, &ns, None),
+            }
+        }
         if sessions.is_empty() {
             // tmux exit-empty: the last session ended. A server nobody gave
             // a session to (start-server) waits a little for one.
@@ -1907,6 +2011,8 @@ struct GroupStart {
     /// windows instead of a first window of its own, and its
     /// session-created hook fires once it holds them.
     no_first_window: bool,
+    /// The held empty server (#798 step 3): named `__warm__`, id `HELD_SID`.
+    held: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1925,6 +2031,12 @@ fn create_session_opts(
     }
     let mut preset_id = None;
     let name = match args.name.as_deref().filter(|n| !n.is_empty()) {
+        // The held empty server: the standby's name, which the CLI routes an
+        // untargeted command to while it is held, and hides from `ls`.
+        _ if group.held => {
+            preset_id = Some(HELD_SID);
+            "__warm__".to_string()
+        }
         Some(n) => n.to_string(),
         None => match group.name_prefix.as_deref() {
             Some(prefix) => {
@@ -1937,8 +2049,10 @@ fn create_session_opts(
     };
     // The same names the per session path refuses: one that collides with an
     // -L namespace's registry, and one no registry file name can carry.
-    if let Some(msg) = crate::session::reserved_session_name_error(ns.as_deref(), &name) {
-        return Err(msg);
+    if !group.held {
+        if let Some(msg) = crate::session::reserved_session_name_error(ns.as_deref(), &name) {
+            return Err(msg);
+        }
     }
     let base = match ns {
         Some(n) => format!("{}__{}", n, name),
@@ -2207,6 +2321,23 @@ fn create_session_guarded(
 ) -> Result<Session, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         create_session(args, ids, bufs, ns, msg_tx, pty_system, globals)
+    }))
+    .unwrap_or_else(|_| Err("create session failed: internal error (see crash.log)".to_string()))
+}
+
+/// Make the held empty server (#798 step 3): a session with no window,
+/// guarded as `create_session_guarded`.
+fn create_held_session_guarded(
+    ids: &mut ServerIds,
+    bufs: &mut ServerBuffers,
+    ns: &Option<String>,
+    msg_tx: &mpsc::Sender<Msg>,
+    pty_system: &dyn portable_pty::PtySystem,
+    globals: &Arc<Globals>,
+) -> Result<Session, String> {
+    let start = GroupStart { name_prefix: None, no_first_window: true, held: true };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        create_session_opts(&NewSessionArgs::default(), &start, ids, bufs, ns, msg_tx, pty_system, globals)
     }))
     .unwrap_or_else(|_| Err("create session failed: internal error (see crash.log)".to_string()))
 }
@@ -2516,6 +2647,11 @@ fn serve_session_connection(
                     Some(msg) => refuse(stream, &Outcome::Failed(msg), lines),
                     None => refuse(stream, &Outcome::Unsupported(name), lines),
                 },
+                // #798 step 3: the held empty server has no session; a
+                // command that needs one fails as on tmux's empty server.
+                None if sid == HELD_SID && router::first_needing_session_aliased(&line, |n| alias_of(&aliases, n)).is_some() => {
+                    refuse(stream, &Outcome::Failed(NO_CURRENT_TARGET.into()), lines)
+                }
                 None => {
                     note_group_kill_line(globals, sid, &line);
                     apply_global_writes(&line, sid, globals);
@@ -2529,6 +2665,10 @@ fn serve_session_connection(
         // copied arms in `dispatch`, and its %output comes from the loop's
         // `flush_control_output`. A command it sends that the shared server
         // does not run gets that command's error reply.
+        // Nothing attaches to the held empty server: tmux's `attach` with no
+        // session says `no sessions`.
+        router::Opening::Control { key: k } if k == key && sid == HELD_SID => refuse(stream, &Outcome::Failed("no sessions".into()), 1),
+        router::Opening::Undecided if waits_for_ok && sid == HELD_SID => refuse(stream, &Outcome::Failed("no sessions".into()), 1),
         router::Opening::Control { key: k } if k == key => connection::handle_connection(stream, tx, key, aliases),
         // A client waiting for `OK` (an attach): the handler answers it, as
         // before; its second line is `PERSISTENT`, and an attached client's
@@ -2729,6 +2869,12 @@ fn serve_gated(
                 if let Some(name) = refused_line(globals, sid, &text, &aliases) {
                     if let Ok(mut slot) = refusal.lock() {
                         *slot = Some(reply::reply_text(&Outcome::Unsupported(name)));
+                    }
+                    break 'read;
+                }
+                if sid == HELD_SID && router::first_needing_session_aliased(&text, |n| alias_of(&aliases, n)).is_some() {
+                    if let Ok(mut slot) = refusal.lock() {
+                        *slot = Some(reply::reply_text(&Outcome::Failed(NO_CURRENT_TARGET.into())));
                     }
                     break 'read;
                 }
@@ -3050,6 +3196,8 @@ fn serve_control(stream: std::net::TcpStream, key: &str, tx: mpsc::Sender<Msg>, 
     }
     let cmd = match line.trim() {
         "ping" => ControlCmd::Ping,
+        "hold" => ControlCmd::Hold,
+        "release" => ControlCmd::Release,
         other if other.starts_with("pane-session ") => {
             match super::pane_session_request_id(other) {
                 Some(id) => ControlCmd::PaneSession(id),
@@ -3434,7 +3582,7 @@ fn create_grouped_session(
             }
         },
     };
-    let start = GroupStart { name_prefix: Some(prefix.clone()), no_first_window: has_windows };
+    let start = GroupStart { name_prefix: Some(prefix.clone()), no_first_window: has_windows, held: false };
     let s = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         create_session_opts(args, &start, ids, bufs, ns, msg_tx, pty_system, globals)
     }))

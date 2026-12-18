@@ -204,6 +204,50 @@ pub fn first_unsupported_aliased(line: &str, alias: impl Fn(&str) -> Option<Stri
 }
 
 fn first_unsupported_in(line: &str, alias: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    first_refused_in(line, alias, &is_supported)
+}
+
+/// Commands the namespace's held EMPTY server answers (#798 step 3, #897 D):
+/// the ones tmux runs on a server with no session (measured, tmux 3.4:
+/// `start-server \; set -g exit-empty off`, then `display -p '#{pid}'`,
+/// `show -g`, `ls`, `list-keys` and `new-session` work there, while
+/// `new-window`, `split-window`, `list-windows`, `send-keys`,
+/// `kill-session`, `has-session`, `capture-pane` and `list-panes` fail with
+/// `no current target`). The held server is an `AppState` with no window, so
+/// anything else would act on that hidden state instead of failing.
+pub const HELD_SERVES: &[&str] = &[
+    "display-message",
+    "show-options", "show-window-options",
+    "set-option", "set-window-option",
+    "set-environment", "show-environment",
+    "set-hook", "show-hooks",
+    "bind-key", "unbind-key", "list-keys",
+    "list-commands",
+    "list-sessions", "list-clients",
+    "kill-server",
+    "new-session",
+    "source-file", "if-shell", "run-shell", "wait-for",
+    "set-buffer", "show-buffer", "list-buffers", "delete-buffer",
+    "save-buffer", "load-buffer",
+    "show-messages",
+    "__config-warnings",
+];
+
+/// True when the held empty server answers `name` (`HELD_SERVES`), in any
+/// spelling the CLI takes.
+pub fn held_serves(name: &str) -> bool {
+    HELD_SERVES.contains(&name)
+        || crate::cli::full_command_name(name).is_some_and(|full| HELD_SERVES.contains(&full))
+}
+
+/// The first command of a line (aliases and if-shell branches as
+/// `first_unsupported_aliased`) that needs a session, which the held empty
+/// server does not have: tmux answers it `no current target`.
+pub fn first_needing_session_aliased(line: &str, alias: impl Fn(&str) -> Option<String>) -> Option<String> {
+    first_refused_in(line, &alias, &held_serves)
+}
+
+fn first_refused_in(line: &str, alias: &dyn Fn(&str) -> Option<String>, accept: &dyn Fn(&str) -> bool) -> Option<String> {
     for part in crate::config::split_chained_commands_pub(line.trim()) {
         let words = crate::commands::parse_command_line(&part);
         let Some(name) = words.into_iter().next() else { continue };
@@ -214,12 +258,12 @@ fn first_unsupported_in(line: &str, alias: &dyn Fn(&str) -> Option<String>) -> O
                 .collect(),
             None => vec![name],
         };
-        if let Some(name) = names.into_iter().find(|name| !is_supported(name)) {
+        if let Some(name) = names.into_iter().find(|name| !accept(name)) {
             return Some(name);
         }
         // round 22: an if-shell's branches, aliases applied the same way.
         for branch in if_shell_branches_of(&part, alias) {
-            if let Some(name) = first_unsupported_in(&branch, alias) {
+            if let Some(name) = first_refused_in(&branch, alias, accept) {
                 return Some(name);
             }
         }
