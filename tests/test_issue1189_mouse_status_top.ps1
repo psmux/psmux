@@ -206,6 +206,27 @@ foreach ($mode in $Modes) {
             Start-Sleep -Milliseconds 500
         }
 
+        # H: the reporter's other setup: mouse-selection off with
+        # mouse-drag-enter-copy-mode on. A drag enters copy mode; in tmux the
+        # release (MouseDragEnd1Pane copy-pipe-and-cancel) copies L2 and leaves
+        # copy mode.
+        if (Want "H") {
+            Clear-Buffers
+            $null = P set -g mouse-selection off
+            $null = P set -g mouse-drag-enter-copy-mode on
+            Start-Sleep -Milliseconds 400
+            Drag $col $r2 ($col + 12) $r2
+            $buf = Get-Buf
+            $im = ((P display-message -t "$($script:S):0.0" -p '#{pane_in_mode}') | Out-String).Trim()
+            Cancel-Mode "$($script:S):0.0"
+            $null = P set -g mouse-selection on
+            $null = P set -g mouse-drag-enter-copy-mode off
+            if ($buf.StartsWith("M1189-L2-AB") -and $buf -notmatch "`n") { Write-Pass "$tag H: drag-enter-copy-mode drag on screen row $r2 yanked '$buf'" }
+            else { Write-Fail "$tag H: drag-enter-copy-mode drag on screen row $r2 yanked '$($buf -replace "`r?`n",'\n')', expected L2 only (#1189)" }
+            if ($im -eq "0") { Write-Pass "$tag H: release left copy mode" }
+            else { Write-Fail "$tag H: release left the pane in copy mode (pane_in_mode=$im) (#1189)" }
+        }
+
         # B: copy mode drag. The yank stops before the release cell in emacs
         # mode, so only the row is checked: it must be L2 and only L2.
         if (Want "B") {

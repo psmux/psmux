@@ -8622,6 +8622,16 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                                     rsel_block = false;
                                                     rsel_dragged = false;
                                                     selection_changed = true;
+                                                    // mouse-drag-enter-copy-mode asks for tmux's
+                                                    // MouseDrag1Pane -> copy-mode -M, which does not
+                                                    // depend on the client-side overlay: with
+                                                    // mouse-selection off a drag did nothing at all
+                                                    // (#1189). A pane that tracks the mouse still
+                                                    // gets the drag.
+                                                    copy_mode_drag_pending = (mouse_drag_enter_copy_mode
+                                                        && !pane_handles_mouse
+                                                        && !client_copy_mode)
+                                                        .then_some((pane_id, pane_rect, rel_col, rel_row));
                                                 } else {
                                                 // Ctrl+click extends an existing selection to the click
                                                 // position without starting a new one. (Shift+click
