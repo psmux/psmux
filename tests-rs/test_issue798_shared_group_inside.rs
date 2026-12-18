@@ -129,3 +129,19 @@ fn a_connection_kill_session_g_marks_its_target_or_its_own_session() {
     assert!(!take_group_kill("gk_own"), "no -g, -a, or another command: no mark");
     CONNECTION_SESSION.with(|c| *c.borrow_mut() = None);
 }
+
+#[test]
+fn a_start_queued_by_a_hook_carries_no_hooks() {
+    // tmux: a hook's new-session runs with CMDQ_STATE_NOHOOKS, so the session
+    // it makes fires no session-created; a binding's or prompt's does.
+    {
+        let _scope = crate::commands::NoHooksScope::enter();
+        queue_start(7, NewSessionArgs { name: Some("FH".into()), ..Default::default() });
+        queue_grouped_start(7, NewSessionArgs { name: Some("FG".into()), ..Default::default() }, "A".into());
+    }
+    queue_start(8, NewSessionArgs { name: Some("FB".into()), ..Default::default() });
+    let q = HOOK_STARTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    assert_eq!(q.len(), 3);
+    assert!(q[0].3 && q[1].3, "queued inside a hook scope");
+    assert!(!q[2].3, "queued outside any hook scope");
+}

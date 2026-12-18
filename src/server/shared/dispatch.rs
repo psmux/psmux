@@ -1777,7 +1777,11 @@ fn dispatch_request(
                     // enabling idioms like `rename-window '#{b:pane_current_path}'`.
                     let name = expand_format(&name, &app);
                     let name = crate::util::clean_name(&name);
-                    let win = &mut app.windows[app.active_idx]; win.name = name; win.manual_rename = true; meta_dirty = true; hook_event = Some("after-rename-window");
+                    let win = &mut app.windows[app.active_idx]; win.name = name; win.manual_rename = true; meta_dirty = true;
+                    // tmux window_set_name fires window-renamed on every
+                    // rename, an unchanged name included.
+                    notify_events.push("window-renamed");
+                    hook_event = Some("after-rename-window");
                 }
                 // copied from server/mod.rs run_server (line 7711 at 86a78100)
                 CtrlReq::ClientEnviron(env) => {
@@ -4248,6 +4252,9 @@ fn dispatch_request(
                 }
                 CtrlReq::RenameSession(name) => {
                     if let Some(cmds) = app.hooks.get("before-rename-session") { let cmds = cmds.clone(); crate::commands::run_hook_commands(&mut app, &cmds); }
+                    // tmux cmd-rename-session.c fires session-renamed only
+                    // for a new name (an unchanged one returns early).
+                    let renamed = name != app.session_name;
                     let old_path = crate::paths::port_file(&app.port_file_base());
                     let old_keypath = crate::paths::key_file(&app.port_file_base());
                     // Compute new port file base with socket_name prefix
@@ -4297,6 +4304,7 @@ fn dispatch_request(
                     // and its status line kept the old name (#759). Same as
                     // RenameWindow, which tmux redraws with server_status_*.
                     meta_dirty = true;
+                    if renamed { notify_events.push("session-renamed"); }
                     hook_event = Some("after-rename-session");
                 }
                 // copied from server/mod.rs run_server (line 7621 at 6048ad78)

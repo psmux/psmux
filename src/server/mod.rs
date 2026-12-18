@@ -681,6 +681,9 @@ fn ensure_session_registry_files(app: &AppState) {
 /// 14.5 ms of a 100 ms warm launch to prompt.
 fn auto_rename_windows(app: &mut AppState) -> bool {
     let mut changed = false;
+    // Windows renamed this tick: tmux names.c renames through
+    // window_set_name, which fires window-renamed for each.
+    let mut renamed = 0usize;
     // Out of `app` for the loop, which borrows the windows (#1162).
     let mut named_from_child = std::mem::take(&mut app.auto_named_from_child);
     let mut check_stale = std::mem::take(&mut app.name_check_stale);
@@ -768,6 +771,7 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
                     if !new_name.is_empty() && win.name != new_name {
                         win.name = new_name;
                         changed = true;
+                        renamed += 1;
                     }
                 }
             }
@@ -775,6 +779,9 @@ fn auto_rename_windows(app: &mut AppState) -> bool {
     }
     app.auto_named_from_child = named_from_child;
     app.name_check_stale = check_stale;
+    for _ in 0..renamed {
+        crate::commands::fire_hooks(app, "window-renamed");
+    }
     changed
 }
 
@@ -5208,7 +5215,11 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // enabling idioms like `rename-window '#{b:pane_current_path}'`.
                     let name = expand_format(&name, &app);
                     let name = crate::util::clean_name(&name);
-                    let win = &mut app.windows[app.active_idx]; win.name = name; win.manual_rename = true; meta_dirty = true; hook_event = Some("after-rename-window");
+                    let win = &mut app.windows[app.active_idx]; win.name = name; win.manual_rename = true; meta_dirty = true;
+                    // tmux window_set_name fires window-renamed on every
+                    // rename, an unchanged name included.
+                    notify_events.push("window-renamed");
+                    hook_event = Some("after-rename-window");
                 }
                 CtrlReq::ListWindows(resp) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let json = list_windows_json(&app)?; let _ = resp.send(json); }
                 CtrlReq::ListWindowsTmux(resp) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let text = list_windows_tmux(&app); let _ = resp.send(text); }
@@ -6138,6 +6149,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 CtrlReq::RenameSession(name) => {
                     if let Some(cmds) = app.hooks.get("before-rename-session") { let cmds = cmds.clone(); crate::commands::run_hook_commands(&mut app, &cmds); }
+                    // tmux cmd-rename-session.c fires session-renamed only
+                    // for a new name (an unchanged one returns early).
+                    let renamed = name != app.session_name;
                     let old_path = crate::paths::port_file(&app.port_file_base());
                     let old_keypath = crate::paths::key_file(&app.port_file_base());
                     // Compute new port file base with socket_name prefix
@@ -6187,6 +6201,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // and its status line kept the old name (#759). Same as
                     // RenameWindow, which tmux redraws with server_status_*.
                     meta_dirty = true;
+                    if renamed { notify_events.push("session-renamed"); }
                     hook_event = Some("after-rename-session");
                 }
                 CtrlReq::ClaimSession(name, client_cwd, client_priority, client_env_file, client_window_name, client_env_bytes, claim_size, resp) => {
