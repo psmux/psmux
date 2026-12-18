@@ -31,6 +31,9 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+# pwsh -File hands "-Modes default,shared" over as one string.
+$Modes = @($Modes | ForEach-Object { $_ -split "," } | Where-Object { $_ })
+$Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 $PSMUX = if ($Binary) { (Resolve-Path $Binary).Path } elseif ($env:PSMUX_EXE) { $env:PSMUX_EXE } else { (Get-Command psmux -EA Stop).Source }
 $run = "i1189" + (Get-Random -Maximum 99999)
 $ROOT = Join-Path $env:TEMP $run
@@ -63,7 +66,8 @@ $cases = @(
     @{ Pos = "top";    Lines = "on" },
     @{ Pos = "top";    Lines = "2" },
     @{ Pos = "bottom"; Lines = "2" },
-    @{ Pos = "top";    Lines = "off" }
+    @{ Pos = "top";    Lines = "off" },
+    @{ Pos = "top";    Lines = "on"; Border = "top" }
 )
 
 function P { & $PSMUX -L $script:NS @args 2>&1 }
@@ -156,6 +160,9 @@ foreach ($mode in $Modes) {
         Write-Host "`n--- $tag ---" -ForegroundColor Yellow
         $null = P set -g status $case.Lines
         $null = P set -g status-position $case.Pos
+        $bs = if ($case.Border) { $case.Border } else { "off" }
+        $null = P set -g pane-border-status $bs
+        if ($case.Border) { $tag += " pane-border-status $($case.Border)" }
         $null = P select-window -t "$($script:S):0"
         $null = P select-pane -t "$($script:S):0.0"
         Cancel-Mode "$($script:S):0.0"; Cancel-Mode "$($script:S):0.1"
@@ -239,6 +246,10 @@ foreach ($mode in $Modes) {
             if ($buf.StartsWith("M1189-L2-AB") -and $buf -notmatch "`n") { Write-Pass "$tag B: copy mode drag on screen row $r2 yanked '$buf'" }
             else { Write-Fail "$tag B: copy mode drag on screen row $r2 yanked '$($buf -replace "`r?`n",'\n')', expected L2 only (#1189)" }
         }
+
+        # With pane-border-status top the border rows carry titles; the
+        # selection cases above are what that layout adds (#669 covers the rest).
+        if ($case.Border) { continue }
 
         # Locate the border on screen: the row of horizontal line characters
         # between the panes (the first row whose text, from col 0, is all box
