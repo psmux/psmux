@@ -511,11 +511,10 @@ in a tool that keys on them. Do not build on these:
 
 `session_stack`, `window_bigger`, `window_offset_x`, `window_offset_y`, `window_stack_index`,
 `window_cell_width`, `window_cell_height`, `window_linked_sessions_list`, `pane_dead_signal`,
-`pane_dead_status`, `pane_dead_time`, `pane_start_path`, `cursor_flag`,
+`pane_dead_status`, `pane_dead_time`, `pane_start_path`,
 `client_utf8`, `client_cell_width`, `client_cell_height`,
-`client_written`, `client_discarded`, `alternate_saved_x`, `alternate_saved_y`,
-`insert_flag`, `keypad_cursor_flag`, `keypad_flag`, `wrap_flag`, `line`, `command`,
-`command_list_name`, `command_list_alias`, `command_list_usage`, `config_files`.
+`client_written`, `client_discarded`, `alternate_saved_x`, `alternate_saved_y`, `line`,
+`command`, `command_list_name`, `command_list_alias`, `command_list_usage`, `config_files`.
 
 To tell attached clients apart, use `list-clients -F '#{client_name} #{client_pid}
 #{client_readonly} #{client_flags}'` or `display-message -c <client> -p '...'`: those are live
