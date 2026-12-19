@@ -3578,6 +3578,14 @@ fn dispatch_request(
                 CtrlReq::ClearHistory(reset_hyperlinks) => {
                     crate::window_ops::clear_active_pane_history(&mut app, reset_hyperlinks);
                 }
+                // copied from server/mod.rs run_server (CtrlReq::ResetPaneTerminal
+                // at 565cb99c): send-keys -R resets the pane, and scroll-on-clear
+                // sends its screen to history first (#1015). With no arm here the
+                // request fell to the refusal, so -R did nothing in shared mode.
+                CtrlReq::ResetPaneTerminal => {
+                    crate::window_ops::reset_active_pane_terminal(&mut app);
+                    state_dirty = true;
+                }
                 CtrlReq::SaveBuffer(path) => {
                     if let Some(content) = app.paste_top() {
                         let _ = std::fs::write(&path, content);
