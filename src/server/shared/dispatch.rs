@@ -3240,6 +3240,31 @@ fn dispatch_request(
                 // here, by execute_command_string's shared start
                 // (queue_loop_start). Its server wide writes reach every
                 // session, as a line's do.
+                // copied from server/mod.rs run_server (CtrlReq::DecideOtherSession
+                // at 81b83b40). A one shot `show-options -t B` (and list-windows,
+                // show-environment, set-environment, lock-session) on A's
+                // listener whose bare `-t` the listener does not route: the
+                // connection relays it to B's listener from its own thread. With
+                // no arm it read B's options from A.
+                CtrlReq::DecideOtherSession(line, resp) => {
+                    let words = crate::commands::parse_command_line(&line);
+                    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+                    let decision = if parts.is_empty() {
+                        crate::commands::OtherSessionDecision::Local
+                    } else {
+                        crate::commands::decide_other_session(&app, &parts, &line)
+                    };
+                    let reply = match decision {
+                        crate::commands::OtherSessionDecision::Local => Ok(None),
+                        crate::commands::OtherSessionDecision::Other { port, key, line, .. } => Ok(Some((port, key, line))),
+                        crate::commands::OtherSessionDecision::Refused(msg) => {
+                            app.status_message = Some((msg.clone(), Instant::now(), None));
+                            state_dirty = true;
+                            Err(msg)
+                        }
+                    };
+                    let _ = resp.send(reply);
+                }
                 // As run_server's arm (server/mod.rs CtrlReq::ForwardToOtherSession):
                 // an attached client's `set -t B:` runs in B (#1014 case 3).
                 CtrlReq::ForwardToOtherSession(line, resp) => {
