@@ -169,9 +169,21 @@ function Start-ProgressTui {
     }
     $launcher = Join-Path $statusDir 'psmux-progress-tui.ps1'
     $tui = Join-Path $PSScriptRoot 'Show-SweepDashboard.ps1'
+    # The launcher runs the board again if it ever ends without a quit asked
+    # for (Show-SweepDashboard writes tui-quit.flag only then), so a crash
+    # costs a second, not the window.
+    $flag = Join-Path $statusDir 'tui-quit.flag'
+    Remove-Item $flag -ErrorAction SilentlyContinue
     Set-Content $launcher -Encoding UTF8 -Value @(
         'try { $r = $Host.UI.RawUI; $r.BufferSize = [Management.Automation.Host.Size]::new(150, 52); $r.WindowSize = [Management.Automation.Host.Size]::new(150, 52) } catch { }',
-        "& '$tui' -Title 'psmux MASTER PROGRESS'")
+        "`$flag = '$flag'",
+        'Remove-Item $flag -ErrorAction SilentlyContinue',
+        'while ($true) {',
+        "    try { & '$tui' -Title 'psmux MASTER PROGRESS' } catch { Add-Content -Path '$(Join-Path $statusDir 'tui-error.log')' -Value (""[{0}] board error: {1}"" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), `$_.Exception.Message) }",
+        '    if (Test-Path $flag) { break }',
+        "    Add-Content -Path '$(Join-Path $statusDir 'tui-error.log')' -Value (""[{0}] board ended without a quit, restarting"" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))",
+        '    Start-Sleep -Seconds 1',
+        '}')
     # HYGIENE_KEEP marks the window as meant to outlive the turn that opened
     # it, so session cleanup never reaps it (it vanished on 2026-12-19).
     $env:HYGIENE_KEEP = '1'
@@ -407,7 +419,7 @@ $script:FarmGuestProgress = {
             elseif ($l -match '\] Shard \d+/\d+: (\d+) suites') { $P.total = [int]$Matches[1] }
             elseif ($l -match '\] --- \[\d+/(\d+)\] Queuing') { if (-not $P.total) { $P.total = [int]$Matches[1] } }
             elseif ($l -match '\] START (\S+)') { $P.current = $Matches[1]; $P.currentSince = $ts; $tail.Add("$($ts.Substring([math]::Max(0,$ts.Length-8))) START $($Matches[1])") }
-            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(\S+)(.*)$') {
+            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(\S+)(.*)$' -and $l -notmatch 'killing process tree') {
                 $st = $Matches[1]; $nm = $Matches[2]; $P.done++
                 switch ($st) { 'PASS' { $P.pass++ } 'SKIP' { $P.skip++ } default { $P.fail++; $P.failed += "$nm ($st)" } }
                 if ($P.current -eq $nm) { $P.current = ''; $P.currentSince = '' }

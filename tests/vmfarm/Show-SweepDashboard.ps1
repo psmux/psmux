@@ -119,7 +119,9 @@ function Get-RunState($dir) {
             if ($l -match '\] Shard \d+/\d+: (\d+) suites, estimated ([\d,]+)s') { $sh.Total = [int]$Matches[1]; $sh.EstTotal = [double]($Matches[2] -replace ',', '') }
             elseif ($l -match '\] --- \[\d+/(\d+)\] Queuing') { if (-not $sh.Total) { $sh.Total = [int]$Matches[1] } }
             elseif ($l -match '\] START (\S+)') { $sh.Current = $Matches[1]; $sh.CurrentSince = $t }
-            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(test_\S+)') {
+            # A timed out suite has two TIMEOUT lines ("after 240s, killing
+            # process tree", then its result): count the result only.
+            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(test_\S+)' -and $l -notmatch 'killing process tree') {
                 $st = $Matches[1]; $name = $Matches[2]
                 $sh.Done++
                 switch ($st) { 'PASS' { $sh.Pass++ } 'SKIP' { $sh.Skip++ } default { $sh.Fail++; $sh.FailNames += "$name ($st)" } }
@@ -553,8 +555,13 @@ if (-not $Once) {
     # (Windows Terminal with VT input) still sends it as input records.
     [Console]::Write("$esc[?1049h$esc[?25l")
 }
+$errLog = Join-Path $StatusDir 'tui-error.log'
+$script:QuitAsked = $false
 try {
-    while ($true) {
+    while (-not $script:QuitAsked) {
+      # One frame and its input. An error in it is logged and the next frame
+      # runs: no data or input surprise may close the window.
+      try {
         if (((Get-Date) - $lastLoad).TotalSeconds -ge $RefreshSeconds) {
             $states = @(Get-ActiveRuns | ForEach-Object { Get-RunState $_ })
             $lastLoad = Get-Date
@@ -567,7 +574,7 @@ try {
             $H = try { $Host.UI.RawUI.WindowSize.Height } catch { 45 }
         }
         $frame = Render $states $runSel $shardSel ($W - 1) $H
-        if ($Once) { $frame -join "`n"; break }
+        if ($Once) { $frame -join "`n"; $script:QuitAsked = $true; continue }
         [Console]::Write("$esc[H" + ($frame -join "`n"))
         # Redraw every 500 ms (the clock, elapsed and ETA move on screen) and
         # at once after any key or click.
@@ -588,7 +595,9 @@ try {
                     $mx = [int]$p[1]; $my = [int]$p[2]; $btn = [uint32]$p[3]; $fl = [int]$p[4]
                     if ($fl -band 4) {
                         # Wheel: the high word of the button state is the signed delta.
-                        $delta = [int16](($btn -shr 16) -band 0xFFFF)
+                        # Signed by hand: [int16] of 0xFF88 (wheel down) throws an
+                        # overflow, and that closed the window (2026-12-19).
+                        $delta = [int](($btn -shr 16) -band 0xFFFF); if ($delta -ge 0x8000) { $delta -= 0x10000 }
                         $act = if ($delta -gt 0) { 'wheelup' } else { 'wheeldown' }
                     } elseif ($fl -eq 0 -and ($btn -band 1)) {
                         $h = @($script:Hits | Where-Object { $_.Y -eq $my -and $mx -ge $_.X1 -and $mx -le $_.X2 }) | Select-Object -First 1
@@ -613,13 +622,21 @@ try {
                     'end' { $script:LogScroll = 0 }
                     'home' { $script:LogScroll = 100000 }
                     'reload' { $lastLoad = [datetime]::MinValue }
-                    'quitnow' { return }
-                    'quit' { if ($script:QuitArm -and ((Get-Date) - $script:QuitArm).TotalSeconds -lt 3) { return } else { $script:QuitArm = Get-Date } }
+                    'quitnow' { $script:QuitAsked = $true }
+                    'quit' { if ($script:QuitArm -and ((Get-Date) - $script:QuitArm).TotalSeconds -lt 3) { $script:QuitAsked = $true } else { $script:QuitArm = Get-Date } }
                 }
             }
             if (-not $acted) { Start-Sleep -Milliseconds 30 }
         }
+      } catch {
+        try { Add-Content -Path $errLog -Value ("[{0}] {1} at {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $_.Exception.Message, $_.InvocationInfo.PositionMessage) } catch { }
+        if ($Once) { throw }
+        Start-Sleep -Milliseconds 500
+      }
     }
+    # A quit asked for on purpose: the launcher reads this and does not start
+    # the window again (any other end of this script is a crash it restarts).
+    if (-not $Once) { try { Set-Content -Path (Join-Path $StatusDir 'tui-quit.flag') -Value (Get-Date -Format s) } catch { } }
 } finally {
     if ($vmJob) { Stop-Job $vmJob -ErrorAction SilentlyContinue; Remove-Job $vmJob -Force -ErrorAction SilentlyContinue }
     if (-not $Once) { [Console]::Write("$R$esc[?25h$esc[?1049l"); try { [PsmuxDashIn]::Restore() } catch { } }
