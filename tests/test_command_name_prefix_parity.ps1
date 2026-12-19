@@ -187,7 +187,7 @@ $ErrRe = 'unknown command|ambiguous command'
 # tests\test_issue798_shared_command_sweep.ps1 KnownGaps). In shared mode a
 # word that resolves to one of these is refused under its FULL name, which
 # still shows the lookup worked; that is reported, not counted.
-$SharedGaps = @('link-window', 'unlink-window', 'new-pane', 'show-prompt-history', 'clear-prompt-history', 'server-access')
+$SharedGaps = @('link-window', 'unlink-window', 'new-pane', 'server-access')
 # The refusal names the full name, or the word as typed when a CLI arm took
 # the tmux alias itself (`linkw`).
 function Is-SharedGap($name, $out, $word) { $script:Mode -eq 'shared' -and $SharedGaps -contains $name -and $out -match "unknown command: ($([regex]::Escape($name))|$([regex]::Escape($word)))`$" }
@@ -242,10 +242,9 @@ foreach ($script:Mode in @('per-session', 'shared')) {
         if ($r.Code -eq 0 -and $l1 -ne $l0) { Write-Pass "nextl changed the layout" } else { Write-Fail "nextl: ($($r.Code)) '$($r.Out)', layout '$l0' -> '$l1'" }
         $r = Invoke-P @('prevl', '-t', 'base'); $l2 = P display -p -t base '#{window_layout}'
         if ($r.Code -eq 0 -and $l2 -eq $l0) { Write-Pass "prevl restored the layout" } else { Write-Fail "prevl: ($($r.Code)) '$($r.Out)', layout '$l1' -> '$l2' (want '$l0')" }
-        if ($script:Mode -eq 'shared') { Write-Host "  [INFO] showphist/clearphist: shared mode gap" -ForegroundColor DarkGray } else {
+        # r28: served in shared mode too.
         $r = Invoke-P @('showphist'); if ($r.Code -eq 0 -and $r.Out -notmatch $ErrRe) { Write-Pass "showphist rc 0" } else { Write-Fail "showphist: ($($r.Code)) $($r.Out)" }
         $r = Invoke-P @('clearphist'); if ($r.Code -eq 0 -and $r.Out -notmatch $ErrRe) { Write-Pass "clearphist rc 0" } else { Write-Fail "clearphist: ($($r.Code)) $($r.Out)" }
-        }
         $r = Invoke-P @('list-session', '-F', '#{session_name}'); if ($r.Code -eq 0 -and ($r.Out -split "`n") -contains 'base') { Write-Pass "list-session lists base" } else { Write-Fail "list-session: ($($r.Code)) $($r.Out)" }
         $r = Invoke-P @('list-w', '-t', 'base', '-F', '#{window_panes}'); Check "list-w -t base window_panes" "$($r.Code) $($r.Out)" "0 2"
         Invoke-P @('set-op', '-g', '@c1', 'cli') | Out-Null; Check "set-op -g @c1" (V '@c1') 'cli'
@@ -260,7 +259,7 @@ foreach ($script:Mode in @('per-session', 'shared')) {
         Set-Content -Path $good -Value (@(
             "set-op -g @f1 conf", "set-window-o -g @f2 conf", "nextl -t base", "prevl -t base", "nextl -t base",
             "rename-w -t base confname", "if-s -F 1 'set -g @f3 conf'"
-        ) + @(if ($script:Mode -ne 'shared') { "showphist", "clearphist" }))
+        ) + @("showphist", "clearphist"))
         Invoke-P @('select-layout', '-t', 'base', 'even-horizontal') | Out-Null
         $l0 = P display -p -t base '#{window_layout}'
         $r = Invoke-P @('source-file', $good)

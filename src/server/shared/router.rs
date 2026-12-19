@@ -173,6 +173,11 @@ pub const SUPPORTED: &[&str] = &[
     // r27-shC: psmux's run-command, a line run the way a binding runs it
     // (execute_command_string); the dispatch checks the line it carries.
     "run-command", "runcmd",
+    // r28: a CLI `show-prompt-history` / `clear-prompt-history` exits 0 on a
+    // per session server (the handler's arms); refused here it was
+    // `unknown command` with exit 1. Dispatch arms copied in r28.
+    "show-prompt-history", "showphist",
+    "clear-prompt-history", "clearphist",
 ];
 
 /// True when `name` is a command the step 2 shared server runs: listed, or
