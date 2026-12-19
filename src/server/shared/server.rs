@@ -2950,6 +2950,12 @@ fn loopback_pair() -> io::Result<(std::net::TcpStream, std::net::TcpStream)> {
     Ok((theirs, ours))
 }
 
+/// The gate's read tick: the first, and the longest it doubles to while the
+/// client sends nothing. It only bounds how long a client that keeps its end
+/// open after the reply holds the connection's threads.
+const GATE_TICK_FIRST: Duration = Duration::from_millis(1000);
+const GATE_TICK_MAX: Duration = Duration::from_secs(16);
+
 /// Serve a one shot connection whose opening was admitted, checking EVERY
 /// command line it sends, not only the first (#897 B).
 ///
@@ -3024,9 +3030,11 @@ fn serve_gated(
     // The timeout only lets this loop see `done` for a client that keeps its
     // end open after the reply's EOF; a CLI closes it, which ends the read at
     // once. A wait-for held open for a long time (#968) costs one wake per
-    // tick, so the tick is long: 50 parked waits at 200 ms cost 1.25 percent
-    // of a core.
-    let _ = outer.set_read_timeout(Some(Duration::from_millis(1000)));
+    // tick on top of the handler's own one second client check, so the tick
+    // doubles on each idle timeout up to GATE_TICK_MAX: 50 parked waits at a
+    // fixed 1 s tick doubled the default mode's server CPU.
+    let mut tick = GATE_TICK_FIRST;
+    let _ = outer.set_read_timeout(Some(tick));
     let mut r = io::BufReader::new(outer);
     let mut pending: Vec<u8> = Vec::new();
     let mut index = 0usize;
@@ -3041,7 +3049,13 @@ fn serve_gated(
             Ok(0) => true,
             Ok(_) if pending.ends_with(b"\n") => false,
             Ok(_) => continue, // the last line, without its newline: EOF next
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => continue,
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                if tick < GATE_TICK_MAX {
+                    tick = (tick * 2).min(GATE_TICK_MAX);
+                    let _ = r.get_ref().set_read_timeout(Some(tick));
+                }
+                continue;
+            }
             Err(_) => break,
         };
         if !pending.is_empty() {
