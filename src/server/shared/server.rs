@@ -294,6 +294,51 @@ pub(crate) fn queue_other_session_line(app: &AppState, parts: &[&str], cmd: &str
     true
 }
 
+/// `CtrlReq::ForwardToOtherSession` in the shared server: a `set` line an
+/// attached client sends (its command prompt, a binding's line) whose `-t`
+/// names another session of this server (connection.rs
+/// `forwarded_set_to_other_session`). The per session server sends such a
+/// line to the named session's listener (`commands::route_to_other_session`);
+/// the shared server refused the request, so the connection ran the line in
+/// the client's own session and `set -s -t B: user-keys[0] "\e[99~"` typed
+/// in A never reached B (#1014 case 3). The line goes to that session's
+/// listener here too, where it is routed, checked and its server wide writes
+/// spread like any line arriving there, but from a thread of its own: the
+/// loop thread must not wait for a listener whose handler needs the loop.
+/// Ok(false): the line is this session's; Ok(true): sent; Err: tmux's error.
+pub(crate) fn forward_line_to_sibling(app: &AppState, line: &str) -> Result<bool, String> {
+    let words = crate::commands::parse_command_line(line);
+    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+    if parts.is_empty() {
+        return Ok(false);
+    }
+    let (port, key, line) = match crate::commands::decide_other_session(app, &parts, line) {
+        crate::commands::OtherSessionDecision::Local => return Ok(false),
+        crate::commands::OtherSessionDecision::Refused(msg) => return Err(msg),
+        crate::commands::OtherSessionDecision::Other { port, key, line, .. } => (port, key, line),
+    };
+    let header = crate::commands::nohooks_header();
+    thread::spawn(move || {
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        let Ok(mut s) = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)) else {
+            return;
+        };
+        let _ = s.set_nodelay(true);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = write!(s, "AUTH {}\n{}{}\n", key, header, line);
+        let _ = s.flush();
+        // No half-close (NO CLIENT HALF-CLOSE in session.rs): the handler
+        // closes this one shot connection once the line has run.
+        let mut sink = [0u8; 4096];
+        while let Ok(k) = io::Read::read(&mut s, &mut sink) {
+            if k == 0 {
+                break;
+            }
+        }
+    });
+    Ok(true)
+}
+
 /// The marked pane's id while that pane still exists in `app`.
 fn valid_marked_pane(app: &AppState) -> Option<usize> {
     app.marked_pane
