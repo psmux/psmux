@@ -393,15 +393,17 @@ pub fn note_group_kill_on_connection(words: &[String]) {
     server::note_group_kill_on_connection(words);
 }
 
-/// A command line an attached client sent (connection.rs, persistent
-/// connections only): its server wide writes go to every other session of
-/// the shared server first, as the CLI's and a hook's do. Does nothing
-/// outside the shared server.
-pub fn spread_connection_line(line: &str) {
-    if !server::in_shared_server() {
+/// A command an attached client sent (connection.rs, persistent connections
+/// only, write commands only), as its words: its server wide writes go to
+/// every other session of the shared server first, as the CLI's and a
+/// hook's do. Its first act is one thread-local read, false on every thread
+/// but a shared server's attached client connection, so outside the shared
+/// server it does nothing else.
+pub fn spread_connection_line(words: &[String]) {
+    if !server::connection_spreads() {
         return;
     }
-    server::spread_connection_line(line);
+    server::spread_connection_line(&crate::command_alias::command_line(words));
 }
 
 /// The line the CLI's `kill-session` sends the session (main.rs): master's

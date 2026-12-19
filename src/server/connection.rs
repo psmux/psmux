@@ -3893,11 +3893,6 @@ loop {
         Some(read) => read,
         None => effective_line,
     };
-    // #798: in the shared server an attached client's server wide write
-    // (`set -g`, `set -s`, `bind` ...) reaches every session; no op anywhere else.
-    if persistent {
-        crate::server::shared::spread_connection_line(&effective_line);
-    }
     // The alias is looked up on the word as typed, before the word is read as
     // a tmux name or prefix (normalize_command_words), as tmux expands an
     // alias before cmd_find.
@@ -3930,6 +3925,10 @@ loop {
     crate::cli::canonicalize_target_values(&mut parsed);
     let raw_cmd = parsed.get(0).map(|s| s.as_str()).unwrap_or("");
     let (cmd, args): (&str, Vec<&str>) = (raw_cmd, parsed.iter().skip(1).map(|s| s.as_str()).collect());
+    // #798: no op unless PSMUX_SERVER_MODE=shared.
+    if persistent && matches!(cmd, "set-option" | "set" | "set-window-option" | "setw" | "set-hook" | "set-environment" | "setenv" | "bind-key" | "bind" | "unbind-key" | "unbind") {
+        crate::server::shared::spread_connection_line(&parsed);
+    }
     write_stream.running(cmd);
     // select-pane / last-pane read flags by exact token below (the -t scan,
     // the -l/-m/-T arms), so a clustered `-dt %2` lost its target and fenced

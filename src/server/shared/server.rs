@@ -183,6 +183,20 @@ thread_local! {
     /// client's), for `spread_connection_line`. None on every other thread,
     /// and always in a per session server.
     static CONNECTION_SPREAD: std::cell::RefCell<Option<(usize, Arc<Globals>)>> = const { std::cell::RefCell::new(None) };
+    /// Whether CONNECTION_SPREAD is set: the one read the protocol handler's
+    /// call pays on every other thread.
+    static CONNECTION_SPREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True only on a shared server thread serving an attached client.
+pub(crate) fn connection_spreads() -> bool {
+    CONNECTION_SPREADS.with(|c| c.get())
+}
+
+/// Mark this thread as serving session `sid`'s attached client.
+fn mark_connection_spreads(sid: usize, globals: &Arc<Globals>) {
+    CONNECTION_SPREAD.with(|c| *c.borrow_mut() = Some((sid, globals.clone())));
+    CONNECTION_SPREADS.with(|c| c.set(true));
 }
 
 /// A command line an attached client sent (its command prompt, a key
@@ -200,15 +214,6 @@ thread_local! {
 /// and spreading it here as well ran an append (`set -ga`) twice. No op off
 /// a shared server connection thread.
 pub(crate) fn spread_connection_line(line: &str) {
-    // Most lines are keys and client bookkeeping: look no further at them.
-    let first = line.split_whitespace().next().unwrap_or("");
-    if !matches!(
-        first,
-        "set-option" | "set" | "set-window-option" | "setw" | "set-hook" | "set-environment" | "setenv"
-            | "bind-key" | "bind" | "unbind-key" | "unbind"
-    ) {
-        return;
-    }
     let Some((sid, globals)) = CONNECTION_SPREAD.with(|c| c.borrow().clone()) else { return };
     if sibling_peer(&globals, sid, line).is_some()
         && matches!(
@@ -797,6 +802,11 @@ fn record_and_queue(globals: &Globals, origin: usize, writes: Vec<String>, done:
         return 0;
     };
     r.extend(writes.iter().map(|w| (origin, w.clone())));
+    // One line per spread write (PSMUX_SERVER_DEBUG=1): how a test proves a
+    // write made once is spread once, whichever route it came by.
+    for w in &writes {
+        crate::debug_log::server_log("shared-spread", &format!("from session {}: {}", origin, w));
+    }
     let others: Vec<Peer> = globals
         .peers
         .read()
@@ -2847,7 +2857,7 @@ fn serve_session_connection(
         // Its lines spread their server wide writes from inside the handler
         // (`spread_connection_line`).
         router::Opening::Undecided if waits_for_ok => {
-            CONNECTION_SPREAD.with(|c| *c.borrow_mut() = Some((sid, globals.clone())));
+            mark_connection_spreads(sid, globals);
             connection::handle_connection(stream, tx, key, aliases)
         }
         // A good AUTH, then bytes but no whole command line: a first line
@@ -2859,7 +2869,7 @@ fn serve_session_connection(
         }
         // An attached client, or no good AUTH (the handler refuses it).
         _ => {
-            CONNECTION_SPREAD.with(|c| *c.borrow_mut() = Some((sid, globals.clone())));
+            mark_connection_spreads(sid, globals);
             connection::handle_connection(stream, tx, key, aliases)
         }
     }
