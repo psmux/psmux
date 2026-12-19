@@ -178,6 +178,47 @@ thread_local! {
     /// (`serve_session_connection`), for a `kill-session -g` without `-t`
     /// that the protocol handler runs on it.
     static CONNECTION_SESSION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The session id and server state of the connection this thread hands
+    /// to the protocol handler without reading its lines first (an attached
+    /// client's), for `spread_connection_line`. None on every other thread,
+    /// and always in a per session server.
+    static CONNECTION_SPREAD: std::cell::RefCell<Option<(usize, Arc<Globals>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A command line an attached client sent (its command prompt, a key
+/// binding's line), called by the protocol handler before it runs the line.
+/// tmux keeps one server and one global option table, so a server wide write
+/// (`router::global_writes`: `set -s`, `set -g`, `setw -g`, `set-hook -g`,
+/// `setenv -g`, `bind`) made in session A is what B reads too. A one shot
+/// line gets this on the listener (`serve_session_connection`) and a hook's
+/// in `spread_hook_writes`; an attached client's connection goes to the
+/// handler unread, so `set -g @g yes` typed at A's prompt stayed in A. The
+/// line is spread as the listener spreads it, to every other session,
+/// waiting for the deliveries; the handler then runs it as before. A `set`
+/// whose `-t` names another session is left alone: the handler forwards it
+/// to that session's listener (`forward_line_to_sibling`), which spreads it,
+/// and spreading it here as well ran an append (`set -ga`) twice. No op off
+/// a shared server connection thread.
+pub(crate) fn spread_connection_line(line: &str) {
+    // Most lines are keys and client bookkeeping: look no further at them.
+    let first = line.split_whitespace().next().unwrap_or("");
+    if !matches!(
+        first,
+        "set-option" | "set" | "set-window-option" | "setw" | "set-hook" | "set-environment" | "setenv"
+            | "bind-key" | "bind" | "unbind-key" | "unbind"
+    ) {
+        return;
+    }
+    let Some((sid, globals)) = CONNECTION_SPREAD.with(|c| c.borrow().clone()) else { return };
+    if sibling_peer(&globals, sid, line).is_some()
+        && matches!(
+            crate::commands::parse_command_line(line).first().map(String::as_str),
+            Some("set-option" | "set")
+        )
+    {
+        return;
+    }
+    apply_global_writes(line, sid, &globals);
 }
 
 /// `kill-session -g` on a connection (connection.rs arm, an attached
@@ -2685,7 +2726,7 @@ fn serve_session_connection(
     key: &str,
     aliases: Aliases,
     sid: usize,
-    globals: &Globals,
+    globals: &Arc<Globals>,
     identity: &Arc<Vec<(String, String)>>,
 ) {
     // A job this connection's handler starts (run-shell, an if-shell
@@ -2803,7 +2844,12 @@ fn serve_session_connection(
         // A client waiting for `OK` (an attach): the handler answers it, as
         // before; its second line is `PERSISTENT`, and an attached client's
         // connection is not gated.
-        router::Opening::Undecided if waits_for_ok => connection::handle_connection(stream, tx, key, aliases),
+        // Its lines spread their server wide writes from inside the handler
+        // (`spread_connection_line`).
+        router::Opening::Undecided if waits_for_ok => {
+            CONNECTION_SPREAD.with(|c| *c.borrow_mut() = Some((sid, globals.clone())));
+            connection::handle_connection(stream, tx, key, aliases)
+        }
         // A good AUTH, then bytes but no whole command line: a first line
         // over the peek buffer, or one still arriving at the deadline (#897
         // B). The handler answers it as a per session server does, but every
@@ -2812,7 +2858,10 @@ fn serve_session_connection(
             serve_gated(stream, tx, key, aliases, sid, globals, 1, identity.clone());
         }
         // An attached client, or no good AUTH (the handler refuses it).
-        _ => connection::handle_connection(stream, tx, key, aliases),
+        _ => {
+            CONNECTION_SPREAD.with(|c| *c.borrow_mut() = Some((sid, globals.clone())));
+            connection::handle_connection(stream, tx, key, aliases)
+        }
     }
 }
 

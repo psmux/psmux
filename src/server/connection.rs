@@ -3893,6 +3893,11 @@ loop {
         Some(read) => read,
         None => effective_line,
     };
+    // #798: in the shared server an attached client's server wide write
+    // (`set -g`, `set -s`, `bind` ...) reaches every session; no op anywhere else.
+    if persistent {
+        crate::server::shared::spread_connection_line(&effective_line);
+    }
     // The alias is looked up on the word as typed, before the word is read as
     // a tmux name or prefix (normalize_command_words), as tmux expands an
     // alias before cmd_find.
