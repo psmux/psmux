@@ -73,7 +73,10 @@ function Run-Mode($mode) {
         'bind z set -s user-keys[3] zzz'
     ) -join "`n" | Set-Content $conf -Encoding ASCII
     $env:PSMUX_CONFIG_FILE = $conf
+    # The server logs one `shared-spread` line per write it spreads.
+    $env:PSMUX_SERVER_DEBUG = "1"
     & $PSMUX -L $ns new-session -d -s B 2>&1 | Out-Null
+    Remove-Item Env:PSMUX_SERVER_DEBUG -EA SilentlyContinue
     Wait-Session $ns B
     $steps = @(
         (Prompt 'set -s user-keys[0] abc'),
@@ -93,6 +96,9 @@ function Run-Mode($mode) {
     $script:OpenedPids += $p.Id
     Remove-Item Env:PSMUX_VT_INPUT -EA SilentlyContinue
     if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -EA SilentlyContinue }
+    # The CLI's own route, after the client's: spread on the listener only.
+    & $PSMUX -L $ns set -ga -t A: '@cli' 'z' 2>&1 | Out-Null
+    Start-Sleep -Milliseconds 500
     return $ns
 }
 
@@ -107,18 +113,19 @@ function Values($ns, $t) {
         '@local (prompt, session only)' = Show $ns @('show', '-qv', '-t', $t, '@local')
         '@app (prompt, set -ga, once)' = Show $ns @('show', '-gqv', '-t', $t, '@app')
         '@appb (prompt, set -ga -t B:, once)' = Show $ns @('show', '-gqv', '-t', $t, '@appb')
+        '@cli (CLI, set -ga, once)' = Show $ns @('show', '-gqv', '-t', $t, '@cli')
     }
 }
 
 $set = [ordered]@{
     'user-keys[0] (prompt, set -s)' = 'abc'; '@g (prompt, set -g)' = 'yes'; 'status-left (prompt, set -g)' = 'XYZ'
     'mode-keys (prompt, setw -g)' = 'vi'; '@bound (binding, set -g)' = 'yes'; 'user-keys[3] (binding, set -s)' = 'zzz'
-    '@local (prompt, session only)' = 'yes'; '@app (prompt, set -ga, once)' = 'x'; '@appb (prompt, set -ga -t B:, once)' = 'y'
+    '@local (prompt, session only)' = 'yes'; '@app (prompt, set -ga, once)' = 'x'; '@appb (prompt, set -ga -t B:, once)' = 'y'; '@cli (CLI, set -ga, once)' = 'z'
 }
 $untouched = [ordered]@{
     'user-keys[0] (prompt, set -s)' = ''; '@g (prompt, set -g)' = ''; 'status-left (prompt, set -g)' = '[#S] '
     'mode-keys (prompt, setw -g)' = 'emacs'; '@bound (binding, set -g)' = ''; 'user-keys[3] (binding, set -s)' = ''
-    '@local (prompt, session only)' = ''; '@app (prompt, set -ga, once)' = ''; '@appb (prompt, set -ga -t B:, once)' = 'y'
+    '@local (prompt, session only)' = ''; '@app (prompt, set -ga, once)' = ''; '@appb (prompt, set -ga -t B:, once)' = 'y'; '@cli (CLI, set -ga, once)' = ''
 }
 
 Write-Host "`n=== #798 shared: server wide writes from the prompt and bindings ===" -ForegroundColor Cyan
@@ -133,6 +140,22 @@ try {
         # A session option without -g stays in A, as in tmux.
         $want = if ($k -like '@local*') { '' } else { $set[$k] }
         Check "B $k" $b[$k] $want
+    }
+    # Each write is spread once, whichever route it came by: the prompt's
+    # (the attached client's connection), the forward of `-t B:` (B's
+    # listener) and the CLI's (A's listener). A second spread would also
+    # be a second delivery: a sibling's delivered line must not spread again.
+    $log = Get-ChildItem $TempHome -Recurse -Filter 'server_debug.log' -EA SilentlyContinue | Select-Object -First 1
+    if (-not $log) {
+        Write-Fail "no server_debug.log under the private data dir"
+    } else {
+        $lines = @(Get-Content $log.FullName | Where-Object { $_ -like '*shared-spread*' })
+        foreach ($w in @('@g', '@app', '@appb', '@cli', '@bound', 'status-left', 'user-keys[0]', 'user-keys[3]')) {
+            # The logged line quotes its words (`set -ga "@cli" "z"`).
+            $n = @($lines | Where-Object { ($_ -split '\s+' | ForEach-Object { $_.Trim('"', "'") }) -contains $w }).Count
+            Check "the write of $w was spread once" $n 1
+        }
+        Check "the session option @local was not spread" @($lines | Where-Object { ($_ -split '\s+' | ForEach-Object { $_.Trim('"', "'") }) -contains '@local' }).Count 0
     }
     & $PSMUX -L $ns kill-server 2>&1 | Out-Null
 
