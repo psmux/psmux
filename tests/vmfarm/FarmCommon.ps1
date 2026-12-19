@@ -175,10 +175,28 @@ function Start-ProgressTui {
     # HYGIENE_KEEP marks the window as meant to outlive the turn that opened
     # it, so session cleanup never reaps it (it vanished on 2026-12-19).
     $env:HYGIENE_KEEP = '1'
-    $c = Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcher`"" -PassThru
-    Start-Sleep -Milliseconds 1500
-    $kid = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($c.Id)" -ErrorAction SilentlyContinue | Select-Object -First 1).ProcessId
-    Set-Content $pidFile "$kid $($c.Id)"
+    # Started through WMI (Win32_Process.Create), not Start-Process: a child
+    # of the caller lives in the caller's job, and a caller started by a tool
+    # that closes its job on exit (a background shell of an agent) took the
+    # window down with it when the sweep ended (r28: the 05:32 window went at
+    # 08:36 with r28final1, the 17:03 one at 20:08 with r28final2). A WMI
+    # child belongs to no job, so the window outlives whoever opened it.
+    $cmd = "`"$(Join-Path $env:WINDIR 'System32\conhost.exe')`" pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcher`""
+    $cid = $null
+    try {
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } -ErrorAction Stop
+        if ($r.ReturnValue -eq 0) { $cid = [int]$r.ProcessId }
+    } catch { }
+    if (-not $cid) {
+        $c = Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcher`"" -PassThru
+        $cid = $c.Id
+    }
+    $kid = $null
+    for ($i = 0; $i -lt 30 -and -not $kid; $i++) {
+        Start-Sleep -Milliseconds 200
+        $kid = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$cid" -ErrorAction SilentlyContinue | Where-Object Name -eq 'pwsh.exe' | Select-Object -First 1).ProcessId
+    }
+    Set-Content $pidFile "$kid $cid"
     return $kid
 }
 
