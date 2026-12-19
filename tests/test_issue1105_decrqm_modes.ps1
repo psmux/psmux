@@ -13,7 +13,8 @@
 # `CSI ? 9001 h` when a pane starts and after an RIS, and, from OpenConsole,
 # right after the program turns the mode off. Those do not count.
 #
-# 2031 stays 0 where tmux knows it: psmux sends no theme change notification.
+# 2031 is the program's, as in tmux (input.c:1713-1714 at tag 3.8), since
+# psmux sends the theme change reports it asks for.
 #
 #   1. the inbox console host: build 26300 answers DECRQM itself and never
 #      passes it on; build 19045 (Windows 10) passes it on when it next
@@ -198,13 +199,13 @@ function Run-OpenConsole {
         Check "${r}: 1004 $($c[0])" (Probe "$($c[1])$(Ask 1004)$E[?1004l") (Mode 1004 $c[2])
     }
 
-    Write-Host "  -- 2031, theme updates, stays unknown" -ForegroundColor DarkCyan
-    Check "${r}: 2031 nothing set" (Probe (Ask 2031)) (Mode 2031 0)
-    Check "${r}: 2031 set" (Probe "$E[?2031h$(Ask 2031)$E[?2031l") (Mode 2031 0)
+    Write-Host "  -- 2031, theme updates" -ForegroundColor DarkCyan
+    Check "${r}: 2031 nothing set" (Probe (Ask 2031)) (Mode 2031 2)
+    Check "${r}: 2031 set" (Probe "$E[?2031h$(Ask 2031)$E[?2031l") (Mode 2031 1)
 
     Write-Host "  -- order" -ForegroundColor DarkCyan
     Check "${r}: each at its point, before DA1" (Probe "$E[?12h$(Ask 6)$(Ask 12)$(Ask 1004)$(Ask 2031)$E[c") `
-        ((Mode 6 2) + (Mode 12 1) + (Mode 1004 2) + (Mode 2031 0) + $DA1)
+        ((Mode 6 2) + (Mode 12 1) + (Mode 1004 2) + (Mode 2031 2) + $DA1)
 
     Write-Host "  -- a new screen" -ForegroundColor DarkCyan
     $w = New-Win
