@@ -39,6 +39,11 @@
 #     to 1.28 after the work and 1.16 to 1.31 before, depending on how fast the
 #     bare pwsh came up that run; 1.40 is a floor against a cold path that
 #     regresses by a whole extra process start, not a guard on the last 30 ms.
+#     With 4 logical CPUs or fewer the budget is $ColdRatioMaxSmall (1.55): on
+#     the 4 vCPU test VMs the ratio runs 1.35 to 1.44 on a quiet VM (r27final3
+#     1.374, r27final4 1.437, r28final1 1.345, r28final2 1.418) and up to 1.57
+#     loaded, while this 32 CPU host stays at 1.19 to 1.36 since 2026-10-22
+#     (2026-12-19: 1.344). An extra process start there would be about 2.4.
 #
 # Isolation: a private PSMUX_DATA_DIR and per run -L namespaces, cleaned with
 # `kill-server -L` only. Every process it starts is closed by PID.
@@ -47,6 +52,7 @@ param(
     [int]$Rounds = 8,
     [double]$WarmMaxMs = 150,
     [double]$ColdRatioMax = 1.40,
+    [double]$ColdRatioMaxSmall = 1.55,
     [double]$QuietLoadPct = 25.0
 )
 $ErrorActionPreference = "Continue"
@@ -164,6 +170,7 @@ if ($null -eq $bare -or $null -eq $warm -or $null -eq $coldCmd) {
     elseif ($quiet) { Write-Fail "warm psmux p50 $warm ms is not ahead of bare pwsh $bare ms" }
     else { Write-Warn "warm psmux p50 $warm ms is not ahead of bare pwsh $bare ms on a loaded machine" }
     $ratio = [math]::Round($coldCmd / $bare, 3)
+    if (-not $PSBoundParameters.ContainsKey('ColdRatioMax') -and [Environment]::ProcessorCount -le 4) { $ColdRatioMax = $ColdRatioMaxSmall }
     if ($ratio -le $ColdRatioMax) { Write-Pass "cold new-session with a command / bare pwsh = $ratio (budget $ColdRatioMax)" }
     else { Write-Fail "cold new-session with a command / bare pwsh = $ratio exceeds $ColdRatioMax" }
 }
