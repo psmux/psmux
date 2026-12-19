@@ -2236,6 +2236,28 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             .map(|info| info.time.as_second().to_string())
             .unwrap_or_default(),
         "pane_dead_signal" => String::new(),
+        // What the pane's shell told with OSC 133 (format.c:2342-2425 at tag
+        // 3.8): the times are seconds since the epoch and empty before the
+        // first mark of their kind, the status is empty while a command runs
+        // and before the first `D`, and the duration counts up to now while
+        // the command runs.
+        "pane_command_running" | "pane_command_status" | "pane_command_duration"
+        | "pane_command_start_time" | "pane_command_end_time" | "pane_last_prompt_time" => {
+            let Some(shell) = target_pane()
+                .and_then(|p| p.term.lock().ok().map(|t| t.screen().shell_state()))
+            else {
+                return String::new();
+            };
+            let time = |t: Option<i64>| t.map(|t| t.to_string()).unwrap_or_default();
+            match var {
+                "pane_command_running" => if shell.running { "1".into() } else { "0".into() },
+                "pane_command_status" => shell.status.map(|s| s.to_string()).unwrap_or_default(),
+                "pane_command_duration" => time(shell.duration(jiff::Timestamp::now().as_second())),
+                "pane_command_start_time" => time(shell.start_time),
+                "pane_command_end_time" => time(shell.end_time),
+                _ => time(shell.last_prompt_time),
+            }
+        }
         "pane_format" => match FORMAT_TYPE.get() {
             Some(t) if t != FormatType::Pane => "0".into(),
             _ => "1".into(),

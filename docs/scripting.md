@@ -428,6 +428,11 @@ not part of it. Capture again after any split you want to keep.
 | `#{pane_mode}` | Name of the current mode, empty when in none |
 | `#{pane_dead}` | `1` if the pane's process has exited and `remain-on-exit` kept it |
 | `#{pane_synchronized}` | `1` if `synchronize-panes` is on for this window |
+| `#{pane_last_prompt_time}` | When the pane's shell last started a prompt (`OSC 133 ; A` or `N`), empty if never. See [Prompt Marks](compatibility.md#prompt-marks-osc-133) |
+| `#{pane_command_running}` | `1` while a command the shell announced runs (`OSC 133 ; C` up to the next `D`), otherwise `0` |
+| `#{pane_command_start_time}` / `#{pane_command_end_time}` | When the current or last command started (`C`) and when the last one ended (`D`), empty if not yet. A new `C` empties the end time |
+| `#{pane_command_duration}` | Seconds the current command has run, or the last one ran, empty before the first `C` |
+| `#{pane_command_status}` | Exit status the last `OSC 133 ; D ; status` gave, empty while a command runs and before the first `D` |
 | `#{pane_marked}` | `1` if this pane is the marked pane |
 | `#{pane_marked_set}` | `1` if any pane is marked |
 | `#{pane_left}` / `#{pane_top}` / `#{pane_right}` / `#{pane_bottom}` | Pane edges in client cell coordinates |
@@ -928,6 +933,9 @@ fire; a name that is no hook at all is refused.
 | `pane-focus-out` | Focus leaves a pane, under the same `focus-events` condition |
 | `pane-mode-changed` | A pane enters or leaves copy mode, clock mode or a chooser |
 | `pane-set-clipboard` | A pane writes the clipboard through OSC 52 |
+| `pane-shell-prompt` | A pane's shell starts a prompt (`OSC 133 ; A` or `N`). Runs with that pane as the target, so `#{pane_id}` is its id |
+| `pane-command-started` | A pane's shell starts a command (`OSC 133 ; C`), with that pane as the target |
+| `pane-command-finished` | A pane's shell ends a command (`OSC 133 ; D`), with that pane as the target, so `#{pane_command_status}` is the command's exit status |
 | `window-linked` | A window joins the session's window list: `new-window`, `break-pane` or `link-window` |
 | `window-unlinked` | A window leaves it: `kill-window` or `unlink-window` |
 | `window-closed` | A window goes away |

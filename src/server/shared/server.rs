@@ -1126,11 +1126,20 @@ fn run(ns: Option<String>) -> ! {
                 // A pane's OSC 52 query, answered by the session that has
                 // the pane.
                 crate::clipboard_read::serve(app, crate::clipboard_read::has_pane);
+                // A shell's OSC 133 marks: the hooks of the session that has
+                // the pane.
+                if crate::shell_events::serve(app, crate::clipboard_read::has_pane) {
+                    lp.state_dirty = true;
+                    lp.meta_dirty = true;
+                }
             })
             .into_iter()
             .map(|sid| (sid, "panic")),
         );
         crate::clipboard_read::drop_orphans(|id| {
+            sessions.values().any(|s| crate::clipboard_read::has_pane(&s.app, id))
+        });
+        crate::shell_events::drop_orphans(|id| {
             sessions.values().any(|s| crate::clipboard_read::has_pane(&s.app, id))
         });
         let data_ready = crate::types::PTY_DATA_READY.swap(false, Ordering::AcqRel);

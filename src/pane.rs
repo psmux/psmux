@@ -5792,6 +5792,8 @@ pub fn spawn_reader_thread(
                 if parser.screen_mut().take_audible_bell() {
                     bell_pending.store(true, Ordering::Release);
                 }
+                // OSC 133 events, for the hooks the server loop runs.
+                crate::shell_events::queue(pane_id, parser.screen_mut().take_shell_events());
                 // Issue #685: mirror the low sixteen OSC 4 entries out for the
                 // server loop's colour path, which answers when an injection
                 // fails and cannot take this lock.  The generation check makes

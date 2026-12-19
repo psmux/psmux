@@ -226,6 +226,13 @@ pub struct Screen {
     /// alone so a prior SetUserVar/633;E can "latch" via the subsequent C marker.
     osc_shell_command: Option<String>,
 
+    /// The pane's last prompt and command from OSC 133, which RIS keeps (see
+    /// [`crate::shell_command`]).
+    shell: crate::ShellCommand,
+    /// The OSC 133 events not yet taken by [`Screen::take_shell_events`], at
+    /// most [`crate::MAX_SHELL_EVENTS`]. RIS keeps them.
+    shell_events: Vec<crate::ShellEvent>,
+
     /// Per pane colour palette set by OSC 4 and emptied by OSC 104 / RIS
     /// (issue #685).  `None` until the first entry is set, so a pane that
     /// never touches its palette costs one pointer and renders byte for byte
@@ -574,6 +581,8 @@ impl Screen {
             hyperlinks: Vec::new(),
             sixel_images: Vec::new(),
             osc_shell_command: None,
+            shell: crate::ShellCommand::default(),
+            shell_events: Vec::new(),
             palette: None,
             pane_colours: None,
             palette_generation: 0,
@@ -706,7 +715,9 @@ impl Screen {
     ///
     /// The OSC 4 palette survives as well: tmux keeps it on the
     /// `window_pane` and clears it only on RIS, OSC 104 and `send-keys -R`
-    /// (input.c, cmd-send-keys.c), never on a respawn.
+    /// (input.c, cmd-send-keys.c), never on a respawn. So does the shell's
+    /// last prompt and command from OSC 133, which tmux keeps on the
+    /// `window_pane` too.
     pub fn reinit_keep_history(&mut self) {
         let size = self.grid.size();
         let scrollback_len = self.grid.scrollback_len();
@@ -723,7 +734,11 @@ impl Screen {
         let mut program_status = std::mem::take(&mut self.program_status);
         program_status.clear();
         let program_status_enabled = self.program_status_enabled;
+        let shell = self.shell;
+        let shell_events = std::mem::take(&mut self.shell_events);
         *self = Self::new(size, scrollback_len);
+        self.shell = shell;
+        self.shell_events = shell_events;
         self.default_colours = default_colours;
         // The modes go, the cursor's blink with them, but not its shape
         // (screen.c:117 at tag 3.8).
@@ -2195,8 +2210,14 @@ impl Screen {
     /// prompt; tmux looks for the first `;k=s` and wants `;` or the end
     /// after it), and `C` starts a command's output. tmux also
     /// keeps the columns and the `B`, `I` and `D` lines, which nothing here
-    /// reads.
+    /// reads. The pane's prompt and command change too, with the event for
+    /// the hooks ([`crate::ShellCommand`]).
     pub(crate) fn shell_mark(&mut self, kind: &[u8], rest: &[&[u8]]) {
+        if let Some(event) = self.shell.apply(kind, rest, crate::shell_command::now()) {
+            if self.shell_events.len() < crate::MAX_SHELL_EVENTS {
+                self.shell_events.push(event);
+            }
+        }
         let marks = match kind.first() {
             Some(b'A' | b'N') => crate::row::PROMPT_START,
             Some(b'P') => {
@@ -2254,6 +2275,17 @@ impl Screen {
         let v = self.audible_bell_count;
         self.audible_bell_count = 0;
         v > 0
+    }
+
+    /// The pane's last prompt and its current or last command, from OSC 133.
+    #[must_use]
+    pub fn shell_state(&self) -> crate::ShellCommand {
+        self.shell
+    }
+
+    /// Take the OSC 133 events since the last call, oldest first.
+    pub fn take_shell_events(&mut self) -> Vec<crate::ShellEvent> {
+        std::mem::take(&mut self.shell_events)
     }
 
     /// Arm the squelch detector: the next CSI 2J or CSI 3J will
@@ -3026,6 +3058,10 @@ impl Screen {
         // `screen_reinit`). An OSC 2 and an RIS in one burst used to lose the
         // title, before the server had copied it to the pane.
         let osc_title = std::mem::take(&mut self.osc_title);
+        // The shell's prompt and command belong to the pane in tmux
+        // (`window_pane`), which RIS does not touch.
+        let shell = self.shell;
+        let shell_events = std::mem::take(&mut self.shell_events);
         let title_stack = std::mem::take(&mut self.title_stack);
         let title_reset = self.title_reset;
         // So does the progress indicator: only `screen_reinit` resets it
@@ -3079,6 +3115,8 @@ impl Screen {
         self.title_stack = title_stack;
         self.title_reset = title_reset;
         self.osc94_progress = progress;
+        self.shell = shell;
+        self.shell_events = shell_events;
     }
 
     // csi codes
