@@ -169,6 +169,9 @@ function Start-ProgressTui {
     Set-Content $launcher -Encoding UTF8 -Value @(
         'try { $r = $Host.UI.RawUI; $r.BufferSize = [Management.Automation.Host.Size]::new(150, 52); $r.WindowSize = [Management.Automation.Host.Size]::new(150, 52) } catch { }',
         "& '$tui' -Title 'psmux MASTER PROGRESS'")
+    # HYGIENE_KEEP marks the window as meant to outlive the turn that opened
+    # it, so session cleanup never reaps it (it vanished on 2026-12-19).
+    $env:HYGIENE_KEEP = '1'
     $c = Start-Process (Join-Path $env:WINDIR 'System32\conhost.exe') -ArgumentList "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcher`"" -PassThru
     Start-Sleep -Milliseconds 1500
     $kid = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($c.Id)" -ErrorAction SilentlyContinue | Select-Object -First 1).ProcessId
@@ -350,20 +353,54 @@ function Wait-FarmDesktopJob {
         [Parameter(Mandatory)] [System.Management.Automation.Runspaces.PSSession]$Session,
         [Parameter(Mandatory)] [string]$WorkDir,
         [string]$TaskName,
-        [int]$TimeoutSec = 3600
+        [int]$TimeoutSec = 3600,
+        # Heartbeat: with -Job the job's status line names the newest file the
+        # run wrote in the guest and how long ago, every 5 s. A run whose work
+        # folder stays quiet for -StallSec is a STALL: the status line says so
+        # and one line goes to status\farm-events.log (a Monitor tails it).
+        # Results only reach the host when a run ends, so without this a busy
+        # run and a hung one looked the same (r28-cursorsw-fix2, 16:10).
+        [string]$Job = '',
+        [string]$VM = '',
+        [int]$StallSec = 600
     )
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     $t0 = Get-Date
+    $nextBeat = Get-Date
+    $stalled = $false
+    $events = Join-Path $env:USERPROFILE '.psmux-test-data\status\farm-events.log'
     while ((Get-Date) -lt $deadline) {
         $r = Invoke-Command -Session $Session -ArgumentList $WorkDir, $TaskName -ScriptBlock {
             param($w, $tn)
             $f = Join-Path $w 'exit.txt'
-            $o = @{ Code = $null; State = $null; Last = $null }
+            $o = @{ Code = $null; State = $null; Last = $null; Newest = $null; Quiet = $null; Files = 0 }
             if (Test-Path $f) { $o.Code = (Get-Content $f -Raw).Trim() }
             if ($tn) { $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
                 if ($t) { $o.State = [string]$t.State; $o.Last = ($t | Get-ScheduledTaskInfo).LastTaskResult } }
+            $all = @(Get-ChildItem $w -Recurse -File -ErrorAction SilentlyContinue)
+            $n = $all | Sort-Object LastWriteTime | Select-Object -Last 1
+            if ($n) { $o.Newest = $n.Name; $o.Quiet = [int]((Get-Date) - $n.LastWriteTime).TotalSeconds; $o.Files = $all.Count }
             $o }
         if ($null -ne $r.Code -and "$($r.Code)" -ne '') { return [int]$r.Code }
+        if ($Job -and (Get-Date) -ge $nextBeat) {
+            $nextBeat = (Get-Date).AddSeconds(5)
+            $mins = [int]((Get-Date) - $t0).TotalMinutes
+            if ($null -ne $r.Quiet -and $r.Quiet -ge $StallSec) {
+                Set-FarmJobStatus -Job $Job -VM $VM -What ("STALL: no output for {0} min (last {1}), running {2} min" -f [int]($r.Quiet / 60), $r.Newest, $mins)
+                if (-not $stalled) {
+                    $stalled = $true
+                    $line = "[{0}] STALL {1} on {2}: no output for {3} s, last file {4}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Job, $VM, $r.Quiet, $r.Newest
+                    Write-Warning $line
+                    try { Add-Content -Path $events -Value $line -ErrorAction Stop } catch { }
+                }
+            } else {
+                if ($stalled) {
+                    $stalled = $false
+                    try { Add-Content -Path $events -Value ("[{0}] RESUMED {1} on {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Job, $VM) } catch { }
+                }
+                Set-FarmJobStatus -Job $Job -VM $VM -What ("running {0} min, {1} files, last {2} {3}s ago" -f $mins, $r.Files, $r.Newest, $r.Quiet)
+            }
+        }
         # The wrapper itself died (it writes exit.txt last): say so instead of
         # waiting out the whole timeout.
         if ($r.State -eq 'Ready' -and ((Get-Date) - $t0).TotalSeconds -gt 15) {

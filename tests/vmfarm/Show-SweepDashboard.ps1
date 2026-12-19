@@ -37,7 +37,7 @@ param(
     [string]$FarmDir = (Join-Path $env:USERPROFILE '.psmux-test-data\vmfarm'),
     [string]$MilestoneLog,
     [string]$Title = 'psmux MASTER PROGRESS',
-    [int]$RefreshSeconds = 5,
+    [int]$RefreshSeconds = 2,
     [int]$KeepFinishedMinutes = 120,
     [int]$MilestoneLines = 12,
     [string]$DurationsFile = (Join-Path $PSScriptRoot 'suite_durations.json'),
@@ -178,7 +178,7 @@ function Get-LiveJobs {
         $alive = [bool](Get-Process -Id $j.pid -ErrorAction SilentlyContinue)
         # A dead job's file stays 15 minutes so its end is visible, then goes.
         if (-not $alive -and $f.LastWriteTime -lt (Get-Date).AddMinutes(-15)) { Remove-Item $f.FullName -ErrorAction SilentlyContinue; continue }
-        $out += [pscustomobject]@{ Name = $j.job; VM = $j.vm; Since = $(try { [datetime]$j.since } catch { $null }); What = $j.what; Live = $true; Alive = $alive }
+        $out += [pscustomobject]@{ Name = $j.job; VM = $j.vm; Since = $(try { [datetime]$j.since } catch { $null }); What = $j.what; Updated = $(try { [datetime]$j.updated } catch { $null }); Live = $true; Alive = $alive }
     }
     return $out
 }
@@ -282,6 +282,10 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
             $vmn = if ($vmByName.ContainsKey($j.VM)) { $j.VM } elseif ($vmByName.ContainsKey("psmux-$($j.VM)")) { "psmux-$($j.VM)" } else { $null }
             if ($vmn -and $vmByName[$vmn].State -ne 'Running' -and $j.Live -and $j.Alive -and $j.What -notmatch '^(restoring|starting)') { $flag += "  $($C.warn)VM $($vmByName[$vmn].State.ToLower())$R" }
         }
+        # A VM job's heartbeat (Wait-FarmDesktopJob) says STALL after 10 quiet minutes.
+        if ($j.What -match '^STALL') { $st = "$($C.bad)STALL  $R" }
+        # A heartbeat older than 2 minutes from a live job means its host side stopped reporting.
+        elseif ($j.Live -and $j.Alive -and $j.Updated -and ($now - $j.Updated).TotalSeconds -gt 120 -and $j.What -match '^running') { $flag += "  $($C.warn)(no heartbeat for $(Format-Span ($now - $j.Updated).TotalSeconds))$R" }
         $jobRows += ("$($C.acc){0,-12}$R {1,-10} {2}{3,-7} {4}{5}" -f $j.Name, $j.VM, $st, $age, $j.What, $flag)
     }
     # The phase is computed from live data on every frame: the sweeps the farm

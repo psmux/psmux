@@ -76,6 +76,10 @@ if ($Ref -or $BuildFrom) {
     $BinDir = & (Join-Path $PSScriptRoot 'Get-FarmBuild.ps1') @ga | Select-Object -Last 1
 }
 
+# Every VM job shows in the one progress window, not only sweeps: it is
+# opened here unless it is already up (Start-ProgressTui reuses it). r28: an
+# agent's 40 suite VM run had no window and looked stalled for 30 minutes.
+if (-not $env:PSMUX_FARM_NO_TUI) { try { $null = Start-ProgressTui } catch { Write-Warning "progress window not opened: $($_.Exception.Message)" } }
 $lease = Enter-FarmVM -Name $VMName -Job $Job -TimeoutSec $TimeoutSec
 $VMName = $lease.Name
 $code = $null
@@ -139,7 +143,7 @@ try {
             $envs['PSMUX_VMFARM_PREPEND'] = "$gwork\bin"
         }
         $task = Start-FarmDesktopJob -Session $s -GuestScript $gscript -WorkDir $gwork -Arguments $Arguments -Environment $envs
-        $code = Wait-FarmDesktopJob -Session $s -WorkDir $gwork -TaskName $task -TimeoutSec $TimeoutSec
+        $code = Wait-FarmDesktopJob -Session $s -WorkDir $gwork -TaskName $task -TimeoutSec $TimeoutSec -Job $Job -VM $VMName
         Invoke-Command -Session $s -ArgumentList $task { param($t) Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
         if ($null -eq $code) { Write-Warning "timed out after $TimeoutSec s; the guest process may still be running (task folder $gwork)" }
     }
