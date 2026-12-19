@@ -3197,6 +3197,18 @@ fn dispatch_request(
                 // here, by execute_command_string's shared start
                 // (queue_loop_start). Its server wide writes reach every
                 // session, as a line's do.
+                // As run_server's arm (server/mod.rs CtrlReq::ForwardToOtherSession):
+                // an attached client's `set -t B:` runs in B (#1014 case 3).
+                CtrlReq::ForwardToOtherSession(line, resp) => {
+                    let reply = super::server::forward_line_to_sibling(&app, &line);
+                    if let Err(ref msg) = reply {
+                        app.status_message = Some((msg.clone(), Instant::now(), None));
+                    }
+                    if reply != Ok(false) {
+                        state_dirty = true;
+                    }
+                    let _ = resp.send(reply);
+                }
                 CtrlReq::RunCommand(cmd, resp) => {
                     let aliases = crate::command_alias::read(&lp.aliases);
                     let refused = super::router::first_unsupported_aliased(&cmd, |n| aliases.get(n))
