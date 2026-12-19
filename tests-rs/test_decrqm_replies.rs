@@ -34,8 +34,8 @@ fn origin_and_focus_modes() {
 }
 
 #[test]
-fn theme_updates_stay_unknown() {
-    assert_eq!(texts(b"\x1b[?2031h\x1b[?2031$p"), vec!["\x1b[?2031;0$y"]);
+fn theme_updates_follow_the_program() {
+    assert_eq!(texts(b"\x1b[?2031$p\x1b[?2031h\x1b[?2031$p"), vec!["\x1b[?2031;2$y", "\x1b[?2031;1$y"]);
 }
 
 #[test]

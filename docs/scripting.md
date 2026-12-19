@@ -568,7 +568,7 @@ and produces an empty feature list.
 | `#{keypad_cursor_flag}` | `1` while the pane's cursor keys are in application mode, DECCKM (`ESC [ ? 1 h`) |
 | `#{keypad_flag}` | `1` while the pane's keypad is in application mode, DECKPAM (`ESC =`), `0` after DECKPNM (`ESC >`) |
 | `#{wrap_flag}` | `1` while the pane wraps at the right margin, DECAWM (`ESC [ ? 7 h`, the default), `0` after `ESC [ ? 7 l` |
-| `#{pane_private_modes}` | The DEC private modes that are on, comma separated, from 1, 6, 7, 9, 12, 25, 1000, 1002, 1003, 1004, 1005, 1006 and 2004, as in tmux 3.8, for example `7,25` at a fresh prompt. 12 counts only when the program turned the blink on with `ESC [ ? 12 h`. 9 is X10 mouse tracking, which tmux does not implement. tmux also lists 2026 and 2031, which psmux does not |
+| `#{pane_private_modes}` | The DEC private modes that are on, comma separated, from 1, 6, 7, 9, 12, 25, 1000, 1002, 1003, 1004, 1005, 1006, 2004 and 2031, as in tmux 3.8, for example `7,25` at a fresh prompt. 12 counts only when the program turned the blink on with `ESC [ ? 12 h`. 9 is X10 mouse tracking, which tmux does not implement. tmux also lists 2026, which psmux does not |
 | `#{current_file}` | Config file being parsed, during config parsing and while a command read from it runs |
 
 The mode flags and `#{pane_private_modes}` show what reached the pane's own parser. The inbox console host (Windows 11 build 26300) keeps `ESC =`, `ESC [ ? 1 h`, `ESC [ 4 h`, `ESC [ ? 7 l`, `ESC [ ? 6 h` and DECSET 1002 and 1005 to itself, so with panes on it `#{keypad_flag}`, `#{keypad_cursor_flag}`, `#{insert_flag}`, `#{wrap_flag}` and `#{origin_flag}` stay at their defaults whatever the program writes. OpenConsole, with `PSMUX_CONPTY_DIR`, passes all of them on.

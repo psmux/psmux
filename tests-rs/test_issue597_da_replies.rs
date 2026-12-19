@@ -100,7 +100,7 @@ fn dsr_six_is_left_to_the_cpr_responder() {
 #[test]
 fn csi_996n_is_the_colour_scheme_query() {
     // Found here with the device queries, so it is answered in their order.
-    assert_eq!(scan_device_queries(b"\x1b[?996n"), vec![DeviceQuery::ColourScheme]);
+    assert_eq!(scan_device_queries(b"\x1b[?996n"), vec![DeviceQuery::ColourScheme { background: None }]);
 }
 
 #[test]

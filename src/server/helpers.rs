@@ -1763,7 +1763,7 @@ pub(crate) fn build_color_replies_for_pane(
     pane_palette: Option<[Option<(u8, u8, u8)>; 16]>,
 ) -> (Option<String>, String) {
     let scheme = if bits & crate::types::COLOR_QUERY_SCHEME != 0 {
-        Some(scheme_reply(colors))
+        Some(scheme_reply(colors, None))
     } else {
         None
     };
@@ -1793,9 +1793,14 @@ fn osc_end(bel: bool) -> &'static str {
 }
 
 /// The light or dark scheme reply to `CSI ? 996 n`: `CSI ? 997 ; 1 n` for a
-/// dark background, `CSI ? 997 ; 2 n` for a light one.
-pub(crate) fn scheme_reply(colors: &crate::types::HostColors) -> String {
-    format!("\x1b[?997;{}n", if colors.is_dark() { 1 } else { 2 })
+/// dark pane, `CSI ? 997 ; 2 n` for a light one, decided as
+/// crate::pane_theme::is_dark decides. `pane_background` is the pane's own
+/// background when the query was met, `None` for one it has none of.
+pub(crate) fn scheme_reply(
+    colors: &crate::types::HostColors,
+    pane_background: Option<(u8, u8, u8)>,
+) -> String {
+    crate::pane_theme::report(crate::pane_theme::is_dark(colors, pane_background)).to_string()
 }
 
 /// The `OSC 10` reply, when the outer terminal's foreground is known, ended

@@ -1008,6 +1008,8 @@ fn run(ns: Option<String>) -> ! {
                 // window-style and window-active-style, for the OSC 10 and
                 // OSC 11 replies.
                 crate::style_colours::reconcile(app);
+                // Mode 2031: report a pane that turned light or dark.
+                crate::pane_theme::send_updates(app);
                 // A pane's OSC 52 query, answered by the session that has
                 // the pane.
                 crate::clipboard_read::serve(app, crate::clipboard_read::has_pane);
