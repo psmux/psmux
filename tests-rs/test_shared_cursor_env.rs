@@ -26,7 +26,7 @@ fn a_session_write_stays_with_its_session() {
     std::env::set_var("PSMUX_CURSOR_STYLE", "bar");
     assert_eq!(code(), 6);
     leave(&mut s);
-    assert_eq!(code(), 0, "between sessions the environment is the server's");
+    assert_eq!(s[0].as_deref(), Some("bar"), "s keeps what it set");
 
     // t has no cursor-style: its frame asks for none.
     enter(&t);

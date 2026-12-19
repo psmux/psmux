@@ -12,12 +12,17 @@
 //!
 //! So each session keeps its own copy (`SessionLoop::cursor_env`), and the
 //! loop puts it in the environment while the session runs (`enter`, from
-//! server.rs `enter`) and takes it back after (`leave`), leaving the server's
-//! own values (`baseline`: the environment the server started with) between
-//! sessions. A new session starts from the baseline, then its config and the
-//! replayed `set -g` writes (`begin_new_session` / `adopt`). A `set -g`
-//! reaches every session as before: the router delivers it to each, and each
-//! records it while entered.
+//! server.rs `enter`) and takes back what the session set (`leave`). A new
+//! session starts from the server's own values (`baseline`: the environment
+//! the server started with), then its config and the replayed `set -g` writes
+//! (`begin_new_session` / `adopt`). A `set -g` reaches every session as
+//! before: the router delivers it to each, and each records it while entered.
+//!
+//! Between sessions the environment keeps the last entered session's values,
+//! as `set_shared_host_colors` keeps its colours: a pane's reader thread
+//! answers DECRQSS (#1081, pane.rs `cursor_style_reply`) from the environment
+//! off the loop thread, so the server's baseline there would answer every
+//! pane with the option unset.
 
 use std::sync::Mutex;
 
@@ -73,11 +78,9 @@ pub(crate) fn enter(own: &CursorEnv) {
     write(own);
 }
 
-/// A session stops running: what it set kept as its own, the server's values
-/// back in the environment.
+/// A session stops running: what it set is kept as its own.
 pub(crate) fn leave(own: &mut CursorEnv) {
     *own = read();
-    write(&baseline());
 }
 
 #[cfg(test)]
