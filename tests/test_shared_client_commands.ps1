@@ -92,6 +92,35 @@ try {
         $s = Run-Key $mode 'c' 'clear-prompt-history'
         $msg = Field $s 'status_message'
         Check "${mode}: clear-prompt-history is no refusal" ($msg -like 'not supported*') $false
+
+        # A script's one shot line on A's listener whose bare -t names B
+        # (CtrlReq::DecideOtherSession): the reply is B's, relayed.
+        $env:PSMUX_SERVER_MODE = $mode
+        $ns = "scc_" + [guid]::NewGuid().ToString('N').Substring(0, 6)
+        $script:Runs += @{ ns = $ns; mode = $mode }
+        $env:PSMUX_CONFIG_FILE = Join-Path $TempHome "c_$ns.conf"
+        "set -g default-shell '$POWERSHELL -NoLogo -NoProfile'" | Set-Content $env:PSMUX_CONFIG_FILE -Encoding ASCII
+        & $PSMUX -L $ns new-session -d -s A 2>&1 | Out-Null
+        & $PSMUX -L $ns new-session -d -s B 2>&1 | Out-Null
+        Start-Sleep -Milliseconds 800
+        & $PSMUX -L $ns set -t A '@x' a 2>&1 | Out-Null
+        & $PSMUX -L $ns set -t B '@x' b 2>&1 | Out-Null
+        function Raw($line) {
+            $port = [int](Get-Content (Join-Path $TempHome "${ns}__A.port"))
+            $key = (Get-Content (Join-Path $TempHome "${ns}__A.key")).Trim()
+            $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $port)
+            $st = $c.GetStream()
+            $w = [IO.StreamWriter]::new($st); $w.NewLine = "`n"
+            $w.WriteLine("AUTH $key"); $w.WriteLine($line); $w.Flush()
+            $st.ReadTimeout = 5000
+            $r = [IO.StreamReader]::new($st); $out = @()
+            try { while ($null -ne ($l = $r.ReadLine())) { if ($l -ne 'OK') { $out += $l } } } catch {}
+            $c.Close()
+            return ($out -join '|')
+        }
+        Check "${mode}: show-options -v -t B on A's listener is B's" (Raw 'show-options -v -t B @x') 'b'
+        Check "${mode}: list-windows -t B on A's listener is B's" (Raw "list-windows -t B -F '#{session_name}'") 'B'
+        & $PSMUX -L $ns kill-server 2>&1 | Out-Null
     }
 }
 catch {
