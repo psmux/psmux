@@ -193,6 +193,10 @@ path = "tests/decrqss.rs"
 name = "decrqm"
 path = "tests/decrqm.rs"
 
+[[test]]
+name = "apc_title"
+path = "tests/apc_title.rs"
+
 [dependencies.itoa]
 version = "1.0.19"
 

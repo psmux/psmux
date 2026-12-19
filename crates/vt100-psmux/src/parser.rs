@@ -10,6 +10,8 @@ pub struct Parser<CB: crate::callbacks::Callbacks = ()> {
     dcs_may_continue: bool,
     /// The last call's bytes ended in ESC; see [`Parser::process`].
     conhost_prev_esc: bool,
+    /// Follows the APC strings vte reads and drops (see `apc`).
+    apc: crate::apc::Apc,
 }
 
 impl Parser {
@@ -27,6 +29,7 @@ impl Parser {
             passthrough: crate::passthrough::Passthrough::default(),
             dcs_may_continue: false,
             conhost_prev_esc: false,
+            apc: crate::apc::Apc::default(),
         }
     }
 }
@@ -53,6 +56,7 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
             passthrough: crate::passthrough::Passthrough::default(),
             dcs_may_continue: false,
             conhost_prev_esc: false,
+            apc: crate::apc::Apc::default(),
         }
     }
 
@@ -78,6 +82,7 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
             passthrough: crate::passthrough::Passthrough::default(),
             dcs_may_continue: false,
             conhost_prev_esc: false,
+            apc: crate::apc::Apc::default(),
         }
     }
 
@@ -138,7 +143,7 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
             std::mem::replace(&mut self.dcs_may_continue, dcs_introducer_open(bytes));
         if self.passthrough.expired() {
             self.passthrough.end();
-            self.parser.advance(&mut self.screen, b"\x1b\\");
+            self.feed(b"\x1b\\", false);
         }
         loop {
             if self.passthrough.active() {
@@ -152,7 +157,7 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
                         if let Some(body) = self.passthrough.take_body() {
                             self.screen.screen.push_host_passthrough(body);
                         }
-                        self.parser.advance(&mut self.screen, close);
+                        self.feed(close, false);
                         if close == b"\x1b" {
                             // The ESC was handed to VTE separately; resume may
                             // start with Ptmux;, which still needs its stop check.
@@ -172,7 +177,7 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
             };
             dcs_may_continue = false;
             if start > 0 {
-                self.parser.advance(&mut self.screen, &rest[..start]);
+                self.feed(&rest[..start], false);
                 rest = &rest[start..];
             }
             if rest.is_empty() {
@@ -180,12 +185,46 @@ impl<CB: crate::callbacks::Callbacks> Parser<CB> {
             }
             // Stops right after an `ESC P tmux;`, so its body is skipped
             // above instead of parsed (see `passthrough`).
-            let n = self.parser.advance_until_terminated(&mut self.screen, rest);
+            let n = self.feed(rest, true);
             rest = &rest[n..];
             if !self.screen.take_tmux_passthrough() {
                 return;
             }
             self.passthrough.begin();
+        }
+    }
+
+    /// Hand `bytes` to vte, with `until` as `advance_until_terminated` (it
+    /// stops right after an `ESC P tmux;`), and return how many it read.
+    ///
+    /// vte drops an APC without telling the screen, so each APC end found
+    /// in `bytes` ends a call to vte there, and the string goes to the screen
+    /// before the bytes after it are read: an APC title and an OSC title then
+    /// apply in the order they were written. Only what vte reads is followed,
+    /// so an APC wrapped in a passthrough body is not taken.
+    fn feed(&mut self, mut bytes: &[u8], until: bool) -> usize {
+        let mut read = 0;
+        loop {
+            let end = self.apc.end(bytes);
+            let part = &bytes[..end.unwrap_or(bytes.len())];
+            let n = if until {
+                self.parser.advance_until_terminated(&mut self.screen, part)
+            } else {
+                self.parser.advance(&mut self.screen, part);
+                part.len()
+            };
+            let body = self.apc.read(&part[..n]);
+            read += n;
+            if n < part.len() || end.is_none() {
+                return read;
+            }
+            if let Some(body) = body {
+                self.screen.apc_dispatch(&body);
+            }
+            bytes = &bytes[n..];
+            if bytes.is_empty() || (until && vte::Perform::terminated(&self.screen)) {
+                return read;
+            }
         }
     }
 
