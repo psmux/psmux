@@ -516,6 +516,9 @@ pub(crate) struct SessionLoop {
     /// (copied from run_server's `held_behind_paste`, #428): they run in
     /// order once the paste is done, so typed keys never overtake it.
     held_behind_paste: Vec<CtrlReq>,
+    /// This session's `cursor-style` and `cursor-blink` (`cursor_env`): put
+    /// in the process environment while it runs, kept here between.
+    pub cursor_env: super::cursor_env::CursorEnv,
     last_alert_check: Instant,
     last_reap: Instant,
     last_registry_check: Instant,
@@ -541,6 +544,7 @@ impl SessionLoop {
             last_push: now,
             renamed: false,
             held_behind_paste: Vec::new(),
+            cursor_env: super::cursor_env::baseline(),
             last_alert_check: now,
             last_reap: now,
             last_registry_check: now,
@@ -844,6 +848,9 @@ fn namespace_label(ns: &Option<String>) -> String {
 fn run(ns: Option<String>) -> ! {
     IN_SHARED_SERVER.store(true, Ordering::Relaxed);
     ON_LOOP.with(|c| c.set(true));
+    // The cursor options the server started with, before any session's
+    // config writes them (`cursor_env`).
+    super::cursor_env::init_baseline();
     let _ = crate::format::JOB_CONTEXT.set(capture_job_context);
     #[cfg(windows)]
     crate::platform::mouse_inject::SERVER_PROCESS.store(true, Ordering::Relaxed);
@@ -1416,6 +1423,8 @@ where
         enter(s, ids, ns);
         f(&mut s.app, &mut s.lp)
     }));
+    // What the session set of cursor-style / cursor-blink stays its own.
+    super::cursor_env::leave(&mut s.lp.cursor_env);
     ids.take_back(s.app.next_win_id, s.app.next_pane_id);
     // Even after a panic: the buffers belong to the server, not the session.
     bufs.take_back(&mut s.app);
@@ -1674,6 +1683,7 @@ fn enter(s: &mut Session, ids: &ServerIds, ns: &Option<String>) {
         let _ = std::env::set_current_dir(d);
     }
     crate::types::set_shared_host_colors(s.app.host_colors.clone());
+    super::cursor_env::enter(&s.lp.cursor_env);
 }
 
 /// One session's upkeep for one loop pass (copied from the tail of
@@ -2176,10 +2186,14 @@ fn create_session_opts(
     // sessions and the server keep running.
     // The config and the session-created hooks may make or read buffers.
     bufs.lend(&mut app);
+    // The new session's cursor options: the server's, then its config's and
+    // the replayed `set -g` writes (`cursor_env`).
+    let cursor_saved = super::cursor_env::begin_new_session();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         set_up_session(&mut app, args, ids, ns, msg_tx, pty_system, globals, &base, cwd.as_deref(), (tx, rx), listener, &aliases, &stop, !group.no_first_window)
     }))
     .unwrap_or_else(|_| Err("create session failed: internal error (see crash.log)".to_string()));
+    let cursor_env = super::cursor_env::adopt(&cursor_saved);
     ids.take_back(app.next_win_id, app.next_pane_id);
     bufs.take_back(&mut app);
     let mark = match result {
@@ -2205,7 +2219,9 @@ fn create_session_opts(
         };
         join_peers(globals, peer, mark);
     }
-    Ok(Session { app, lp: SessionLoop::new(aliases), cwd, port, stop, _guard: guard })
+    let mut lp = SessionLoop::new(aliases);
+    lp.cursor_env = cursor_env;
+    Ok(Session { app, lp, cwd, port, stop, _guard: guard })
 }
 
 /// The part of `create_session` that runs with the new session holding its
@@ -2524,8 +2540,11 @@ where
                 g.clear();
                 g.push_str(&app.port_file_base());
             }
+            // A pane's DECRQSS answer reads cursor-style (#1081).
+            super::cursor_env::enter(&lp.cursor_env);
             f(app, lp)
         }));
+        super::cursor_env::leave(&mut lp.cursor_env);
         if caught.is_err() {
             panicked.push(*sid);
         }
