@@ -2440,6 +2440,49 @@ fn dispatch_request(
                     app.status_message = Some((msg, std::time::Instant::now(), None));
                     state_dirty = true;
                 }
+                // copied from server/mod.rs run_server (CtrlReq::LockClient,
+                // SuspendClient, ClearPromptHistory and ShowPromptHistory at
+                // 81b83b40). Refused before, so a binding or the prompt said
+                // "not supported in shared server mode yet" for each, and
+                // show-prompt-history opened no popup.
+                CtrlReq::LockClient => {
+                    app.status_message = Some(("lock: not available on Windows".to_string(), std::time::Instant::now(), None));
+                    state_dirty = true;
+                }
+                CtrlReq::SuspendClient => {
+                    app.status_message = Some(("suspend: not available on Windows".to_string(), std::time::Instant::now(), None));
+                    state_dirty = true;
+                }
+                CtrlReq::ClearPromptHistory => {
+                    app.command_history.clear();
+                    app.command_history_idx = 0;
+                }
+                CtrlReq::ShowPromptHistory(persistent) => {
+                    if persistent {
+                        let content = if app.command_history.is_empty() {
+                            "(no prompt history)\n".to_string()
+                        } else {
+                            app.command_history.iter().enumerate()
+                                .map(|(i, cmd)| format!("{}: {}", i, cmd))
+                                .collect::<Vec<_>>().join("\n")
+                        };
+                        let lines: Vec<&str> = content.lines().collect();
+                        let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
+                        let height = (lines.len() as u16 + 2).max(5);
+                        app.mode = Mode::PopupMode {
+                            look: crate::popup::PopupLook::titled("show-prompt-history"),
+                            command: "show-prompt-history".to_string(),
+                            output: content,
+                            process: None,
+                            width: width.min(120),
+                            height: height.min(40),
+                            close: Default::default(),
+                            popup_pane: None,
+                            scroll_offset: 0,
+                        };
+                        state_dirty = true;
+                    }
+                }
                 // copied from server/mod.rs run_server (line 7378 at 86a78100)
                 CtrlReq::SwitchClient(target, flag, resp_tx) => {
                     // Resolve the target session name based on the flag

@@ -106,12 +106,37 @@ fn a_request_still_not_run_says_so_on_its_session_only() {
     let mut ids = ServerIds::new();
     let mut a = session("A");
     let mut b = session("B");
-    send(&mut a, &mut ids, &ns, CtrlReq::ClearPromptHistory);
-    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: clear-prompt-history"),
+    send(&mut a, &mut ids, &ns, CtrlReq::SetSessionGroup("B".into()));
+    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: new-session -t"),
         "BUG: a refused request vanished without a word");
     assert_eq!(status(&b.app), None, "B is not told");
+}
+
+// r28 CtrlReq audit: lock-client, suspend-client and the prompt history
+// commands run as in the default mode (arms copied from run_server); a
+// binding or the prompt said "not supported in shared server mode yet".
+#[test]
+fn lock_suspend_and_prompt_history_are_served_as_in_the_default_mode() {
+    let _lock = crate::util::lock_test_env();
+    let _back = EnvBack(std::env::var("PSMUX_TARGET_SESSION").ok());
+    let ns = Some("tdrops".to_string());
+    let mut ids = ServerIds::new();
+    let mut a = session("A");
     send(&mut a, &mut ids, &ns, CtrlReq::LockClient);
-    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: lock-client"));
+    assert_eq!(status(&a.app).as_deref(), Some("lock: not available on Windows"));
+    send(&mut a, &mut ids, &ns, CtrlReq::SuspendClient);
+    assert_eq!(status(&a.app).as_deref(), Some("suspend: not available on Windows"));
+    a.app.command_history = vec!["set @one 1".to_string()];
+    send(&mut a, &mut ids, &ns, CtrlReq::ShowPromptHistory(true));
+    match &a.app.mode {
+        crate::types::Mode::PopupMode { command, output, .. } => {
+            assert_eq!(command, "show-prompt-history");
+            assert_eq!(output, "0: set @one 1");
+        }
+        _ => panic!("BUG: show-prompt-history opened no popup"),
+    }
+    send(&mut a, &mut ids, &ns, CtrlReq::ClearPromptHistory);
+    assert!(a.app.command_history.is_empty(), "BUG: clear-prompt-history left the history");
 }
 
 // #798 round 22: rename-session is served (it was the refused example here).
@@ -146,22 +171,26 @@ fn internal_requests_stay_silent() {
     assert_eq!(status(&a.app), None, "a request the user did not make shows nothing");
 }
 
+// r28 (#1014 case 3): the handler's forward of an attached client's
+// `set -t B:` is answered as run_server answers it. Silent before, the
+// handler ran the line in A. A target naming no session is tmux's error, on
+// the status line and in the reply; one naming this session runs here.
 #[test]
-fn a_forward_request_of_the_handler_stays_silent() {
+fn a_forward_request_of_the_handler_is_answered() {
     let _lock = crate::util::lock_test_env();
     let _back = EnvBack(std::env::var("PSMUX_TARGET_SESSION").ok());
     let ns = Some("tdrops".to_string());
     let mut ids = ServerIds::new();
     let mut a = session("A");
     let (reply_sender, reply_receiver) = mpsc::channel();
-    let line = "set -t B: -- @probe v".to_string();
-    let request = CtrlReq::ForwardToOtherSession(line, reply_sender);
+    let request = CtrlReq::ForwardToOtherSession("set -t B: -- @probe v".to_string(), reply_sender);
     send(&mut a, &mut ids, &ns, request);
-    assert_eq!(status(&a.app), None, "a set with a target shows no refusal");
-    assert!(
-        reply_receiver.recv().is_err(),
-        "the handler gets no answer and runs its own set"
-    );
+    assert_eq!(reply_receiver.recv(), Ok(Err("can't find session: B".to_string())));
+    assert_eq!(status(&a.app).as_deref(), Some("can't find session: B"));
+    let (reply_sender, reply_receiver) = mpsc::channel();
+    let request = CtrlReq::ForwardToOtherSession("set -t A: -- @probe v".to_string(), reply_sender);
+    send(&mut a, &mut ids, &ns, request);
+    assert_eq!(reply_receiver.recv(), Ok(Ok(false)), "its own session's set runs in the handler");
 }
 
 #[test]
