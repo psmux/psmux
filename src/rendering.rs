@@ -258,6 +258,21 @@ pub fn blink_only_mode() -> Option<bool> {
     cursor_blink_option()
 }
 
+/// The DECSCUSR code for the active pane's cursor, as tmux's
+/// `tty_update_cursor` picks the style and the blink (tty.c:803-822 at tag
+/// 3.8): the pane's shape, else the `cursor-style` option's (`option_code`,
+/// which carries `cursor-blink`), and 0 when neither names one. A shape takes
+/// the pane's blink when it has one (the layout's `cursor_blink`), so a
+/// program's `CSI ? 12 h` makes a steady shape blink, as tmux sends `Ss` 3
+/// after `CSI 4 SP q` and `CSI ? 12 h`.
+pub(crate) fn effective_cursor_code(pane_shape: Option<u8>, pane_blink: Option<bool>, option_code: u8) -> u8 {
+    let code = pane_shape.filter(|s| (1..=6).contains(s)).unwrap_or(option_code);
+    match (code, pane_blink) {
+        (1..=6, Some(blink)) => code.div_ceil(2) * 2 - u8::from(blink),
+        _ => code,
+    }
+}
+
 /// Write the blink on its own, as DEC private mode 12. `None` writes nothing.
 pub fn apply_blink_only<W: Write>(out: &mut W, blink: Option<bool>) -> io::Result<()> {
     let Some(on) = blink else { return Ok(()) };

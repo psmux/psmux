@@ -831,6 +831,24 @@ impl Screen {
         }
     }
 
+    /// Whether the cursor blinks, tmux's `MODE_CURSOR_BLINKING`: the blink of
+    /// the last DECSCUSR shape, or what `CSI ? 12 h` and `CSI ? 12 l` set
+    /// since. A reset of the modes clears it.
+    #[must_use]
+    pub fn cursor_blinking(&self) -> bool {
+        self.cursor_style.blinking
+    }
+
+    /// The blink `CSI ? 12 h` or `CSI ? 12 l` set, `None` when neither has
+    /// since the last DECSCUSR 0 or reset of the modes (tmux's
+    /// `MODE_CURSOR_BLINKING_SET`). With no shape, tmux draws the cursor with
+    /// this blink, and with the `cursor-style` option's when there is none
+    /// (`tty_update_cursor`, tty.c:812-822 at tag 3.8).
+    #[must_use]
+    pub fn cursor_blink_set(&self) -> Option<bool> {
+        self.cursor_style.blinking_set.then_some(self.cursor_style.blinking)
+    }
+
     /// DECSCUSR, `CSI Ps SP q`, as tmux's `screen_set_cursor_style`
     /// (screen.c:221-252 at tag 3.8): 0 drops the shape and leaves the blink,
     /// and a style past 6 changes nothing.

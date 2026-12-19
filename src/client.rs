@@ -2704,6 +2704,7 @@ pub fn render_layout_json(
             hide_cursor: _,
             cursor_shape: _,
             cursor_colour: _,
+            cursor_blink: _,
             default_colours,
             active,
             copy_mode,
@@ -11915,8 +11916,25 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     }
                 }
             }
-            let effective = find_active_cursor_shape(&root)
-                .unwrap_or_else(|| state_cursor_style_code.unwrap_or_else(crate::rendering::configured_cursor_code));
+            // The blink the active pane's program asked for, with `CSI ? 12 h`
+            // or `CSI ? 12 l`, or its shape's own (layout.rs
+            // `pane_cursor_blink`).
+            fn find_active_cursor_blink(node: &LayoutJson) -> Option<bool> {
+                match node {
+                    LayoutJson::Leaf { active, cursor_blink, .. } => {
+                        if *active { *cursor_blink } else { None }
+                    }
+                    LayoutJson::Split { children, .. } => {
+                        children.iter().find_map(find_active_cursor_blink)
+                    }
+                }
+            }
+            let pane_blink = find_active_cursor_blink(&root);
+            let effective = crate::rendering::effective_cursor_code(
+                find_active_cursor_shape(&root),
+                pane_blink,
+                state_cursor_style_code.unwrap_or_else(crate::rendering::configured_cursor_code),
+            );
             fn find_active_cursor_colour(node: &LayoutJson) -> Option<&str> {
                 match node {
                     LayoutJson::Leaf { active, cursor_colour, .. } => {
@@ -12043,11 +12061,13 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 let _ = terminal.backend_mut().queue_raw(bytes.as_bytes());
             }
             // A shape carries its own blink, so mode 12 is only for the blink
-            // on its own: `cursor-blink` set while `cursor-style` names no
-            // shape. Written when it changes, so `set -g cursor-blink` takes
-            // effect in a running session, and never written for a blink
-            // nobody asked for.
-            let want_blink = if effective == 0 { state_cursor_blink_mode } else { None };
+            // on its own, with no shape: the one the pane's program set with
+            // `CSI ? 12 h` or `CSI ? 12 l`, else `cursor-blink` set while
+            // `cursor-style` names no shape, as tmux sends `cvvis` or `cnorm`
+            // (tty.c:812-822, :846-848 at tag 3.8). Written when it changes,
+            // so `set -g cursor-blink` takes effect in a running session, and
+            // never written for a blink nobody asked for.
+            let want_blink = if effective == 0 { pane_blink.or(state_cursor_blink_mode) } else { None };
             if want_blink.is_some() && want_blink != last_blink_mode {
                 last_blink_mode = want_blink;
                 crate::rendering::note_blink_asserted(want_blink == Some(true));

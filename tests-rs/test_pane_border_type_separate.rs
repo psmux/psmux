@@ -40,7 +40,7 @@ fn leaf(id: usize, active: bool) -> LayoutJson {
         content: Vec::new(),
         rows_v2: Vec::new(),
         title: None, clock: false, copy_hl: Vec::new(), images: vec![],
-        cursor_colour: None, default_colours: None,
+        cursor_colour: None, cursor_blink: None, default_colours: None,
         border_label: None,
     }
 }
