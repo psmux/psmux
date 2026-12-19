@@ -19,13 +19,9 @@ pub(crate) fn command_name(req: &CtrlReq) -> Option<&'static str> {
         CtrlReq::FindWindow(..) => "find-window",
         CtrlReq::SetSessionGroup(..) => "new-session -t",
         CtrlReq::ListClients(..) | CtrlReq::ListClientsFormat(..) => "list-clients",
-        CtrlReq::LockClient => "lock-client",
-        CtrlReq::SuspendClient => "suspend-client",
         CtrlReq::RefreshClient => "refresh-client",
         CtrlReq::SetClientIgnoreSize(..) => "refresh-client -f",
         CtrlReq::ShowWindowOptions(..) => "show-window-options",
-        CtrlReq::ShowPromptHistory(..) => "show-prompt-history",
-        CtrlReq::ClearPromptHistory => "clear-prompt-history",
         // Not the user's doing: internal or bookkeeping requests.
         CtrlReq::ClaimSession(..)
         | CtrlReq::ClaimPrepare(..)
