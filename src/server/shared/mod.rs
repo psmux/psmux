@@ -40,6 +40,7 @@ pub(crate) mod reply;
 pub(crate) mod route;
 pub(crate) mod router;
 mod cli;
+mod cursor_env;
 mod dispatch;
 mod frame;
 mod moves;
