@@ -144,7 +144,10 @@ try {
     # one-shot route before this fix; that per pane mode routing is #828.
     Invoke-CC "select-pane -t '$p1'" | Out-Null
     $from = (Get-Lines $out).Count - 1
-    $r = Invoke-CC "copy-mode -t '$p1' ; display-message -p -t '$p1' 'cm-same-line #{pane_in_mode}'"
+    # Two commands on one line answer with two %begin/%end blocks (tmux
+    # guards each command), so wait for both: with one, a late second block
+    # read as '' (r28final1).
+    $r = Invoke-CC "copy-mode -t '$p1' ; display-message -p -t '$p1' 'cm-same-line #{pane_in_mode}'" 2
     $same = if ($r.Count -gt 0) { ($r | ForEach-Object { $_.Body }) -join ' ' } else { '' }
     if ($same.Trim() -eq 'cm-same-line 1') { Write-Pass "same line -> '$($same.Trim())'" } else { Write-Fail "same line -> '$same'" }
     $nx = Get-One "display-message -p -t '$p1' 'cm-next #{pane_in_mode} #{pane_mode}'"
