@@ -393,6 +393,17 @@ pub fn note_group_kill_on_connection(words: &[String]) {
     server::note_group_kill_on_connection(words);
 }
 
+/// A command line an attached client sent (connection.rs, persistent
+/// connections only): its server wide writes go to every other session of
+/// the shared server first, as the CLI's and a hook's do. Does nothing
+/// outside the shared server.
+pub fn spread_connection_line(line: &str) {
+    if !server::in_shared_server() {
+        return;
+    }
+    server::spread_connection_line(line);
+}
+
 /// The line the CLI's `kill-session` sends the session (main.rs): master's
 /// `kill-session` unless `-g` is given AND the switch says shared, when it is
 /// `kill-session -g` for the shared server to end the group. The flags are
