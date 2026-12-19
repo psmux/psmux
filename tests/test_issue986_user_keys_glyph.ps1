@@ -28,7 +28,7 @@
 $ErrorActionPreference = "Continue"
 # capture-pane's text is read as UTF-8 whatever the console's code page is.
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_EXE' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
+foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_SERVER_MODE' -and $_.Name -ne 'PSMUX_EXE' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
     Remove-Item "Env:$name"
 }
 Remove-Item Env:\SHELL -EA SilentlyContinue

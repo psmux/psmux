@@ -28,7 +28,7 @@ function Check($name, $got, $want) {
 $defaultBefore = (& $PSMUX ls 2>&1 | Out-String).Trim()
 # An attached client launched from a shell inside psmux would re-enter the
 # caller's session; scrub the routing variables first.
-foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_BIN' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
+foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_SERVER_MODE' -and $_.Name -ne 'PSMUX_BIN' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
     Remove-Item "Env:$name"
 }
 $savedShell = $env:SHELL

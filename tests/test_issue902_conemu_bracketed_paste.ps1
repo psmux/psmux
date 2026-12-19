@@ -97,7 +97,7 @@ function Paste-In-ConEmu($text, [bool]$vtInput) {
         # What the client must not take from the shell running this suite: a
         # psmux session around it would make it refuse to nest, and another
         # terminal's signal would decide its input route.
-        "Get-ChildItem Env: | Where-Object { `$_.Name -like 'PSMUX_*' -or `$_.Name -like 'TMUX*' } | ForEach-Object { Remove-Item `"Env:`$(`$_.Name)`" }",
+        "Get-ChildItem Env: | Where-Object { `$_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_SERVER_MODE' -or `$_.Name -like 'TMUX*' } | ForEach-Object { Remove-Item `"Env:`$(`$_.Name)`" }",
         "Remove-Item Env:\TERM_PROGRAM,Env:\WEZTERM_PANE,Env:\TERMINAL_EMULATOR,Env:\ALACRITTY_LOG -EA SilentlyContinue",
         "`$env:PSMUX_DATA_DIR = '$DATA'",
         "`$env:PSMUX_NO_WARM = '1'",
