@@ -127,7 +127,12 @@ try {
         $envs['PSMUX_VMFARM_BIN'] = "$gwork\bin"
     }
     $gscript = "$gwork\$($scriptItem.Name)"
-    Set-FarmJobStatus -Job $Job -VM $VMName -What "running $($scriptItem.Name)$(if ($BinDir) { ' on build ' + (Split-Path $BinDir -Leaf) })"
+    $runWhat = "running $($scriptItem.Name)$(if ($BinDir) { ' on build ' + (Split-Path $BinDir -Leaf) })"
+    Set-FarmJobStatus -Job $Job -VM $VMName -What $runWhat
+    # Where a script may write its progress lines for the progress window
+    # (Wait-FarmDesktopJob reads it): "[yyyy-MM-dd HH:mm:ss] TOTAL n", START,
+    # PASS, FAIL, SKIP lines as run_all_tests writes them.
+    $envs['PSMUX_FARM_PROGRESS'] = "$gwork\progress.log"
 
     if ($NoDesktop) {
         $code = Invoke-Command -Session $s -ArgumentList $gscript, $gwork, $Arguments, $BinDir -ScriptBlock {
@@ -143,7 +148,7 @@ try {
             $envs['PSMUX_VMFARM_PREPEND'] = "$gwork\bin"
         }
         $task = Start-FarmDesktopJob -Session $s -GuestScript $gscript -WorkDir $gwork -Arguments $Arguments -Environment $envs
-        $code = Wait-FarmDesktopJob -Session $s -WorkDir $gwork -TaskName $task -TimeoutSec $TimeoutSec -Job $Job -VM $VMName
+        $code = Wait-FarmDesktopJob -Session $s -WorkDir $gwork -TaskName $task -TimeoutSec $TimeoutSec -Job $Job -VM $VMName -What $runWhat
         Invoke-Command -Session $s -ArgumentList $task { param($t) Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
         if ($null -eq $code) { Write-Warning "timed out after $TimeoutSec s; the guest process may still be running (task folder $gwork)" }
     }

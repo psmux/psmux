@@ -76,7 +76,9 @@ function Get-FarmJobDir {
     return $d
 }
 function Set-FarmJobStatus {
-    param([Parameter(Mandatory)] [string]$Job, [Parameter(Mandatory)] [string]$What, [string]$VM = '')
+    # -Progress: the live progress a VM job's heartbeat reads in the guest
+    # (Get-FarmGuestProgress): total, done, pass, fail, current test, tail.
+    param([Parameter(Mandatory)] [string]$Job, [Parameter(Mandatory)] [string]$What, [string]$VM = '', $Progress = $null)
     $f = Join-Path (Get-FarmJobDir) (($Job -replace '[^\w.-]', '_') + '.json')
     $since = (Get-Date).ToString('s')
     $old = $null
@@ -85,8 +87,9 @@ function Set-FarmJobStatus {
     # rewrites its line every 5 s still shows how long it has waited).
     if ($old -and $old.what -eq $What -and $old.vm -eq $VM) { $since = $old.since }
     elseif ($old -and $old.pid -eq $PID -and $old.what -and $What -match '^(\S+ \S+ \S+)' -and $old.what.StartsWith($Matches[1])) { $since = $old.since }
-    $json = [ordered]@{ job = $Job; vm = $VM; what = $What; since = $since; updated = (Get-Date).ToString('s'); pid = $PID } |
-        ConvertTo-Json -Compress
+    $o = [ordered]@{ job = $Job; vm = $VM; what = $What; since = $since; updated = (Get-Date).ToString('s'); pid = $PID }
+    if ($Progress) { $o.progress = $Progress }
+    $json = $o | ConvertTo-Json -Compress -Depth 5
     # The status file only feeds the progress board. A reader (the board) or a
     # second writer holding it used to throw a sharing violation here and end
     # the whole Invoke-InVM run before a test ran (r27, 01:55). Write a temp
@@ -348,45 +351,122 @@ Set-Content -Path '$work\exit.txt' -Value `$code
     }
 }
 
+# The guest side of a VM job's heartbeat: what the run in WorkDir is doing.
+# Reads, in order: WorkDir\progress.log (a script may write the
+# run_all_tests line format there: "[time] TOTAL n", "[time] START name",
+# "[time] PASS name" / FAIL / SKIP / TIMEOUT / ERROR; Invoke-InVM passes its
+# path as PSMUX_FARM_PROGRESS), else the newest run_all_tests progress.log
+# under the guest's %TEMP%\psmux-test-logs written since the job started,
+# else the suite logs in WorkDir (one <name>.log per suite, the newest is the
+# one running; WorkDir\total.txt may hold the planned count).
+$script:FarmGuestProgress = {
+    param($w, $tn, $startUtc)
+    $f = Join-Path $w 'exit.txt'
+    $o = @{ Code = $null; State = $null; Last = $null; Newest = $null; Quiet = $null; Files = 0; P = $null }
+    if (Test-Path $f) { $o.Code = (Get-Content $f -Raw).Trim() }
+    if ($tn) { $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        if ($t) { $o.State = [string]$t.State; $o.Last = ($t | Get-ScheduledTaskInfo).LastTaskResult } }
+    $all = @(Get-ChildItem $w -Recurse -File -ErrorAction SilentlyContinue)
+    $pf = Join-Path $w 'progress.log'
+    if (-not (Test-Path $pf)) {
+        $pf = Get-ChildItem (Join-Path $env:TEMP 'psmux-test-logs') -Recurse -Filter progress.log -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -gt $startUtc } | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object FullName
+        if ($pf) { $all += Get-Item $pf }
+    }
+    $n = $all | Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($n) { $o.Newest = $n.Name; $o.Quiet = [int]((Get-Date) - $n.LastWriteTime).TotalSeconds; $o.Files = $all.Count }
+    $P = [ordered]@{ source = ''; total = 0; done = 0; pass = 0; fail = 0; skip = 0; current = ''; currentSince = ''; started = ''; tail = @(); failed = @() }
+    $tail = [System.Collections.Generic.List[string]]::new()
+    if ($pf -and (Test-Path $pf)) {
+        $P.source = $pf
+        $lines = @()
+        try { $fs = [IO.File]::Open($pf, 'Open', 'Read', 'ReadWrite'); try { $lines = [IO.StreamReader]::new($fs).ReadToEnd() -split "`r?`n" } finally { $fs.Close() } } catch { }
+        foreach ($l in $lines) {
+            if (-not $l) { continue }
+            $ts = if ($l -match '^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { $Matches[1] } else { '' }
+            if ($ts -and -not $P.started) { $P.started = $ts }
+            if ($l -match '\] TOTAL (\d+)') { $P.total = [int]$Matches[1] }
+            elseif ($l -match '\] Shard \d+/\d+: (\d+) suites') { $P.total = [int]$Matches[1] }
+            elseif ($l -match '\] --- \[\d+/(\d+)\] Queuing') { if (-not $P.total) { $P.total = [int]$Matches[1] } }
+            elseif ($l -match '\] START (\S+)') { $P.current = $Matches[1]; $P.currentSince = $ts; $tail.Add("$($ts.Substring([math]::Max(0,$ts.Length-8))) START $($Matches[1])") }
+            elseif ($l -match '\] (PASS|FAIL|TIMEOUT|ERROR|SKIP)\s+(\S+)(.*)$') {
+                $st = $Matches[1]; $nm = $Matches[2]; $P.done++
+                switch ($st) { 'PASS' { $P.pass++ } 'SKIP' { $P.skip++ } default { $P.fail++; $P.failed += "$nm ($st)" } }
+                if ($P.current -eq $nm) { $P.current = ''; $P.currentSince = '' }
+                $tail.Add("$($ts.Substring([math]::Max(0,$ts.Length-8))) $st $nm$($Matches[3])")
+            }
+            elseif ($l -match '\] HEARTBEAT (\S+) (\S+)') {
+                $hb = "$($ts.Substring([math]::Max(0,$ts.Length-8))) HEARTBEAT $($Matches[1]) $($Matches[2])"
+                if ($tail.Count -and $tail[$tail.Count - 1] -match ' HEARTBEAT ') { $tail[$tail.Count - 1] = $hb } else { $tail.Add($hb) }
+            }
+        }
+    } else {
+        $P.source = 'suite logs'
+        $tf = Join-Path $w 'total.txt'
+        if (Test-Path $tf) { $P.total = [int]((Get-Content $tf -Raw).Trim()) }
+        $logs = @(Get-ChildItem $w -File -Filter '*.log' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notin 'out.log', 'err.log', 'unit.log' } | Sort-Object LastWriteTime, Name)
+        $running = if ($o.Code -eq $null -or "$($o.Code)" -eq '') { $logs | Select-Object -Last 1 } else { $null }
+        if ($logs.Count) { $P.started = $logs[0].CreationTime.ToString('yyyy-MM-dd HH:mm:ss') }
+        foreach ($lg in $logs) {
+            $nm = $lg.BaseName
+            if ($running -and $lg.FullName -eq $running.FullName) { $P.current = $nm; $P.currentSince = $lg.CreationTime.ToString('yyyy-MM-dd HH:mm:ss'); $tail.Add("$($lg.CreationTime.ToString('HH:mm:ss')) START $nm"); continue }
+            $txt = try { Get-Content $lg.FullName -Raw -ErrorAction Stop } catch { '' }
+            $pc = $null; $fc = $null
+            $m = [regex]::Matches("$txt", '(?i)(\d+)\s+passed,\s*(\d+)\s+failed')
+            if ($m.Count) { $pc = [int]$m[$m.Count-1].Groups[1].Value; $fc = [int]$m[$m.Count-1].Groups[2].Value }
+            else {
+                $a = [regex]::Matches("$txt", '(?i)Passed:\s*(\d+)'); $b = [regex]::Matches("$txt", '(?i)Failed:\s*(\d+)')
+                if ($a.Count) { $pc = [int]$a[$a.Count-1].Groups[1].Value }
+                if ($b.Count) { $fc = [int]$b[$b.Count-1].Groups[1].Value }
+            }
+            $P.done++
+            $st = if ($fc) { 'FAIL' } else { 'PASS' }
+            if ($fc) { $P.fail++; $P.failed += "$nm ($fc failed)" } else { $P.pass++ }
+            $cnt = if ($null -ne $pc -or $null -ne $fc) { " ($([int]$pc)P/$([int]$fc)F)" } else { '' }
+            $tail.Add("$($lg.LastWriteTime.ToString('HH:mm:ss')) $st $nm$cnt")
+        }
+    }
+    $P.tail = @($tail | Select-Object -Last 60)
+    $P.failed = @($P.failed | Select-Object -Last 40)
+    $o.P = $P
+    $o
+}
+
 function Wait-FarmDesktopJob {
     param(
         [Parameter(Mandatory)] [System.Management.Automation.Runspaces.PSSession]$Session,
         [Parameter(Mandatory)] [string]$WorkDir,
         [string]$TaskName,
         [int]$TimeoutSec = 3600,
-        # Heartbeat: with -Job the job's status line names the newest file the
-        # run wrote in the guest and how long ago, every 5 s. A run whose work
-        # folder stays quiet for -StallSec is a STALL: the status line says so
-        # and one line goes to status\farm-events.log (a Monitor tails it).
-        # Results only reach the host when a run ends, so without this a busy
-        # run and a hung one looked the same (r28-cursorsw-fix2, 16:10).
+        # Heartbeat: with -Job the job's status carries the run's live
+        # progress (FarmGuestProgress: done/total, pass/fail, the test running
+        # now and since when, the last result lines), refreshed every 5 s, for
+        # the progress window. A run whose files stay quiet for -StallSec is a
+        # STALL: its status line says so and one line goes to
+        # status\farm-events.log (a Monitor tails it). Results only reach the
+        # host when a run ends, so without this a busy run and a hung one
+        # looked the same (r28-cursorsw-fix2, 16:10).
         [string]$Job = '',
         [string]$VM = '',
+        [string]$What = 'running',
         [int]$StallSec = 600
     )
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     $t0 = Get-Date
+    $startUtc = $t0.ToUniversalTime().AddMinutes(-1)
     $nextBeat = Get-Date
     $stalled = $false
     $events = Join-Path $env:USERPROFILE '.psmux-test-data\status\farm-events.log'
     while ((Get-Date) -lt $deadline) {
-        $r = Invoke-Command -Session $Session -ArgumentList $WorkDir, $TaskName -ScriptBlock {
-            param($w, $tn)
-            $f = Join-Path $w 'exit.txt'
-            $o = @{ Code = $null; State = $null; Last = $null; Newest = $null; Quiet = $null; Files = 0 }
-            if (Test-Path $f) { $o.Code = (Get-Content $f -Raw).Trim() }
-            if ($tn) { $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
-                if ($t) { $o.State = [string]$t.State; $o.Last = ($t | Get-ScheduledTaskInfo).LastTaskResult } }
-            $all = @(Get-ChildItem $w -Recurse -File -ErrorAction SilentlyContinue)
-            $n = $all | Sort-Object LastWriteTime | Select-Object -Last 1
-            if ($n) { $o.Newest = $n.Name; $o.Quiet = [int]((Get-Date) - $n.LastWriteTime).TotalSeconds; $o.Files = $all.Count }
-            $o }
+        $r = Invoke-Command -Session $Session -ArgumentList $WorkDir, $TaskName, $startUtc -ScriptBlock $script:FarmGuestProgress
         if ($null -ne $r.Code -and "$($r.Code)" -ne '') { return [int]$r.Code }
         if ($Job -and (Get-Date) -ge $nextBeat) {
             $nextBeat = (Get-Date).AddSeconds(5)
-            $mins = [int]((Get-Date) - $t0).TotalMinutes
+            $P = $r.P
+            if ($P) { $P.quiet = $r.Quiet; $P.newest = $r.Newest; $P.jobStarted = $t0.ToString('s') }
             if ($null -ne $r.Quiet -and $r.Quiet -ge $StallSec) {
-                Set-FarmJobStatus -Job $Job -VM $VM -What ("STALL: no output for {0} min (last {1}), running {2} min" -f [int]($r.Quiet / 60), $r.Newest, $mins)
+                Set-FarmJobStatus -Job $Job -VM $VM -What ("STALL: no output for {0} min (last {1})" -f [int]($r.Quiet / 60), $r.Newest) -Progress $P
                 if (-not $stalled) {
                     $stalled = $true
                     $line = "[{0}] STALL {1} on {2}: no output for {3} s, last file {4}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Job, $VM, $r.Quiet, $r.Newest
@@ -398,7 +478,7 @@ function Wait-FarmDesktopJob {
                     $stalled = $false
                     try { Add-Content -Path $events -Value ("[{0}] RESUMED {1} on {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Job, $VM) } catch { }
                 }
-                Set-FarmJobStatus -Job $Job -VM $VM -What ("running {0} min, {1} files, last {2} {3}s ago" -f $mins, $r.Files, $r.Newest, $r.Quiet)
+                Set-FarmJobStatus -Job $Job -VM $VM -What $What -Progress $P
             }
         }
         # The wrapper itself died (it writes exit.txt last): say so instead of

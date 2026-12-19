@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Full screen terminal UI that follows sharded VM sweeps and the round's milestones.
 
@@ -24,8 +24,16 @@ it has run; a job whose VM is not Running is flagged. VMS: every
 -VMPattern VM's state, CPU and memory, polled by a background thread.
 -MilestoneLog defaults to the path written in <StatusDir>\milestone-log.txt.
 
-Keys: Up/Down select a shard, Tab next sweep (when several run, e.g. the
-shards and a perf run), r reload now, q quit.
+JOBS: every VM job (Invoke-InVM, an agent's or mine) with a live gauge,
+done/total, failures, the test running now and for how long, elapsed and
+ETA, from the heartbeat Wait-FarmDesktopJob writes every 5 s. With no sweep
+running the selected job gets the full panel and its own live log.
+
+Mouse: click a shard or a job row to follow it in the live log, the wheel
+scrolls the live log, click the buttons on the bottom row (quit asks for a
+second click). Keys: Up/Down select a shard, j next job, Tab next sweep
+(when several run, e.g. the shards and a perf run), PgUp/PgDn/End scroll the
+live log, r reload now, q quit.
 
 ETA: each shard's planned seconds come from its "Shard i/n: N suites,
 estimated S s" line; finished work is counted in planned seconds from
@@ -178,7 +186,7 @@ function Get-LiveJobs {
         $alive = [bool](Get-Process -Id $j.pid -ErrorAction SilentlyContinue)
         # A dead job's file stays 15 minutes so its end is visible, then goes.
         if (-not $alive -and $f.LastWriteTime -lt (Get-Date).AddMinutes(-15)) { Remove-Item $f.FullName -ErrorAction SilentlyContinue; continue }
-        $out += [pscustomobject]@{ Name = $j.job; VM = $j.vm; Since = $(try { [datetime]$j.since } catch { $null }); What = $j.what; Updated = $(try { [datetime]$j.updated } catch { $null }); Live = $true; Alive = $alive }
+        $out += [pscustomobject]@{ Name = $j.job; VM = $j.vm; Since = $(try { [datetime]$j.since } catch { $null }); What = $j.what; Updated = $(try { [datetime]$j.updated } catch { $null }); Progress = $j.progress; Live = $true; Alive = $alive }
     }
     return $out
 }
@@ -249,7 +257,32 @@ function Color-Line([string]$l) {
     return $C.dim + $l + $R
 }
 
+# A VM job's progress numbers from its heartbeat: fraction, elapsed, ETA.
+function Get-JobNumbers($j, $now) {
+    $p = $j.Progress
+    $o = [pscustomobject]@{ Has = $false; Frac = 0.0; Total = 0; Done = 0; Fail = 0; Pass = 0; Skip = 0; Current = ''; For = ''; Elapsed = $null; Eta = $null; Finish = '' }
+    if (-not $p) { return $o }
+    $o.Has = $true; $o.Total = [int]$p.total; $o.Done = [int]$p.done; $o.Fail = [int]$p.fail; $o.Pass = [int]$p.pass; $o.Skip = [int]$p.skip; $o.Current = "$($p.current)"
+    if ($p.currentSince) { try { $o.For = Format-Span ($now - [datetime]$p.currentSince).TotalSeconds } catch { } }
+    # Elapsed counts from the job's start (what the wait has been); the pace
+    # for the ETA counts from the first test (setup is not per test time).
+    $first = $null; $job = $null
+    if ($p.started) { try { $first = [datetime]$p.started } catch { } }
+    if ($p.jobStarted) { try { $job = [datetime]$p.jobStarted } catch { } }
+    if (-not $job) { $job = if ($j.Since) { $j.Since } else { $first } }
+    if ($job) { $o.Elapsed = ($now - $job).TotalSeconds }
+    if (-not $first -or ($job -and $first -lt $job)) { $first = $job }
+    if ($o.Total -gt 0) {
+        # [double] both sides: [math]::Min(1, 0.8) picks the Int32 overload and gives 1.
+        $o.Frac = [math]::Min([double]1, [double]$o.Done / [double]$o.Total)
+        if ($o.Done -gt 0 -and $first) { $o.Eta = [math]::Max([double]0, ($now - $first).TotalSeconds / $o.Done * ($o.Total - $o.Done)); $o.Finish = $now.AddSeconds($o.Eta).ToString('HH:mm') }
+    }
+    return $o
+}
+function Hit([int]$y, [int]$x1, [int]$x2, [string]$act, $arg) { $script:Hits.Add([pscustomobject]@{ Y = $y; X1 = $x1; X2 = $x2; Act = $act; Arg = $arg }) }
+
 function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
+    $script:Hits = [System.Collections.Generic.List[object]]::new()
     $now = Get-Date
     $lines = [System.Collections.Generic.List[string]]::new()
     $phase = if ($runs.Count) { "sweep $($runSel + 1) of $($runs.Count)" } else { 'no sweep running' }
@@ -265,6 +298,9 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
     $jobRows = @()
     $live = @(Get-LiveJobs)
     $liveNames = @($live | Where-Object Alive | ForEach-Object Name)
+    $script:JobList = @($live | Sort-Object { -not $_.Alive }, Name)
+    if ($script:JobSel -ge $script:JobList.Count) { $script:JobSel = [math]::Max(0, $script:JobList.Count - 1) }
+    $selJob = if ($script:JobList.Count) { $script:JobList[$script:JobSel] } else { $null }
     # Live rows first: what the build and VM scripts say they are doing now.
     # Then the hand written notes from now.txt, labelled as notes: a note says
     # what an agent meant to do, not that anything is running.
@@ -286,7 +322,24 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
         if ($j.What -match '^STALL') { $st = "$($C.bad)STALL  $R" }
         # A heartbeat older than 2 minutes from a live job means its host side stopped reporting.
         elseif ($j.Live -and $j.Alive -and $j.Updated -and ($now - $j.Updated).TotalSeconds -gt 120 -and $j.What -match '^running') { $flag += "  $($C.warn)(no heartbeat for $(Format-Span ($now - $j.Updated).TotalSeconds))$R" }
-        $jobRows += ("$($C.acc){0,-12}$R {1,-10} {2}{3,-7} {4}{5}" -f $j.Name, $j.VM, $st, $age, $j.What, $flag)
+        $jn = Get-JobNumbers $j $now
+        $mark = if ($selJob -and $j.Live -and $j.Name -eq $selJob.Name -and $script:Focus -eq 'job') { $C.acc + '>' + $R } else { ' ' }
+        if ($jn.Has -and $j.Alive) {
+            $gc = if ($jn.Fail) { $C.bad } else { $C.gfull }
+            $cnt = if ($jn.Total) { '{0,4}/{1,-4}' -f $jn.Done, $jn.Total } else { '{0,4} done' -f $jn.Done }
+            $gauge = if ($jn.Total) { Gauge $jn.Frac 16 $gc } else { $C.dim + ('.' * 16) + $R }
+            $fcol = if ($jn.Fail) { $C.bad } else { $C.dim }
+            $eta = if ($null -ne $jn.Eta) { "ETA $(Format-Span $jn.Eta) ~$($jn.Finish)" } elseif ($jn.Total) { 'ETA ?' } else { 'total ?' }
+            # The test name gets whatever width the rest of the row leaves.
+            $curW = [math]::Max(12, $W - 8 - 17 - 1 - 4 - 1 - 7 - 7 - 1 - 12 - 1 - 9 - 1 - 4 - 2 - 7 - 2 - $eta.Length - 2)
+            $cur = if ($jn.Current) { $jn.Current } else { '(between tests)' }
+            if ($cur.Length -gt $curW) { $cur = $cur.Substring(0, $curW - 1) + '~' }
+            $what = if ($j.What -match '^STALL') { "$($C.bad)$($j.What)$R  " } else { '' }
+            $gauge = if ($jn.Total) { Gauge $jn.Frac 12 $gc } else { $C.dim + ('.' * 12) + $R }
+            $jobRows += ("$mark$($C.acc){0,-17}$R {1,-4} {2}{3,-7} {4} {5} {6}{7,3}F$R  {8} {9,7}  {10}  {11}{12}" -f $j.Name, ($j.VM -replace '^psmux-', ''), $st, $age, $gauge, $cnt, $fcol, $jn.Fail, $cur.PadRight($curW), $jn.For, $eta, $what, $flag)
+        } else {
+            $jobRows += ("$mark$($C.acc){0,-18}$R {1,-9} {2}{3,-7} {4}{5}" -f $j.Name, ($j.VM -replace '^psmux-', ''), $st, $age, $j.What, $flag)
+        }
     }
     # The phase is computed from live data on every frame: the sweeps the farm
     # is running and the newest line of the milestone log. now.txt only adds
@@ -310,10 +363,53 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
     $noteRows = @(@($ns.Phase) + @($ns.Notes) | Where-Object { $_ } | ForEach-Object { "$($C.dim)note ($noteAge old)$R $_" })
     $stale = ''
     if ($runs.Count -eq 0) {
-        $body = @("$($C.dim)phase$R  $phaseTxt", $lastEv) + $noteRows + @('') + $(if ($jobRows.Count) { $jobRows } else { @("$($C.dim)no active jobs$R") }) + @('', "$($C.dim)VMs$R  $vmLine", "$($C.dim)No sweep is running. A sweep started with Invoke-ShardedSweep.ps1 shows up here by itself.$R")
+        $head = @("$($C.dim)phase$R  $phaseTxt", $lastEv) + @($noteRows | Select-Object -First 3) + @('')
+        $jr = if ($jobRows.Count) { @($jobRows | Select-Object -First 8) } else { @("$($C.dim)no active jobs: a VM job (Invoke-InVM) or a sweep (Invoke-ShardedSweep) shows up here by itself$R") }
+        $body = $head + $jr + @('', "$($C.dim)VMs$R  $vmLine")
+        $y0 = $lines.Count + 1 + $head.Count
+        for ($i = 0; $i -lt [math]::Min($jobRows.Count, 8); $i++) { if ($i -lt $script:JobList.Count) { Hit ($y0 + $i) 0 $W 'job' $i } }
         $lines.AddRange([string[]](Box 'NOW' $body $W ($body.Count + 2)))
+        if ($selJob) {
+            $jn = Get-JobNumbers $selJob $now
+            $jb = @()
+            $stTxt = if (-not $selJob.Alive) { "$($C.bad)$($B)ENDED$R" } elseif ($selJob.What -match '^STALL') { "$($C.bad)$($B)STALL$R  $($selJob.What)" } else { "$($C.acc)$($B)RUNNING$R  $($C.dim)$($selJob.What)$R" }
+            $jb += $stTxt
+            if ($jn.Total) { $jb += ((Gauge $jn.Frac ($W - 14) $(if ($jn.Fail) { $C.bad } else { $C.gfull })) + ('  {0,6:P1}' -f $jn.Frac)) }
+            elseif ($jn.Has) { $jb += "$($C.dim)planned total unknown (the script can write TOTAL n to `$env:PSMUX_FARM_PROGRESS or total.txt)$R" }
+            $ft = if ($jn.Fail) { "$($C.bad)$($jn.Fail) fail$R" } else { "$($C.ok)0 fail$R" }
+            $left = if ($jn.Total) { "   $($C.dim)left$R $B$($jn.Total - $jn.Done)$R" } else { '' }
+            $jb += "$($C.dim)done$R $B$($jn.Done)$R$(if ($jn.Total) { '/' + $jn.Total })$left   $($C.ok)$($jn.Pass) pass$R   $ft   $($C.dim)$($jn.Skip) skip$R"
+            $cur = if ($jn.Current) { "$B$($jn.Current)$R  $($C.dim)for$R $($jn.For)" } else { "$($C.dim)(between tests)$R" }
+            $jb += "$($C.dim)now$R $cur"
+            $etaTxt = if ($null -ne $jn.Eta) { "$B$(Format-Span $jn.Eta)$R  $($C.dim)finish about $($jn.Finish)$R" } else { "$($C.dim)?$R" }
+            $hbAge = if ($selJob.Updated) { Format-Span ($now - $selJob.Updated).TotalSeconds } else { '?' }
+            $jb += "$($C.dim)elapsed$R $B$(Format-Span $jn.Elapsed)$R   $($C.dim)ETA$R $etaTxt   $($C.dim)heartbeat$R $hbAge ago"
+            $lines.AddRange([string[]](Box "JOB  $($selJob.Name) on $($selJob.VM)" $jb $W ($jb.Count + 2)))
+            # Leave room for the milestones panel and the button row.
+            if ($MilestoneLog -and (Test-Path $MilestoneLog)) { $msH = [math]::Min($MilestoneLines + 2, 8) }
+            $restH = $H - $lines.Count - $msH - 1
+            if ($restH -lt 6 -and $msH) { $msH = [math]::Max(0, $msH - (6 - $restH)); if ($msH -lt 3) { $msH = 0 }; $restH = $H - $lines.Count - $msH - 1 }
+            if ($restH -ge 4) {
+                $leftW = [int][math]::Floor($W * 0.62); $rightW = $W - $leftW
+                $tl = @(); if ($selJob.Progress) { $tl = @($selJob.Progress.tail) }
+                $n = [math]::Max(1, $restH - 2)
+                $maxScroll = [math]::Max(0, $tl.Count - $n); if ($script:LogScroll -gt $maxScroll) { $script:LogScroll = $maxScroll }
+                $vis = @($tl | Select-Object -First ([math]::Max(0, $tl.Count - $script:LogScroll)) | Select-Object -Last $n | ForEach-Object { Color-Line " $_" })
+                $script:LogBox = @{ Y1 = $lines.Count; Y2 = $lines.Count + $restH - 1; X2 = $leftW; Rows = $n }
+                $sc = if ($script:LogScroll) { "  (scrolled up $($script:LogScroll), End to follow)" } else { '' }
+                $lb = Box "LIVE LOG  $($selJob.Name)$sc" $vis $leftW $restH
+                $fl = @(); if ($selJob.Progress) { $fl = @($selJob.Progress.failed | ForEach-Object { "$($C.bad)$_$R" }) }
+                if (-not $fl.Count) { $fl = @("$($C.ok)no failures so far$R") }
+                $rb = Box "FAILURES  $($jn.Fail)" @($fl | Select-Object -Last ($restH - 2)) $rightW $restH
+                $lines.AddRange([string[]](Join-Columns $lb $rb))
+            }
+        }
     } else {
-        $nowBody = @("$($C.dim)phase$R  $phaseTxt", $lastEv) + @($noteRows | Select-Object -First 2) + @($jobRows | Select-Object -First 3) + @("$($C.dim)VMs$R  $vmLine")
+        $nowHead = @("$($C.dim)phase$R  $phaseTxt", $lastEv) + @($noteRows | Select-Object -First 2)
+        $nowJobs = @($jobRows | Select-Object -First 4)
+        $nowBody = $nowHead + $nowJobs + @("$($C.dim)VMs$R  $vmLine")
+        $y0 = $lines.Count + 1 + $nowHead.Count
+        for ($i = 0; $i -lt $nowJobs.Count; $i++) { if ($i -lt $script:JobList.Count) { Hit ($y0 + $i) 0 $W 'job' $i } }
         $lines.AddRange([string[]](Box 'NOW' $nowBody $W ($nowBody.Count + 2)))
         $run = $runs[$runSel]
         $sum = { param($p) [int](($run.Shards | Measure-Object $p -Sum).Sum) }
@@ -343,11 +439,12 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
             $eta = if ($s.Outcome) { 'done' } elseif ($null -ne $s.Eta) { Format-Span $s.Eta } else { '?' }
             $gc = if ($s.Fail) { $C.bad } elseif ($s.Outcome) { $C.ok } else { $C.gfull }
             $fc = if ($s.Fail) { $C.bad + ('{0,5}' -f $s.Fail) + $R } else { $C.dim + ('{0,5}' -f 0) + $R }
-            $mark = if ($i -eq $shardSel) { $C.acc + '>' + $R } else { ' ' }
+            $mark = if ($i -eq $shardSel -and $script:Focus -ne 'job') { $C.acc + '>' + $R } else { ' ' }
             $row = "$mark {0,-2} {1,-12} {2} {3,4}/{4,-4} {5}  {6,-34} {7,7} {8,7}" -f $s.Index, $s.VM, (Gauge $f 26 $gc), $s.Done, $s.Total, $fc, $cur, $for, $eta
-            if ($i -eq $shardSel) { $row = $C.sel + $row.Replace($R, $R + $C.sel) }
+            if ($i -eq $shardSel -and $script:Focus -ne 'job') { $row = $C.sel + $row.Replace($R, $R + $C.sel) }
             $rows += $row
         }
+        for ($i = 0; $i -lt $run.Shards.Count; $i++) { Hit ($lines.Count + 2 + $i) 0 $W 'shard' $i }
         $lines.AddRange([string[]](Box 'SHARDS' $rows $W ($rows.Count + 2)))
 
         $msH = [math]::Min($MilestoneLines + 2, 9)
@@ -355,8 +452,14 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
         if ($restH -lt 6) { $msH = [math]::Max(0, $msH - (6 - $restH)); $restH = $H - $lines.Count - $msH - 1 }
         $leftW = [int][math]::Floor($W * 0.58); $rightW = $W - $leftW
         $ss = $run.Shards[$shardSel]
-        $tail = @($ss.Tail | Select-Object -Last ([math]::Max(1, $restH - 2)) | ForEach-Object { Color-Line $_ })
-        $left = Box "LIVE LOG  shard $($ss.Index) on $($ss.VM)" $tail $leftW $restH
+        $n = [math]::Max(1, $restH - 2)
+        if ($script:Focus -eq 'job' -and $selJob -and $selJob.Progress) { $src = @($selJob.Progress.tail); $lt = "LIVE LOG  job $($selJob.Name)" }
+        else { $src = @($ss.Tail); $lt = "LIVE LOG  shard $($ss.Index) on $($ss.VM)" }
+        $maxScroll = [math]::Max(0, $src.Count - $n); if ($script:LogScroll -gt $maxScroll) { $script:LogScroll = $maxScroll }
+        if ($script:LogScroll) { $lt += "  (scrolled up $($script:LogScroll), End to follow)" }
+        $tail = @($src | Select-Object -First ([math]::Max(0, $src.Count - $script:LogScroll)) | Select-Object -Last $n | ForEach-Object { Color-Line $_ })
+        $script:LogBox = @{ Y1 = $lines.Count; Y2 = $lines.Count + $restH - 1; X2 = $leftW; Rows = $n }
+        $left = Box $lt $tail $leftW $restH
         $fl = @($run.Shards | ForEach-Object { $sh = $_; $_.FailNames | ForEach-Object { "$($C.bad)s$($sh.Index)$R $_" } })
         if (-not $fl.Count) { $fl = @("$($C.ok)no failures so far$R") }
         $notes = @($run.Notes | Select-Object -Last 3 | ForEach-Object { $C.warn + $_ + $R })
@@ -374,14 +477,82 @@ function Render($runs, [int]$runSel, [int]$shardSel, [int]$W, [int]$H) {
         }
     }
     while ($lines.Count -lt $H - 1) { $lines.Add('') }
-    $lines.Add($C.dim + (Fit ' Up/Down select shard    Tab next sweep    r reload now    q quit' $W) + $R)
+    # The button row is always the last row on screen (clicks map to it).
+    while ($lines.Count -gt $H - 1) { $lines.RemoveAt($lines.Count - 1) }
+    $armed = $script:QuitArm -and ((Get-Date) - $script:QuitArm).TotalSeconds -lt 3
+    $btns = @(@('quit', $(if ($armed) { ' CLICK AGAIN TO QUIT ' } else { ' quit ' })), @('prev', ' prev '), @('next', ' next '), @('job', ' next job '), @('sweep', ' next sweep '), @('up', ' log up '), @('down', ' log down '), @('end', ' follow '), @('reload', ' reload '))
+    $x = 1; $foot = ' '
+    foreach ($b in $btns) {
+        $col = if ($b[0] -eq 'quit' -and $armed) { "$esc[1;38;5;16;48;5;203m" } else { "$esc[38;5;16;48;5;110m" }
+        $foot += "$col$($b[1])$R "
+        Hit ($H - 1) $x ($x + $b[1].Length - 1) 'btn' $b[0]
+        $x += $b[1].Length + 1
+    }
+    $hint = ' click a row to follow it, wheel scrolls the log; keys Up Down j Tab PgUp PgDn End r q'
+    if ($x + $hint.Length -lt $W) { $foot += "$($C.dim)$hint$R" }
+    $lines.Add($foot)
     return @($lines | Select-Object -First $H | ForEach-Object { Fit $_ $W })
+}
+
+# ---------------------------------------------------------------- input
+# Mouse and keys come from ReadConsoleInput (mouse events need
+# ENABLE_MOUSE_INPUT and quick edit off; conhost and Windows Terminal both
+# deliver them that way). Each event is "K:<vk>:<char>" or
+# "M:<x>:<y>:<buttons>:<flags>".
+if (-not $Once -and -not ('PsmuxDashIn' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+public static class PsmuxDashIn {
+    [StructLayout(LayoutKind.Explicit, CharSet = CharSet.Unicode)]
+    public struct KEY { [FieldOffset(0)] public int Down; [FieldOffset(4)] public ushort Repeat; [FieldOffset(6)] public ushort Vk; [FieldOffset(8)] public ushort Scan; [FieldOffset(10)] public char Ch; [FieldOffset(12)] public uint Ctrl; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSE { public short X; public short Y; public uint Buttons; public uint Ctrl; public uint Flags; }
+    [StructLayout(LayoutKind.Explicit)]
+    public struct REC { [FieldOffset(0)] public ushort Type; [FieldOffset(4)] public KEY Key; [FieldOffset(4)] public MOUSE Mouse; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr h, out uint m);
+    [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint m);
+    [DllImport("kernel32.dll")] static extern bool GetNumberOfConsoleInputEvents(IntPtr h, out uint n);
+    [DllImport("kernel32.dll", EntryPoint = "ReadConsoleInputW")] static extern bool ReadConsoleInput(IntPtr h, [Out] REC[] b, uint len, out uint read);
+    static IntPtr h; static uint saved; static bool on;
+    public static bool Enable() {
+        h = GetStdHandle(-10);
+        if (!GetConsoleMode(h, out saved)) return false;
+        // + ENABLE_MOUSE_INPUT, ENABLE_WINDOW_INPUT, ENABLE_EXTENDED_FLAGS;
+        // - ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT, line/echo.
+        uint m = (saved | 0x0010u | 0x0008u | 0x0080u) & ~(0x0040u | 0x0200u | 0x0002u | 0x0004u);
+        on = SetConsoleMode(h, m);
+        return on;
+    }
+    public static void Restore() { if (on) SetConsoleMode(h, saved); }
+    public static string[] Poll() {
+        var list = new List<string>();
+        uint n;
+        if (!GetNumberOfConsoleInputEvents(h, out n) || n == 0) return list.ToArray();
+        var b = new REC[n]; uint r;
+        if (!ReadConsoleInput(h, b, n, out r)) return list.ToArray();
+        for (int i = 0; i < r; i++) {
+            if (b[i].Type == 1 && b[i].Key.Down != 0) list.Add("K:" + b[i].Key.Vk + ":" + (int)b[i].Key.Ch);
+            else if (b[i].Type == 2) list.Add("M:" + b[i].Mouse.X + ":" + b[i].Mouse.Y + ":" + b[i].Mouse.Buttons + ":" + b[i].Mouse.Flags);
+        }
+        return list.ToArray();
+    }
+}
+'@
 }
 
 # ---------------------------------------------------------------- loop
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $runSel = 0; $shardSel = 0; $states = @(); $lastLoad = [datetime]::MinValue
-if (-not $Once) { [Console]::Write("$esc[?1049h$esc[?25l") }
+$script:Focus = 'shard'; $script:JobSel = 0; $script:JobList = @(); $script:LogScroll = 0; $script:LogBox = $null; $script:QuitArm = $null
+$script:Hits = [System.Collections.Generic.List[object]]::new()
+$mouseOn = $false
+if (-not $Once) {
+    try { $mouseOn = [PsmuxDashIn]::Enable() } catch { $mouseOn = $false }
+    # Any-event tracking so a terminal that reports mouse as VT sequences
+    # (Windows Terminal with VT input) still sends it as input records.
+    [Console]::Write("$esc[?1049h$esc[?25l")
+}
 try {
     while ($true) {
         if (((Get-Date) - $lastLoad).TotalSeconds -ge $RefreshSeconds) {
@@ -398,23 +569,58 @@ try {
         $frame = Render $states $runSel $shardSel ($W - 1) $H
         if ($Once) { $frame -join "`n"; break }
         [Console]::Write("$esc[H" + ($frame -join "`n"))
-        $until = (Get-Date).AddMilliseconds(1000)
-        while ((Get-Date) -lt $until) {
-            if ([Console]::KeyAvailable) {
-                $k = [Console]::ReadKey($true)
-                switch ($k.Key) {
-                    'UpArrow' { if ($shardSel -gt 0) { $shardSel-- } }
-                    'DownArrow' { if ($shardSel -lt $nSh - 1) { $shardSel++ } }
-                    'Tab' { if ($states.Count) { $runSel = ($runSel + 1) % $states.Count; $shardSel = 0 } }
-                    'R' { $lastLoad = [datetime]::MinValue }
-                    'Q' { return }
+        # Redraw every 500 ms (the clock, elapsed and ETA move on screen) and
+        # at once after any key or click.
+        $until = (Get-Date).AddMilliseconds(500)
+        $acted = $false
+        while ((Get-Date) -lt $until -and -not $acted) {
+            $evs = @()
+            if ($mouseOn) { $evs = [PsmuxDashIn]::Poll() }
+            elseif ([Console]::KeyAvailable) { $k = [Console]::ReadKey($true); $evs = @("K:$([int]$k.Key):$([int]$k.KeyChar)") }
+            foreach ($e in $evs) {
+                $p = $e -split ':'
+                $act = $null; $arg = $null
+                if ($p[0] -eq 'K') {
+                    $vk = [int]$p[1]; $ch = [char][int]$p[2]
+                    $act = switch ($vk) { 38 { 'prev' } 40 { 'next' } 9 { 'sweep' } 33 { 'up' } 34 { 'down' } 35 { 'end' } 36 { 'home' } default { $null } }
+                    if (-not $act) { $act = switch -CaseSensitive ("$ch".ToLower()) { 'r' { 'reload' } 'q' { 'quitnow' } 'j' { 'job' } 'k' { 'prevjob' } default { $null } } }
+                } else {
+                    $mx = [int]$p[1]; $my = [int]$p[2]; $btn = [uint32]$p[3]; $fl = [int]$p[4]
+                    if ($fl -band 4) {
+                        # Wheel: the high word of the button state is the signed delta.
+                        $delta = [int16](($btn -shr 16) -band 0xFFFF)
+                        $act = if ($delta -gt 0) { 'wheelup' } else { 'wheeldown' }
+                    } elseif ($fl -eq 0 -and ($btn -band 1)) {
+                        $h = @($script:Hits | Where-Object { $_.Y -eq $my -and $mx -ge $_.X1 -and $mx -le $_.X2 }) | Select-Object -First 1
+                        if ($h) { switch ($h.Act) { 'shard' { $act = 'clickshard'; $arg = $h.Arg } 'job' { $act = 'clickjob'; $arg = $h.Arg } 'btn' { $act = $h.Arg } } }
+                    }
                 }
-                break
+                if (-not $act) { continue }
+                $acted = $true
+                $page = if ($script:LogBox) { [math]::Max(1, $script:LogBox.Rows - 1) } else { 10 }
+                switch ($act) {
+                    'prev' { if ($script:Focus -eq 'job') { if ($script:JobSel -gt 0) { $script:JobSel-- } } elseif ($shardSel -gt 0) { $shardSel-- }; $script:LogScroll = 0 }
+                    'next' { if ($script:Focus -eq 'job') { if ($script:JobSel -lt $script:JobList.Count - 1) { $script:JobSel++ } } elseif ($shardSel -lt $nSh - 1) { $shardSel++ }; $script:LogScroll = 0 }
+                    'job' { if ($script:JobList.Count) { if ($script:Focus -eq 'job') { $script:JobSel = ($script:JobSel + 1) % $script:JobList.Count } else { $script:Focus = 'job' } }; $script:LogScroll = 0 }
+                    'prevjob' { if ($script:JobList.Count) { $script:Focus = 'job'; $script:JobSel = ($script:JobSel - 1 + $script:JobList.Count) % $script:JobList.Count }; $script:LogScroll = 0 }
+                    'sweep' { if ($states.Count) { $runSel = ($runSel + 1) % $states.Count; $shardSel = 0; $script:Focus = 'shard' }; $script:LogScroll = 0 }
+                    'clickshard' { $shardSel = [int]$arg; $script:Focus = 'shard'; $script:LogScroll = 0 }
+                    'clickjob' { $script:JobSel = [int]$arg; $script:Focus = 'job'; $script:LogScroll = 0 }
+                    'up' { $script:LogScroll += $page }
+                    'down' { $script:LogScroll = [math]::Max(0, $script:LogScroll - $page) }
+                    'wheelup' { $script:LogScroll += 3 }
+                    'wheeldown' { $script:LogScroll = [math]::Max(0, $script:LogScroll - 3) }
+                    'end' { $script:LogScroll = 0 }
+                    'home' { $script:LogScroll = 100000 }
+                    'reload' { $lastLoad = [datetime]::MinValue }
+                    'quitnow' { return }
+                    'quit' { if ($script:QuitArm -and ((Get-Date) - $script:QuitArm).TotalSeconds -lt 3) { return } else { $script:QuitArm = Get-Date } }
+                }
             }
-            Start-Sleep -Milliseconds 50
+            if (-not $acted) { Start-Sleep -Milliseconds 30 }
         }
     }
 } finally {
     if ($vmJob) { Stop-Job $vmJob -ErrorAction SilentlyContinue; Remove-Job $vmJob -Force -ErrorAction SilentlyContinue }
-    if (-not $Once) { [Console]::Write("$R$esc[?25h$esc[?1049l") }
+    if (-not $Once) { [Console]::Write("$R$esc[?25h$esc[?1049l"); try { [PsmuxDashIn]::Restore() } catch { } }
 }
