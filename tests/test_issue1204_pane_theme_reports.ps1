@@ -31,7 +31,7 @@
 $ErrorActionPreference = "Continue"
 $PSMUX = if ($env:PSMUX_TEST_BIN) { $env:PSMUX_TEST_BIN } else { $env:PSMUX_EXE }
 $ConptyDir = $env:PSMUX_CONPTY_DIR_FOR_TEST
-foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
+foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_SERVER_MODE' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
     Remove-Item "Env:$name"
 }
 # The panes run pwsh; SHELL would make psmux start them in bash.
@@ -121,9 +121,11 @@ function Run-Case($route, $payload, [string[]]$conf = @(), [scriptblock]$during 
     Set-Content -Path $cf -Value ($conf -join "`r`n")
     $env:PSMUX_CONFIG_FILE = $cf
     if ($route -eq 'openconsole') { $env:PSMUX_CONPTY_DIR = $ConptyDir } else { Remove-Item Env:PSMUX_CONPTY_DIR -EA SilentlyContinue }
+    $outerMode = $env:PSMUX_SERVER_MODE
     if ($mode) { $env:PSMUX_SERVER_MODE = $mode }
     P new-session -d -s s -x 100 -y 30 "$Pwsh -NoProfile -File $Pane -In $in -Go $go -Stop $stop -Out $out" | Out-Null
-    Remove-Item Env:PSMUX_CONPTY_DIR, Env:PSMUX_SERVER_MODE -EA SilentlyContinue
+    Remove-Item Env:PSMUX_CONPTY_DIR -EA SilentlyContinue
+    if ($outerMode) { $env:PSMUX_SERVER_MODE = $outerMode } else { Remove-Item Env:PSMUX_SERVER_MODE -EA SilentlyContinue }
     # Let pwsh start and set its input mode before the payload goes out.
     Start-Sleep -Milliseconds 2500
     Set-Content -LiteralPath $go -Value 'go'
