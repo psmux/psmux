@@ -17,6 +17,8 @@
 #   D  OK waiter `set -t B:` style routing: show -t B on A's listener
 #   E  psmux CLI one shots, run-shell negotiation and an attach still work
 #   F  wrong key: refused, no OK
+#   G  shared: an OK waiter's first line over the 16 KiB peek buffer is
+#      still checked (#897 B)
 #
 # Private USERPROFILE, PSMUX_DATA_DIR and config, a -L namespace per mode;
 # cleanup is `-L <ns> kill-server` plus the PIDs this suite started.
@@ -174,6 +176,14 @@ foreach ($mode in @('default', 'shared')) {
     if (-not $cp.WaitForExit(10000)) { Stop-Process -Id $cp.Id -Force -EA SilentlyContinue }
     $out = if ($read.Wait(3000)) { $read.Result } else { '' }
     if ($out -match 'cw:A') { Write-Pass "[$mode] E: control mode attach answers" } else { Write-Fail "[$mode] E: control mode attach: $out" }
+
+    # G: an OK waiter whose next line is over the 16 KiB peek buffer is still
+    # checked (#897 B): the shared server refuses lock-server behind it.
+    if ($mode -eq 'shared') {
+        $r = Invoke-Raw $LA @((' ' * 17000) + 'lock-server') -WaitOk
+        Check "[$mode] G: OK count, long first line" (OkCount $r) 1
+        Check "[$mode] G: lock-server behind a 17000 byte line is refused" (Body $r) 'ERROR: unknown command: lock-server'
+    }
 
     # F: wrong key.
     $r = Invoke-Raw $LA @('display-message -p nope') -WaitOk -Key 'wrongkey'

@@ -2811,8 +2811,11 @@ fn serve_session_connection(
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    // Still no line after the `OK` at the deadline: as an attach was before.
-    let waits_for_ok = pre_acked;
+    // Still nothing after the `OK` at the deadline: as an attach was before.
+    // Bytes after it that make no whole line yet (a first line over the peek
+    // buffer, one still arriving) stay on the gated arm below, as before the
+    // `OK` moved here: the handler must not take them unchecked.
+    let waits_for_ok = pre_acked && n > 0 && buf[..n].iter().filter(|b| **b == b'\n').count() == 1 && buf[n - 1] == b'\n';
     let opening = router::parse_opening(&buf[..n]);
     match opening {
         router::Opening::Command {
