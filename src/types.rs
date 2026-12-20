@@ -5043,8 +5043,6 @@ pub enum CtrlReq {
         target: Option<String>,
         resp: mpsc::Sender<Result<(), String>>,
     },
-    /// Set session group (used by new-session -t)
-    SetSessionGroup(String),
     FindWindow(mpsc::Sender<String>, String),
     /// Extract a pane and start I/O forwarding for cross-session transfer.
     /// Fields: the source window and pane (None: the active one; a window

@@ -791,6 +791,13 @@ The group can also be named when the server is spawned:
 psmux server -g work
 ```
 
+`new-session -t` makes the new session join a group, decided as tmux decides it (cmd-new-session.c): when the target session is in a group, the new session joins that group; when it is in none, the group is named after the target and the target joins it too; when no session has that name, the new session joins the group of that name. The sessions of a group do not share windows as tmux's grouped sessions do.
+
+```powershell
+psmux new-session -d -s a
+psmux new-session -d -s b -t a   # a and b are both in the group "a"
+```
+
 Grouped state is readable from any format string:
 
 ```powershell
