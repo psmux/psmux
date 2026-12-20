@@ -145,6 +145,30 @@ function Wait-ServerReady {
     return $null
 }
 
+# How the prompt is observed. "tcp": a one shot TCP capture-pane (1 to 2 ms,
+# no process started) every 10 ms. "cli": a psmux capture-pane process every
+# 100 ms, which is how this suite worked until r29. On the 4 vCPU farm VMs
+# the cli observer measured itself: one capture-pane process took 150 to 524
+# ms while the claim's refill shells booted (r29-bench diag1 and diag5), so a
+# creation whose prompt was already drawn read as slow. The CLI cost a user
+# pays is timed by its own cells (TEST 3b) rather than folded into every
+# sample. PSMUX_PERF_OBSERVER=cli restores the old observer for comparison.
+$script:Observer = if ($env:PSMUX_PERF_OBSERVER) { $env:PSMUX_PERF_OBSERVER.ToLower() } else { 'tcp' }
+function Get-PromptCapture([string]$Target) {
+    if ($script:Observer -eq 'tcp') {
+        $sess = ($Target -split '[:.]')[0]
+        $pf = "$PSMUX_DIR\$sess.port"; $kf = "$PSMUX_DIR\$sess.key"
+        if ((Test-Path $pf) -and (Test-Path $kf)) {
+            try {
+                $info = @{ Port = [int](Get-Content $pf -Raw).Trim(); Key = (Get-Content $kf -Raw).Trim() }
+                return (Send-TcpOneShot -Info $info -Command "capture-pane -t $Target -p")
+            } catch { return "" }
+        }
+        return ""
+    }
+    try { return (& $PSMUX capture-pane -t $Target -p 2>&1 | Out-String) } catch { return "" }
+}
+
 # Helper: wait until capture-pane shows a pwsh prompt (line containing "PS " and ">")
 function Wait-PanePrompt {
     param(
@@ -155,15 +179,11 @@ function Wait-PanePrompt {
     )
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        try {
-            $output = & $PSMUX capture-pane -t $SessionName -p 2>&1 | Out-String
-            if ($output -match $PromptPattern) {
-                return @{ Found = $true; ElapsedMs = $sw.ElapsedMilliseconds; Output = $output }
-            }
-        } catch {
-            # Server not ready yet, retry
+        $output = Get-PromptCapture -Target $SessionName
+        if ($output -match $PromptPattern) {
+            return @{ Found = $true; ElapsedMs = $sw.ElapsedMilliseconds; Output = $output }
         }
-        Start-Sleep -Milliseconds 100
+        Start-Sleep -Milliseconds $(if ($script:Observer -eq 'tcp') { 10 } else { 100 })
     }
     return @{ Found = $false; ElapsedMs = $sw.ElapsedMilliseconds; Output = "" }
 }
@@ -177,13 +197,11 @@ function Wait-PanePromptTarget {
     )
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        try {
-            $output = & $PSMUX capture-pane -t $Target -p 2>&1 | Out-String
-            if ($output -match $PromptPattern) {
-                return @{ Found = $true; ElapsedMs = $sw.ElapsedMilliseconds; Output = $output }
-            }
-        } catch {}
-        Start-Sleep -Milliseconds 100
+        $output = Get-PromptCapture -Target $Target
+        if ($output -match $PromptPattern) {
+            return @{ Found = $true; ElapsedMs = $sw.ElapsedMilliseconds; Output = $output }
+        }
+        Start-Sleep -Milliseconds $(if ($script:Observer -eq 'tcp') { 10 } else { 100 })
     }
     return @{ Found = $false; ElapsedMs = $sw.ElapsedMilliseconds; Output = "" }
 }
@@ -290,6 +308,7 @@ Write-Host ""
 # ==============================================================================
 # TEST 1: First session creation — full cold start
 # ==============================================================================
+Write-Info "prompt observer: $script:Observer (PSMUX_PERF_OBSERVER)"
 Write-Host "--- TEST 1: First session creation (cold start) ---" -ForegroundColor Yellow
 $session1 = "perf_test_session1"
 $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1206,6 +1225,7 @@ try {
         pool_depth5_new_window_ms    = (Get-PerfStats $poolWin 1)
         pool_depth5_split_v_ms       = (Get-PerfStats $poolSplitV 1)
         pool_depth5_split_h_ms       = (Get-PerfStats $poolSplitH 1)
+        prompt_observer              = $script:Observer
         pool_depth5_cli_new_window_ms = (Get-PerfStats $poolCliWin 1)
         pool_depth5_cli_after_creation_ms = (Get-PerfStats $poolCliAfter 1)
         standby_armed_new_session_ms = (Get-PerfStats $armedTimes 1)
