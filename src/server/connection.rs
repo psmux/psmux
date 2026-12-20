@@ -2696,8 +2696,12 @@ if provided_key != session_key {
 }
 // Ordinary AUTH retains its shipped acknowledgement.
 let ack = if run_shell_negotiated { crate::run_shell::NEGOTIATION_ACK.as_bytes() } else { b"OK\n" };
-let _ = write_stream.write_all(ack);
-let _ = write_stream.flush();
+// #798: one thread-local read, false unless a PSMUX_SERVER_MODE=shared server
+// already wrote this connection's `OK` (it reads the next line to route it).
+if !crate::server::shared::take_pre_acked() {
+    let _ = write_stream.write_all(ack);
+    let _ = write_stream.flush();
+}
 
 // Use a reasonable timeout for the first command after AUTH.
 // Clients may have a small delay between AUTH and the actual command.

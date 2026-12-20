@@ -99,9 +99,10 @@ $script:StandbyMissing = 0
 # ── one authenticated round trip to a session's listener ─────────────────
 # AUTH, TARGET and the command go out in ONE write, as the psmux CLI sends
 # them. With -WaitOk the client waits for "OK" before sending the rest, as many
-# older suites and scripts do; the shared server holds a connection that shows
-# AUTH alone for AUTH_ALONE_GRACE (30 ms) before it answers, taking it for an
-# attach, so the echo cell is timed both ways to keep that cost visible.
+# older suites and scripts do. Until #798 step 2b the shared server held a
+# connection that showed AUTH alone for 30 ms before it answered, taking it for
+# an attach; it now answers OK at once and routes by the next line. The echo
+# cell is still timed both ways to keep any such cost visible.
 function Invoke-Psmux {
     param($Inf, [string]$Cmd, [string]$Target, [switch]$WaitOk)
     $tcp = New-Object System.Net.Sockets.TcpClient

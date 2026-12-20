@@ -818,9 +818,19 @@ fn record_and_queue(globals: &Globals, origin: usize, writes: Vec<String>, done:
     n
 }
 
-/// How long a connection may show a good AUTH line and nothing else before
-/// the shared server takes it for a client waiting for `OK` (an attach).
-const AUTH_ALONE_GRACE: Duration = Duration::from_millis(30);
+thread_local! {
+    /// Set while this connection thread's `OK` was already written by
+    /// `serve_session_connection` (#798 step 2b): the protocol handler and
+    /// `refuse` must not write a second one. False on every thread of a per
+    /// session server.
+    static PRE_ACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread's connection was answered `OK` already, clearing it.
+/// connection.rs asks once per connection, after a good AUTH.
+pub(crate) fn take_pre_acked() -> bool {
+    PRE_ACKED.with(|c| c.replace(false))
+}
 
 /// `psmux server --shared-server [-L ns]`. Never returns.
 pub(crate) fn run_from_args() -> ! {
@@ -2754,9 +2764,9 @@ fn serve_session_connection(
     let mut buf = vec![0u8; 16 * 1024];
     let deadline = Instant::now() + Duration::from_millis(2000);
     let mut n = 0usize;
-    // When a whole good AUTH line arrived with nothing after it.
-    let mut auth_alone_since: Option<Instant> = None;
-    let mut waits_for_ok = false;
+    // Whether this connection's `OK` went out from here (#798 step 2b).
+    let mut pre_acked = false;
+    PRE_ACKED.with(|c| c.set(false));
     loop {
         match stream.peek(&mut buf) {
             Ok(0) => return,
@@ -2774,26 +2784,35 @@ fn serve_session_connection(
             }
             Err(_) => break,
         }
-        // An attaching client sends `AUTH` and then waits for the handler's
-        // `OK` before it sends `PERSISTENT` (client.rs establish_connection),
-        // so waiting here for its second line only made every shared attach
-        // sit out the whole deadline, about 2 s against 0.1 s per session.
-        // A one shot CLI writes its command right after AUTH, well inside
-        // this grace.
-        if router::opening_authenticates(&buf[..n], key) && buf[..n].iter().filter(|b| **b == b'\n').count() == 1 && buf[n - 1] == b'\n' {
-            let since = *auth_alone_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= AUTH_ALONE_GRACE {
-                waits_for_ok = true;
-                break;
+        // A whole good AUTH line and nothing after it: a client that waits
+        // for `OK` before its next line (an attach, client.rs
+        // establish_connection, or a script's raw TCP one shot). Answer it
+        // here at once, as the handler would, and decide from the line that
+        // follows (#798 step 2b). A timed wait (AUTH_ALONE_GRACE, 30 ms)
+        // used to tell such a client from a one shot CLI whose command was
+        // still on its way, which cost every OK waiting connection 30 ms and
+        // sent a one shot that waits for OK to the handler unchecked. The
+        // handler and `refuse` skip their own `OK` (take_pre_acked). A CLI
+        // that writes its command right after AUTH reads the same bytes.
+        if !pre_acked
+            && router::opening_authenticates(&buf[..n], key)
+            && buf[..n].iter().filter(|b| **b == b'\n').count() == 1
+            && buf[n - 1] == b'\n'
+        {
+            let mut w = &stream;
+            if w.write_all(b"OK\n").and_then(|_| w.flush()).is_err() {
+                return;
             }
-        } else {
-            auth_alone_since = None;
+            pre_acked = true;
+            PRE_ACKED.with(|c| c.set(true));
         }
         if Instant::now() >= deadline {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    // Still no line after the `OK` at the deadline: as an attach was before.
+    let waits_for_ok = pre_acked;
     let opening = router::parse_opening(&buf[..n]);
     match opening {
         router::Opening::Command {
@@ -2847,7 +2866,7 @@ fn serve_session_connection(
         // or a one shot that reads the `OK` first (a script's raw TCP). On
         // the held server every line after AUTH is checked, so an attach's
         // lines are refused and a served command still runs.
-        router::Opening::Undecided if waits_for_ok && sid == HELD_SID => {
+        router::Opening::Undecided | router::Opening::Persistent { .. } if waits_for_ok && sid == HELD_SID => {
             serve_gated(stream, tx, key, aliases, sid, globals, 1, identity.clone());
         }
         router::Opening::Control { key: k } if k == key => connection::handle_connection(stream, tx, key, aliases),
@@ -2986,15 +3005,21 @@ fn serve_gated(
     identity: Arc<Vec<(String, String)>>,
 ) {
     use std::io::BufRead;
+    // The `OK` this connection already got (#798 step 2b) is the handler's
+    // to skip, on its own thread below, or `refuse`'s on this one.
+    let acked = take_pre_acked();
+    let keep_acked = || PRE_ACKED.with(|c| c.set(acked));
     let (inner, mut to_handler) = match loopback_pair() {
         Ok(p) => p,
         Err(e) => {
             // No way to check the rest: refuse rather than run it unchecked.
+            keep_acked();
             refuse(outer, &Outcome::Failed(format!("server error: {e}")), checked);
             return;
         }
     };
     let (Ok(mut to_client), Ok(mut from_handler)) = (outer.try_clone(), to_handler.try_clone()) else {
+        keep_acked();
         refuse(outer, &Outcome::Failed("server error".to_string()), checked);
         return;
     };
@@ -3009,6 +3034,7 @@ fn serve_gated(
         let aliases = aliases.clone();
         thread::spawn(move || {
             crate::commands::set_connection_job_env(Some(identity));
+            PRE_ACKED.with(|c| c.set(acked));
             connection::handle_connection(inner, tx, &key, aliases)
         });
     }
@@ -3138,7 +3164,7 @@ fn refuse(stream: std::net::TcpStream, outcome: &Outcome, opening_lines: usize) 
         line.clear();
         let _ = r.read_line(&mut line);
     }
-    let mut out = String::from("OK\n");
+    let mut out = if take_pre_acked() { String::new() } else { String::from("OK\n") };
     out.push_str(&reply::reply_text(outcome));
     let _ = w.write_all(out.as_bytes());
     let _ = w.flush();

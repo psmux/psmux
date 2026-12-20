@@ -406,6 +406,14 @@ pub fn spread_connection_line(words: &[String]) {
     server::spread_connection_line(&crate::command_alias::command_line(words));
 }
 
+/// Whether a shared server already answered this connection's AUTH with
+/// `OK` (#798 step 2b), clearing it: the protocol handler (connection.rs)
+/// then writes no second one. One thread-local read, false on every thread
+/// of a per session server.
+pub fn take_pre_acked() -> bool {
+    server::take_pre_acked()
+}
+
 /// The line the CLI's `kill-session` sends the session (main.rs): master's
 /// `kill-session` unless `-g` is given AND the switch says shared, when it is
 /// `kill-session -g` for the shared server to end the group. The flags are
