@@ -238,7 +238,7 @@ As in tmux, a name that is neither in this table, nor in tmux's own options tabl
 | `extended-keys` | Choice | `off` | Whether a pane may ask for extended keys, as in tmux (`off`/`on`/`always`). Extended keys from the terminal are always decoded. With `on`, a program that writes `CSI > 4 ; 1 m` or `CSI > 4 ; 2 m` (Neovim does) gets modified keys such as `C-Space` in the extended form; `always` puts every pane in mode 1. `#{pane_key_mode}` shows `VT10x`, `Ext 1` or `Ext 2`. A pane that reads console records keeps win32 input mode records |
 | `extended-keys-format` | Choice | `xterm` | The format of extended keys written to a pane: `xterm` is `CSI 27;m;k~`, `csi-u` is `CSI k;mu` |
 | `allow-rename` | Bool | `off` | Allow programs to rename the window: the pane's title (OSC 0/2, what `SetConsoleTitle` sends) becomes the window name |
-| `allow-set-title` | Bool | `off` | Allow programs to set pane title via OSC 0/2 escape sequences (see [pane-titles.md](pane-titles.md)) |
+| `allow-set-title` | Bool | `off` | Allow programs to set pane title via OSC 0/2 and APC escape sequences (see [pane-titles.md](pane-titles.md)) |
 | `allow-predictions` | Bool | `off` | Preserve PSReadLine prediction settings (see below) |
 | `default-terminal` | Str | | Terminal type string (sets `TERM` env var in panes) |
 | `update-environment` | Str | *(tmux 3.8 defaults)* | Array of glob patterns, split on space and `,` or one element with `update-environment[N]`; at new-session and on every attach each matching variable of the client's environment is copied into the session environment, and a pattern nothing matches is recorded as a `-NAME` removal (tmux environ_update; see [Updating the environment on attach](#updating-the-environment-on-attach)) |

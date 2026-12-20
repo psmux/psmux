@@ -2592,6 +2592,8 @@ pub struct AppState {
     pub cursor_colour: crate::cursor_colour::CursorColourOption,
     /// What crate::style_colours has pushed into the panes.
     pub style_colours: crate::style_colours::StyleColours,
+    /// The crate::pane_theme counter as its last look at the panes found it.
+    pub theme_moves_seen: u64,
     /// Set once a pane or window holds a drawing option of its own
     /// (`set -p` / `set -w` window-style, pane-border-style, ...; #1175), so
     /// frames and the colour pass look for per pane values. See
@@ -4027,6 +4029,7 @@ impl AppState {
             scroll_on_clear: crate::scroll_on_clear::ScrollOnClear::default(),
             cursor_colour: crate::cursor_colour::CursorColourOption::default(),
             style_colours: crate::style_colours::StyleColours::default(),
+            theme_moves_seen: 0,
             pane_style_local: false,
             status_format: crate::option_array::OptionArray::with_default(
                 crate::option_array::spec("status-format").expect("status-format is in ARRAY_OPTIONS"),
@@ -5598,6 +5601,9 @@ pub fn shared_host_colors() -> HostColors {
 /// Publish the latest client-reported host colors for reader threads.
 pub fn set_shared_host_colors(hc: Option<HostColors>) {
     if let Ok(mut g) = HOST_COLORS_SHARED.lock() { *g = hc; }
+    // A pane with no background of its own takes its light or dark from
+    // these, so a program that asked for reports may be due one.
+    crate::pane_theme::request_check();
 }
 
 /// Issue #473: the host terminal's colors, as reported by an attached client
@@ -5626,6 +5632,10 @@ impl HostColors {
     /// Windows Terminal "Campbell" defaults, used when no host colors are known.
     /// A valid (if generic) palette beats no reply: applications at least get a
     /// well-formed response instead of timing out.
+    ///
+    /// It holds no reported light or dark: that is what the outer terminal
+    /// says of itself, and it would win over a pane's own background
+    /// (crate::pane_theme::is_dark). The dark background says dark anyway.
     pub fn campbell() -> Self {
         Self {
             fg: Some((0xCC, 0xCC, 0xCC)),
@@ -5640,22 +5650,15 @@ impl HostColors {
                 Some((0x3B, 0x78, 0xFF)), Some((0xB4, 0x00, 0x9E)),
                 Some((0x61, 0xD6, 0xD6)), Some((0xF2, 0xF2, 0xF2)),
             ],
-            dark: Some(true),
+            dark: None,
         }
     }
 
     /// True when the scheme is dark.  Uses the explicit `dark` flag when the
-    /// host reported one (CSI ?997 response), else relative luminance of bg.
+    /// host reported one (CSI ?997 response), else the background as tmux's
+    /// `colour_totheme` reads it (crate::pane_theme::rgb_is_dark).
     pub fn is_dark(&self) -> bool {
-        if let Some(d) = self.dark { return d; }
-        match self.bg {
-            Some((r, g, b)) => {
-                // ITU-R BT.709 relative luminance, 0-255 scale.
-                let lum = 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64;
-                lum < 128.0
-            }
-            None => true,
-        }
+        crate::pane_theme::is_dark(self, None)
     }
 
     /// Serialize to the compact single-token wire form used by the client's

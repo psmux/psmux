@@ -341,7 +341,14 @@ pub enum TerminalQuery {
     /// XTVERSION (`CSI > q`, `CSI > 0 q`).
     Xtversion,
     /// Light or dark colour scheme (`CSI ? 996 n`).
-    ColourScheme,
+    ColourScheme {
+        /// The pane's own background when the query was met
+        /// (`Screen::default_background`), which tmux's
+        /// `window_pane_get_theme` falls back to when no outer terminal
+        /// reported its light or dark (window.c:2795 at tag 3.8). `None`
+        /// leaves it to the outer terminal's background.
+        background: Option<(u8, u8, u8)>,
+    },
     /// XTSMGRAPHICS (`CSI ? item ; action ; value S`). A missing parameter is
     /// 0 and one holding a colon -1, as tmux's `input_get` reads them.
     GraphicsAttribute {

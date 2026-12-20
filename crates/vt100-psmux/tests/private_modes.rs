@@ -46,6 +46,14 @@ fn the_blink_counts_only_when_set_by_mode_12() {
 }
 
 #[test]
+fn theme_updates_are_2031_last() {
+    assert_eq!(modes(b"\x1b[?2031h"), vec![7, 25, 2031]);
+    assert_eq!(modes(b"\x1b[?2004h\x1b[?2031h"), vec![7, 25, 2004, 2031]);
+    assert_eq!(modes(b"\x1b[?2004h\x1b[?2031h\x1b[?2031l"), vec![7, 25, 2004]);
+    assert_eq!(modes(b"\x1b[?2031h\x1bc"), vec![7, 25]);
+}
+
+#[test]
 fn autowrap_and_the_cursor_can_be_off() {
     assert_eq!(modes(b"\x1b[?7l\x1b[?25l"), Vec::<u16>::new());
 }

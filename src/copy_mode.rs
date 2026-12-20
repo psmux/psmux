@@ -1524,6 +1524,38 @@ pub fn scroll_to_bottom(app: &mut AppState) {
     app.copy_pos = Some((last, cursor_limit(&info, vi, false)));
 }
 
+/// `next-prompt` and `previous-prompt`, with `output` for `-o`: move to the
+/// nearest line below or above the cursor that the shell marked with OSC 133
+/// as the start of a prompt (`A`), or of a command's output (`C`), as tmux's
+/// `window_copy_cursor_prompt` does (window-copy.c:6861-6907 at tag 3.8).
+/// The cursor goes to the first column. A line on the screen is reached
+/// without scrolling; a line in the history is brought to the top row. With
+/// no such line nothing moves, which is all these commands do for a shell
+/// that sends no OSC 133.
+pub fn cursor_prompt(app: &mut AppState, down: bool, output: bool) {
+    // tmux clears the search marks for these commands
+    // (`WINDOW_COPY_CMD_CLEAR_ALWAYS`, window-copy.c:3569-3580).
+    app.copy_search_marks = false;
+    let (r, _) = match get_copy_pos(app) { Some(p) => p, None => return };
+    let win = &mut app.windows[app.active_idx];
+    let p = match active_pane_mut(&mut win.root, &win.active_path) { Some(p) => p, None => return };
+    let mut parser = match p.term.lock() { Ok(g) => g, Err(_) => return };
+    // Lines are counted from the oldest one in the history of the grid in
+    // use, which is what `set_scrollback` moves through.
+    let history = parser.screen().active_scrollback_filled();
+    let top = history - parser.screen().scrollback().min(history);
+    let line = top + usize::from(r);
+    let found = match parser.screen().prompt_line(line, down, output) { Some(l) => l, None => return };
+    let (offset, row) = if found >= history {
+        (0, found - history)
+    } else {
+        (history - found, 0)
+    };
+    parser.screen_mut().set_scrollback(offset);
+    app.copy_scroll_offset = parser.screen().scrollback();
+    app.copy_pos = Some((u16::try_from(row).unwrap_or(u16::MAX), 0));
+}
+
 /// Read a line number the way tmux reads it and jump there.
 ///
 /// An argument that is not a number, or one outside the range tmux reads with

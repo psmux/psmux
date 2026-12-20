@@ -166,7 +166,11 @@ fn send_keys_x_request(parts: &[String]) -> Option<(String, Option<usize>)> {
             "-N" if rest.is_empty() => {
                 count = Some(iter.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).max(1));
             }
-            s if s.starts_with('-') => {}
+            s if s.starts_with('-') => {
+                if rest.first().is_some_and(|name| crate::server::copy_command_flag_kept(name, s)) {
+                    rest.push(s);
+                }
+            }
             s => rest.push(s),
         }
     }
@@ -995,6 +999,11 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                 // Ctrl+C exits copy mode (tmux parity, fixes #25)
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     exit_copy_mode(app);
+                }
+                // Before the Ctrl arms below, which would take these as
+                // Ctrl+Up / Ctrl+Down.
+                KeyCode::Up | KeyCode::Down if copy_prompt_key((key.code, key.modifiers)).is_some() => {
+                    run_copy_prompt_key(app, key.code == KeyCode::Down);
                 }
                 // Ctrl+Up / Ctrl+Down scroll the viewport by one line and leave the
                 // cursor where it is (tmux key-bindings.c:635/:636 for copy-mode and
@@ -4364,6 +4373,27 @@ pub(crate) fn is_meta_escape_name(name: &str) -> bool {
     meta && (rest.eq_ignore_ascii_case("escape") || rest.eq_ignore_ascii_case("esc"))
 }
 
+/// `C-M-Up` or `C-M-Down`, as `Some(down)`: the emacs copy-mode table's
+/// `previous-prompt` and `next-prompt` (key-bindings.c:643-644 at tag 3.8).
+fn copy_prompt_key(key: (KeyCode, KeyModifiers)) -> Option<bool> {
+    if key.1 != KeyModifiers::CONTROL | KeyModifiers::ALT {
+        return None;
+    }
+    match key.0 {
+        KeyCode::Up => Some(false),
+        KeyCode::Down => Some(true),
+        _ => None,
+    }
+}
+
+/// Run a `copy_prompt_key` in copy mode. The vi table binds neither key, so
+/// with `mode-keys vi` it does nothing, as in tmux.
+fn run_copy_prompt_key(app: &mut AppState, down: bool) {
+    if app.mode_keys == "emacs" {
+        crate::copy_mode::cursor_prompt(app, down, false);
+    }
+}
+
 pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
     // A user key (UserN, crate::user_keys) never reaches the pane or a mode:
     // tmux ignores it on the way to the pane (input-keys.c:676).
@@ -4584,6 +4614,12 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
         // A built-in key the user unbound does nothing, as in tmux.
         if let Some(key) = crate::config::parse_key_string(k) {
             if crate::config::copy_mode_default_unbound(app, key) {
+                return Ok(());
+            }
+            // `send-keys C-M-Up` (or `M-C-Up`), the same keys as in
+            // `handle_key`; the names below are matched as written.
+            if let Some(down) = copy_prompt_key(key) {
+                run_copy_prompt_key(app, down);
                 return Ok(());
             }
         }

@@ -79,6 +79,8 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     let wsc_style_escaped = json_escape_string(&sf.window_status_current_style);
     let mode_style_escaped = json_escape_string(&sf.mode_style);
     let message_style_escaped = json_escape_string(&sf.message_style);
+    // As run_server's frame: the prompt in vi command mode draws with it (PR #1017).
+    let message_command_style_escaped = json_escape_string(&sf.message_command_style);
     let status_position_escaped = json_escape_string(&app.status_position);
     let status_justify_escaped = json_escape_string(&app.status_justify);
     let status_format_json = &sf.status_format_json;
@@ -89,11 +91,11 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
         None => "null",
     };
     let _ = std::fmt::Write::write_fmt(&mut c.combined_buf, format_args!(
-        "{{\"layout\":{},\"windows\":{},\"prefix\":\"{}\",\"prefix2\":\"{}\",\"tree\":{},\"base_index\":{},\"pane_base_index\":{},\"prediction_dimming\":{},\"status_style\":\"{}\",\"status_left\":\"{}\",\"status_right\":\"{}\",\"pane_border_style\":\"{}\",\"pane_active_border_style\":\"{}\",\"pane_border_hover_style\":\"{}\",\"wsf\":\"{}\",\"wscf\":\"{}\",\"wss\":\"{}\",\"ws_style\":\"{}\",\"wsc_style\":\"{}\",\"clock_mode\":{},\"bindings\":{},\"status_left_length\":{},\"status_right_length\":{},\"status_lines\":{},\"status_format\":{},\"mode_style\":\"{}\",\"message_style\":\"{}\",\"status_position\":\"{}\",\"status_justify\":\"{}\",\"cursor_style_code\":{},\"cursor_blink_mode\":{},\"status_visible\":{},\"repeat_time\":{},\"escape_time\":{},\"zoomed\":{},\"mouse_all\":{},\"defaults_suppressed\":{},\"pwsh_mouse_selection\":{},\"mouse_selection\":{},\"mouse_selection_force\":{},\"paste_detection\":{},\"choose_tree_preview\":{},\"scroll_enter_copy_mode\":{},\"mouse_drag_enter_copy_mode\":{},\"ctrl_wheel_zoom\":{},\"drag_end_default\":{},\"mouse_overrides\":{},\"bold_is_bright\":{},\"sixel\":{},\"sixel_mode\":\"{}\"}}",
+        "{{\"layout\":{},\"windows\":{},\"prefix\":\"{}\",\"prefix2\":\"{}\",\"tree\":{},\"base_index\":{},\"pane_base_index\":{},\"prediction_dimming\":{},\"status_style\":\"{}\",\"status_left\":\"{}\",\"status_right\":\"{}\",\"pane_border_style\":\"{}\",\"pane_active_border_style\":\"{}\",\"pane_border_hover_style\":\"{}\",\"wsf\":\"{}\",\"wscf\":\"{}\",\"wss\":\"{}\",\"ws_style\":\"{}\",\"wsc_style\":\"{}\",\"clock_mode\":{},\"bindings\":{},\"status_left_length\":{},\"status_right_length\":{},\"status_lines\":{},\"status_format\":{},\"mode_style\":\"{}\",\"message_style\":\"{}\",\"message_command_style\":\"{}\",\"status_position\":\"{}\",\"status_justify\":\"{}\",\"cursor_style_code\":{},\"cursor_blink_mode\":{},\"status_visible\":{},\"repeat_time\":{},\"escape_time\":{},\"zoomed\":{},\"mouse_all\":{},\"defaults_suppressed\":{},\"pwsh_mouse_selection\":{},\"mouse_selection\":{},\"mouse_selection_force\":{},\"paste_detection\":{},\"choose_tree_preview\":{},\"scroll_enter_copy_mode\":{},\"mouse_drag_enter_copy_mode\":{},\"ctrl_wheel_zoom\":{},\"drag_end_default\":{},\"mouse_overrides\":{},\"bold_is_bright\":{},\"sixel\":{},\"sixel_mode\":\"{}\"}}",
         layout_json, c.cached_windows_json, c.cached_prefix_str, c.cached_prefix2_str, c.cached_tree_json, c.cached_base_index, app.pane_base_index_of(app.active_idx), c.cached_pred_dim, ss_escaped, sl_expanded, sr_expanded, pbs_escaped, pabs_escaped, pbhs_escaped, wsf_escaped, wscf_escaped, wss_escaped, ws_style_escaped, wsc_style_escaped,
         matches!(app.mode, Mode::ClockMode), c.cached_bindings_json,
         app.status_left_length, app.status_right_length, app.status_lines, status_format_json,
-        mode_style_escaped, message_style_escaped, status_position_escaped, status_justify_escaped,
+        mode_style_escaped, message_style_escaped, message_command_style_escaped, status_position_escaped, status_justify_escaped,
         cursor_style_code, cursor_blink_mode, app.status_visible, app.repeat_time_ms, app.escape_time_ms,
         app.windows.get(app.active_idx).map_or(false, |w| w.zoom_saved.is_some()),
         crate::window_ops::window_wants_all_motion(app.windows.get(app.active_idx)),
@@ -397,3 +399,7 @@ mod test_issue431_shared_frame;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_issue1118_shared_frame_prefix.rs"]
 mod test_issue1118_shared_frame_prefix;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_pr1017_shared_frame_style.rs"]
+mod test_pr1017_shared_frame_style;

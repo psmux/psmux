@@ -178,6 +178,52 @@ thread_local! {
     /// (`serve_session_connection`), for a `kill-session -g` without `-t`
     /// that the protocol handler runs on it.
     static CONNECTION_SESSION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The session id and server state of the connection this thread hands
+    /// to the protocol handler without reading its lines first (an attached
+    /// client's), for `spread_connection_line`. None on every other thread,
+    /// and always in a per session server.
+    static CONNECTION_SPREAD: std::cell::RefCell<Option<(usize, Arc<Globals>)>> = const { std::cell::RefCell::new(None) };
+    /// Whether CONNECTION_SPREAD is set: the one read the protocol handler's
+    /// call pays on every other thread.
+    static CONNECTION_SPREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True only on a shared server thread serving an attached client.
+pub(crate) fn connection_spreads() -> bool {
+    CONNECTION_SPREADS.with(|c| c.get())
+}
+
+/// Mark this thread as serving session `sid`'s attached client.
+fn mark_connection_spreads(sid: usize, globals: &Arc<Globals>) {
+    CONNECTION_SPREAD.with(|c| *c.borrow_mut() = Some((sid, globals.clone())));
+    CONNECTION_SPREADS.with(|c| c.set(true));
+}
+
+/// A command line an attached client sent (its command prompt, a key
+/// binding's line), called by the protocol handler before it runs the line.
+/// tmux keeps one server and one global option table, so a server wide write
+/// (`router::global_writes`: `set -s`, `set -g`, `setw -g`, `set-hook -g`,
+/// `setenv -g`, `bind`) made in session A is what B reads too. A one shot
+/// line gets this on the listener (`serve_session_connection`) and a hook's
+/// in `spread_hook_writes`; an attached client's connection goes to the
+/// handler unread, so `set -g @g yes` typed at A's prompt stayed in A. The
+/// line is spread as the listener spreads it, to every other session,
+/// waiting for the deliveries; the handler then runs it as before. A `set`
+/// whose `-t` names another session is left alone: the handler forwards it
+/// to that session's listener (`forward_line_to_sibling`), which spreads it,
+/// and spreading it here as well ran an append (`set -ga`) twice. No op off
+/// a shared server connection thread.
+pub(crate) fn spread_connection_line(line: &str) {
+    let Some((sid, globals)) = CONNECTION_SPREAD.with(|c| c.borrow().clone()) else { return };
+    if sibling_peer(&globals, sid, line).is_some()
+        && matches!(
+            crate::commands::parse_command_line(line).first().map(String::as_str),
+            Some("set-option" | "set")
+        )
+    {
+        return;
+    }
+    apply_global_writes(line, sid, &globals);
 }
 
 /// `kill-session -g` on a connection (connection.rs arm, an attached
@@ -292,6 +338,51 @@ pub(crate) fn queue_other_session_line(app: &AppState, parts: &[&str], cmd: &str
     let no_hooks = crate::commands::hooks_suppressed();
     OTHER_SESSION_LINES.with(|q| q.borrow_mut().push((name, line, no_hooks)));
     true
+}
+
+/// `CtrlReq::ForwardToOtherSession` in the shared server: a `set` line an
+/// attached client sends (its command prompt, a binding's line) whose `-t`
+/// names another session of this server (connection.rs
+/// `forwarded_set_to_other_session`). The per session server sends such a
+/// line to the named session's listener (`commands::route_to_other_session`);
+/// the shared server refused the request, so the connection ran the line in
+/// the client's own session and `set -s -t B: user-keys[0] "\e[99~"` typed
+/// in A never reached B (#1014 case 3). The line goes to that session's
+/// listener here too, where it is routed, checked and its server wide writes
+/// spread like any line arriving there, but from a thread of its own: the
+/// loop thread must not wait for a listener whose handler needs the loop.
+/// Ok(false): the line is this session's; Ok(true): sent; Err: tmux's error.
+pub(crate) fn forward_line_to_sibling(app: &AppState, line: &str) -> Result<bool, String> {
+    let words = crate::commands::parse_command_line(line);
+    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+    if parts.is_empty() {
+        return Ok(false);
+    }
+    let (port, key, line) = match crate::commands::decide_other_session(app, &parts, line) {
+        crate::commands::OtherSessionDecision::Local => return Ok(false),
+        crate::commands::OtherSessionDecision::Refused(msg) => return Err(msg),
+        crate::commands::OtherSessionDecision::Other { port, key, line, .. } => (port, key, line),
+    };
+    let header = crate::commands::nohooks_header();
+    thread::spawn(move || {
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        let Ok(mut s) = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)) else {
+            return;
+        };
+        let _ = s.set_nodelay(true);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = write!(s, "AUTH {}\n{}{}\n", key, header, line);
+        let _ = s.flush();
+        // No half-close (NO CLIENT HALF-CLOSE in session.rs): the handler
+        // closes this one shot connection once the line has run.
+        let mut sink = [0u8; 4096];
+        while let Ok(k) = io::Read::read(&mut s, &mut sink) {
+            if k == 0 {
+                break;
+            }
+        }
+    });
+    Ok(true)
 }
 
 /// The marked pane's id while that pane still exists in `app`.
@@ -711,6 +802,11 @@ fn record_and_queue(globals: &Globals, origin: usize, writes: Vec<String>, done:
         return 0;
     };
     r.extend(writes.iter().map(|w| (origin, w.clone())));
+    // One line per spread write (PSMUX_SERVER_DEBUG=1): how a test proves a
+    // write made once is spread once, whichever route it came by.
+    for w in &writes {
+        crate::debug_log::server_log("shared-spread", &format!("from session {}: {}", origin, w));
+    }
     let others: Vec<Peer> = globals
         .peers
         .read()
@@ -722,9 +818,19 @@ fn record_and_queue(globals: &Globals, origin: usize, writes: Vec<String>, done:
     n
 }
 
-/// How long a connection may show a good AUTH line and nothing else before
-/// the shared server takes it for a client waiting for `OK` (an attach).
-const AUTH_ALONE_GRACE: Duration = Duration::from_millis(30);
+thread_local! {
+    /// Set while this connection thread's `OK` was already written by
+    /// `serve_session_connection` (#798 step 2b): the protocol handler and
+    /// `refuse` must not write a second one. False on every thread of a per
+    /// session server.
+    static PRE_ACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread's connection was answered `OK` already, clearing it.
+/// connection.rs asks once per connection, after a good AUTH.
+pub(crate) fn take_pre_acked() -> bool {
+    PRE_ACKED.with(|c| c.replace(false))
+}
 
 /// `psmux server --shared-server [-L ns]`. Never returns.
 pub(crate) fn run_from_args() -> ! {
@@ -1015,6 +1121,8 @@ fn run(ns: Option<String>) -> ! {
                 // window-style and window-active-style, for the OSC 10 and
                 // OSC 11 replies.
                 crate::style_colours::reconcile(app);
+                // Mode 2031: report a pane that turned light or dark.
+                crate::pane_theme::send_updates(app);
                 // A pane's OSC 52 query, answered by the session that has
                 // the pane.
                 crate::clipboard_read::serve(app, crate::clipboard_read::has_pane);
@@ -2640,7 +2748,7 @@ fn serve_session_connection(
     key: &str,
     aliases: Aliases,
     sid: usize,
-    globals: &Globals,
+    globals: &Arc<Globals>,
     identity: &Arc<Vec<(String, String)>>,
 ) {
     // A job this connection's handler starts (run-shell, an if-shell
@@ -2658,9 +2766,9 @@ fn serve_session_connection(
     let mut buf = vec![0u8; 16 * 1024];
     let deadline = Instant::now() + Duration::from_millis(2000);
     let mut n = 0usize;
-    // When a whole good AUTH line arrived with nothing after it.
-    let mut auth_alone_since: Option<Instant> = None;
-    let mut waits_for_ok = false;
+    // Whether this connection's `OK` went out from here (#798 step 2b).
+    let mut pre_acked = false;
+    PRE_ACKED.with(|c| c.set(false));
     loop {
         match stream.peek(&mut buf) {
             Ok(0) => return,
@@ -2678,26 +2786,38 @@ fn serve_session_connection(
             }
             Err(_) => break,
         }
-        // An attaching client sends `AUTH` and then waits for the handler's
-        // `OK` before it sends `PERSISTENT` (client.rs establish_connection),
-        // so waiting here for its second line only made every shared attach
-        // sit out the whole deadline, about 2 s against 0.1 s per session.
-        // A one shot CLI writes its command right after AUTH, well inside
-        // this grace.
-        if router::opening_authenticates(&buf[..n], key) && buf[..n].iter().filter(|b| **b == b'\n').count() == 1 && buf[n - 1] == b'\n' {
-            let since = *auth_alone_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= AUTH_ALONE_GRACE {
-                waits_for_ok = true;
-                break;
+        // A whole good AUTH line and nothing after it: a client that waits
+        // for `OK` before its next line (an attach, client.rs
+        // establish_connection, or a script's raw TCP one shot). Answer it
+        // here at once, as the handler would, and decide from the line that
+        // follows (#798 step 2b). A timed wait (AUTH_ALONE_GRACE, 30 ms)
+        // used to tell such a client from a one shot CLI whose command was
+        // still on its way, which cost every OK waiting connection 30 ms and
+        // sent a one shot that waits for OK to the handler unchecked. The
+        // handler and `refuse` skip their own `OK` (take_pre_acked). A CLI
+        // that writes its command right after AUTH reads the same bytes.
+        if !pre_acked
+            && router::opening_authenticates(&buf[..n], key)
+            && buf[..n].iter().filter(|b| **b == b'\n').count() == 1
+            && buf[n - 1] == b'\n'
+        {
+            let mut w = &stream;
+            if w.write_all(b"OK\n").and_then(|_| w.flush()).is_err() {
+                return;
             }
-        } else {
-            auth_alone_since = None;
+            pre_acked = true;
+            PRE_ACKED.with(|c| c.set(true));
         }
         if Instant::now() >= deadline {
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+    // Still nothing after the `OK` at the deadline: as an attach was before.
+    // Bytes after it that make no whole line yet (a first line over the peek
+    // buffer, one still arriving) stay on the gated arm below, as before the
+    // `OK` moved here: the handler must not take them unchecked.
+    let waits_for_ok = pre_acked && n > 0 && buf[..n].iter().filter(|b| **b == b'\n').count() == 1 && buf[n - 1] == b'\n';
     let opening = router::parse_opening(&buf[..n]);
     match opening {
         router::Opening::Command {
@@ -2751,14 +2871,19 @@ fn serve_session_connection(
         // or a one shot that reads the `OK` first (a script's raw TCP). On
         // the held server every line after AUTH is checked, so an attach's
         // lines are refused and a served command still runs.
-        router::Opening::Undecided if waits_for_ok && sid == HELD_SID => {
+        router::Opening::Undecided | router::Opening::Persistent { .. } if waits_for_ok && sid == HELD_SID => {
             serve_gated(stream, tx, key, aliases, sid, globals, 1, identity.clone());
         }
         router::Opening::Control { key: k } if k == key => connection::handle_connection(stream, tx, key, aliases),
         // A client waiting for `OK` (an attach): the handler answers it, as
         // before; its second line is `PERSISTENT`, and an attached client's
         // connection is not gated.
-        router::Opening::Undecided if waits_for_ok => connection::handle_connection(stream, tx, key, aliases),
+        // Its lines spread their server wide writes from inside the handler
+        // (`spread_connection_line`).
+        router::Opening::Undecided if waits_for_ok => {
+            mark_connection_spreads(sid, globals);
+            connection::handle_connection(stream, tx, key, aliases)
+        }
         // A good AUTH, then bytes but no whole command line: a first line
         // over the peek buffer, or one still arriving at the deadline (#897
         // B). The handler answers it as a per session server does, but every
@@ -2767,7 +2892,10 @@ fn serve_session_connection(
             serve_gated(stream, tx, key, aliases, sid, globals, 1, identity.clone());
         }
         // An attached client, or no good AUTH (the handler refuses it).
-        _ => connection::handle_connection(stream, tx, key, aliases),
+        _ => {
+            mark_connection_spreads(sid, globals);
+            connection::handle_connection(stream, tx, key, aliases)
+        }
     }
 }
 
@@ -2846,6 +2974,12 @@ fn loopback_pair() -> io::Result<(std::net::TcpStream, std::net::TcpStream)> {
     Ok((theirs, ours))
 }
 
+/// The gate's read tick: the first, and the longest it doubles to while the
+/// client sends nothing. It only bounds how long a client that keeps its end
+/// open after the reply holds the connection's threads.
+const GATE_TICK_FIRST: Duration = Duration::from_millis(1000);
+const GATE_TICK_MAX: Duration = Duration::from_secs(16);
+
 /// Serve a one shot connection whose opening was admitted, checking EVERY
 /// command line it sends, not only the first (#897 B).
 ///
@@ -2876,15 +3010,21 @@ fn serve_gated(
     identity: Arc<Vec<(String, String)>>,
 ) {
     use std::io::BufRead;
+    // The `OK` this connection already got (#798 step 2b) is the handler's
+    // to skip, on its own thread below, or `refuse`'s on this one.
+    let acked = take_pre_acked();
+    let keep_acked = || PRE_ACKED.with(|c| c.set(acked));
     let (inner, mut to_handler) = match loopback_pair() {
         Ok(p) => p,
         Err(e) => {
             // No way to check the rest: refuse rather than run it unchecked.
+            keep_acked();
             refuse(outer, &Outcome::Failed(format!("server error: {e}")), checked);
             return;
         }
     };
     let (Ok(mut to_client), Ok(mut from_handler)) = (outer.try_clone(), to_handler.try_clone()) else {
+        keep_acked();
         refuse(outer, &Outcome::Failed("server error".to_string()), checked);
         return;
     };
@@ -2899,6 +3039,7 @@ fn serve_gated(
         let aliases = aliases.clone();
         thread::spawn(move || {
             crate::commands::set_connection_job_env(Some(identity));
+            PRE_ACKED.with(|c| c.set(acked));
             connection::handle_connection(inner, tx, &key, aliases)
         });
     }
@@ -2920,9 +3061,11 @@ fn serve_gated(
     // The timeout only lets this loop see `done` for a client that keeps its
     // end open after the reply's EOF; a CLI closes it, which ends the read at
     // once. A wait-for held open for a long time (#968) costs one wake per
-    // tick, so the tick is long: 50 parked waits at 200 ms cost 1.25 percent
-    // of a core.
-    let _ = outer.set_read_timeout(Some(Duration::from_millis(1000)));
+    // tick on top of the handler's own one second client check, so the tick
+    // doubles on each idle timeout up to GATE_TICK_MAX: 50 parked waits at a
+    // fixed 1 s tick doubled the default mode's server CPU.
+    let mut tick = GATE_TICK_FIRST;
+    let _ = outer.set_read_timeout(Some(tick));
     let mut r = io::BufReader::new(outer);
     let mut pending: Vec<u8> = Vec::new();
     let mut index = 0usize;
@@ -2937,7 +3080,13 @@ fn serve_gated(
             Ok(0) => true,
             Ok(_) if pending.ends_with(b"\n") => false,
             Ok(_) => continue, // the last line, without its newline: EOF next
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => continue,
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                if tick < GATE_TICK_MAX {
+                    tick = (tick * 2).min(GATE_TICK_MAX);
+                    let _ = r.get_ref().set_read_timeout(Some(tick));
+                }
+                continue;
+            }
             Err(_) => break,
         };
         if !pending.is_empty() {
@@ -3020,7 +3169,7 @@ fn refuse(stream: std::net::TcpStream, outcome: &Outcome, opening_lines: usize) 
         line.clear();
         let _ = r.read_line(&mut line);
     }
-    let mut out = String::from("OK\n");
+    let mut out = if take_pre_acked() { String::new() } else { String::from("OK\n") };
     out.push_str(&reply::reply_text(outcome));
     let _ = w.write_all(out.as_bytes());
     let _ = w.flush();

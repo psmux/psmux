@@ -78,7 +78,13 @@ fn push(applied: &mut HashMap<usize, (Applied, Pushed)>, window: usize, pane: &P
     }
     for term in pane.each_term() {
         if let Ok(mut parser) = term.lock() {
-            parser.screen_mut().set_style_colours(now.0, now.1);
+            let screen = parser.screen_mut();
+            screen.set_style_colours(now.0, now.1);
+            // A new background may turn the pane light or dark
+            // (options.c:1424-1428 at tag 3.8 marks the pane).
+            if screen.take_theme_changed() && screen.theme_updates() {
+                crate::pane_theme::request_check();
+            }
         }
     }
     applied.insert(pane.id, (Applied::new(window, live, 0), now));

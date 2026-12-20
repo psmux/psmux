@@ -1221,8 +1221,14 @@ fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Res
         }
     } else if has_x {
         // send-keys -X copy-mode-command
+        // A flag of the copy command written after its name, such as
+        // `next-prompt -o`, belongs to the command (see
+        // server::copy_command_flag_kept).
+        let name_at = args.iter().enumerate().position(|(i, a)| is_operand(i, a));
         let cmd_parts: Vec<&str> = args.iter().enumerate()
-            .filter(|(i, a)| is_operand(*i, a))
+            .filter(|(i, a)| is_operand(*i, a)
+                || name_at.is_some_and(|n| *i > n && !past_opts(*i)
+                    && crate::server::copy_command_flag_kept(args[n], a)))
             .map(|(_, a)| *a).collect();
         // One request carrying the count: tmux hands -N to the copy
         // command as its repeat (`wme->prefix`), and refuses -X outside
@@ -2696,8 +2702,12 @@ if provided_key != session_key {
 }
 // Ordinary AUTH retains its shipped acknowledgement.
 let ack = if run_shell_negotiated { crate::run_shell::NEGOTIATION_ACK.as_bytes() } else { b"OK\n" };
-let _ = write_stream.write_all(ack);
-let _ = write_stream.flush();
+// #798: one thread-local read, false unless a PSMUX_SERVER_MODE=shared server
+// already wrote this connection's `OK` (it reads the next line to route it).
+if !crate::server::shared::take_pre_acked() {
+    let _ = write_stream.write_all(ack);
+    let _ = write_stream.flush();
+}
 
 // Use a reasonable timeout for the first command after AUTH.
 // Clients may have a small delay between AUTH and the actual command.
@@ -3925,6 +3935,10 @@ loop {
     crate::cli::canonicalize_target_values(&mut parsed);
     let raw_cmd = parsed.get(0).map(|s| s.as_str()).unwrap_or("");
     let (cmd, args): (&str, Vec<&str>) = (raw_cmd, parsed.iter().skip(1).map(|s| s.as_str()).collect());
+    // #798: no op unless PSMUX_SERVER_MODE=shared.
+    if persistent && matches!(cmd, "set-option" | "set" | "set-window-option" | "setw" | "set-hook" | "set-environment" | "setenv" | "bind-key" | "bind" | "unbind-key" | "unbind") {
+        crate::server::shared::spread_connection_line(&parsed);
+    }
     write_stream.running(cmd);
     // select-pane / last-pane read flags by exact token below (the -t scan,
     // the -l/-m/-T arms), so a clustered `-dt %2` lost its target and fenced

@@ -2415,6 +2415,18 @@ fn send_keys_x_takes_count(name: &str) -> bool {
         | "other-end")
 }
 
+/// True when `arg`, written after the copy mode command `name` in
+/// `send-keys -X name arg`, is a flag of that command and has to reach it.
+/// tmux's flags end at the command name, so what follows is parsed with the
+/// command's own template (window-copy.c, the `.args` of each table entry).
+/// Here a dash token after the name was always taken for a `send-keys` flag
+/// and dropped; the flags psmux acts on are let through by name, which leaves
+/// every other binding as it was.
+pub(crate) fn copy_command_flag_kept(name: &str, arg: &str) -> bool {
+    // window-copy.c:3569-3580 at tag 3.8.
+    matches!((name, arg), ("next-prompt" | "previous-prompt", "-o"))
+}
+
 /// `send-keys -X [-N count] <command>`, tmux cmd-send-keys.c: refused with
 /// "not in a mode" unless the pane is in copy mode (tmux never enters a mode
 /// for -X), then the command runs, repeated `count` times when it is one
@@ -2718,6 +2730,17 @@ fn run_copy_mode_command_by_name(app: &mut AppState, cmd: &str) {
         }
         "next-matching-bracket" => {
             crate::copy_mode::move_matching_bracket(app);
+        }
+        // next-prompt [-o] and previous-prompt [-o] (window-copy.c:3569-3580
+        // at tag 3.8 take the one flag `o` and no argument; anything else is
+        // refused there, so it does nothing here).
+        s if matches!(s.split_whitespace().next(), Some("next-prompt" | "previous-prompt")) => {
+            let mut words = s.split_whitespace();
+            let down = words.next() == Some("next-prompt");
+            let rest: Vec<&str> = words.collect();
+            if rest.iter().all(|w| *w == "-o") {
+                crate::copy_mode::cursor_prompt(app, down, !rest.is_empty());
+            }
         }
         "stop-selection" => {
             // Keep cursor position but stop extending selection
@@ -3483,6 +3506,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
         // replies: two compares and a look at the floats until a style names
         // a colour.
         crate::style_colours::reconcile(&mut app);
+        // Mode 2031: report a pane that turned light or dark. One atomic
+        // load while nothing moved.
+        crate::pane_theme::send_updates(&mut app);
         // A pane's OSC 52 query: answer it and deliver its batch. One atomic
         // load while nothing waits.
         crate::clipboard_read::serve(&mut app, |_, _| true);
@@ -10220,6 +10246,10 @@ mod test_issue706_config_warnings_reply;
 #[cfg(test)]
 #[path = "../../tests-rs/test_copy_mode_parity_send_keys_x.rs"]
 mod tests_copy_mode_parity_send_keys_x;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_copy_prompt_marks.rs"]
+mod tests_copy_prompt_marks;
 
 #[cfg(test)]
 #[path = "../../tests-rs/test_select_pane_input_off.rs"]

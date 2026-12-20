@@ -10,12 +10,15 @@ Programs running inside a pane can change its title by sending **OSC (Operating 
 |----------|------|--------|
 | `ESC ] 0 ; <title> BEL` | OSC 0 | Sets both the window icon name and the pane title |
 | `ESC ] 2 ; <title> BEL` | OSC 2 | Sets the pane title |
+| `ESC _ <title> ESC \` | APC | Sets the pane title, as OSC 2 does |
 | `ESC [ 22 ; 0 t` | XTPUSHTITLE | Saves the title (`22 ; 2 t` too) |
 | `ESC [ 23 ; 0 t` | XTPOPTITLE | Restores the title saved last (`23 ; 2 t` too) |
 
 When psmux receives one of these from a child process, it updates `pane_title` so that format variables, status bar, and border labels all reflect the new value.
 
 As in tmux, the title is everything after the first `;`, so `ESC ] 2 ; a;b BEL` sets `a;b`. Up to ten titles are saved, and the oldest goes when an eleventh is saved. Restoring a title saved before any was set gives the pane its first title, the host name, back. RIS and `send-keys -R` keep the title and the saved ones. The inbox console host passes these two sequences on at once but holds a title for its next screen update, so a save, a title and a restore written in one go reach psmux in another order. Written apart, as a program saves at its start and restores at its end, they work on both console hosts.
+
+An APC string is taken as a title the way tmux takes it. It ends at `ESC \`, or at any other ESC, CAN or SUB, but not at BEL: control characters inside it are dropped. One that starts with `G` is a kitty graphics command and is not a title, as in tmux builds that draw kitty images. An APC a program wraps in a `ESC P tmux;` passthrough is for the outer terminal and is not taken either. The inbox console host never hands psmux an APC string: the Windows 11 one drops it, and the Windows 10 one (build 19045) prints what is inside as text. So an APC sets the title only through OpenConsole (`PSMUX_CONPTY_DIR`).
 
 Two more OSC sequences are understood, and they never touch the title. They tell psmux where the shell is:
 
@@ -52,7 +55,7 @@ This is not a bug. It is the expected behavior: PowerShell tells the terminal "m
 
 ### `allow-set-title` (default: `off`)
 
-Controls whether programs can update the pane title via OSC 0/2 sequences. When `off` (the default), OSC title sequences are ignored and `pane_title` stays at the hostname or whatever was set via `select-pane -T`. Set to `on` if you want programs to dynamically update the pane title.
+Controls whether programs can update the pane title via OSC 0/2 and APC sequences. When `off` (the default), these sequences are ignored and `pane_title` stays at the hostname or whatever was set via `select-pane -T`. Set to `on` if you want programs to dynamically update the pane title.
 
 ```tmux
 # Allow programs to change pane titles via OSC sequences

@@ -155,11 +155,11 @@ fn focus_reporting_is_readable() {
 }
 
 #[test]
-fn theme_updates_2031_stay_unknown() {
-    // psmux sends no theme change notification, so it does not claim the
-    // mode tmux answers 1 or 2 for.
-    assert_eq!(answers(b"\x1b[?2031$p"), vec![Some(0)]);
-    assert_eq!(answers(b"\x1b[?2031h\x1b[?2031$p"), vec![Some(0)]);
+fn theme_updates_2031_follow_the_program() {
+    // tmux answers MODE_THEME_UPDATES (input.c:1713-1714 at tag 3.8).
+    assert_eq!(answers(b"\x1b[?2031$p"), vec![Some(2)]);
+    assert_eq!(answers(b"\x1b[?2031h\x1b[?2031$p"), vec![Some(1)]);
+    assert_eq!(answers(b"\x1b[?2031h\x1b[?2031l\x1b[?2031$p"), vec![Some(2)]);
 }
 
 #[test]

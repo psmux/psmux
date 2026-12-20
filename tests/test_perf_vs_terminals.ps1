@@ -2819,6 +2819,23 @@ if ($leaderboard.Count -gt 0) {
     }
 }
 
+# T10: the rows psmux is REQUIRED to lead, judged. Launch to prompt (server
+# running and cold) against Windows Terminal and WezTerm, and new tab and the
+# splits against both. Not judged: bare pwsh (a cold psmux launch is a bare pwsh
+# plus a server, it cannot beat it), memory and idle CPU (the warm pool holds
+# booted spares on purpose, see the leaderboard), keystroke (not a like for
+# like row, see above). Margins on the 4 vCPU farm VMs since 2026-12-12: cold
+# launch 424 vs WT 750 / WezTerm 600 ms, tab and splits 470 vs 600 to 800 ms
+# (r28-bench), so a loss here is a real regression, not noise. A difference
+# of two timings, so it follows the load policy of Check.
+foreach ($l in @($leaderboard)) {
+    $judged = ($l.other_cell -in @("wt_pwsh", "wezterm_pwsh") -and $l.metric -like "launch to prompt*") -or
+              ($l.other_cell -in @("windows_terminal", "wezterm") -and $l.metric -match '^(new tab|split)')
+    if (-not $judged) { continue }
+    Check -LoadSensitive ("T10 psmux leads: {0} vs {1} (psmux {2} ms, other {3} ms)" -f $l.metric, $l.other_cell, $l.psmux, $l.other) $l.margin 0 "ms" `
+        "psmux must be ahead of the terminal here; the margin is psmux minus the other host's median"
+}
+
 if ($script:Create.Count -gt 0) {
     Write-Host ""
     Write-Host ("  {0,-22} {1,10} {2,10} {3,10} {4,10}" -f "creation","min","median","p90","max") -ForegroundColor White

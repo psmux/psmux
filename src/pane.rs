@@ -5051,6 +5051,29 @@ fn host_decrqm_value(mode: u16, st: &DecrqmState) -> u8 {
     }
 }
 
+/// What a batch did to the pane's light or dark, under the parser lock: a
+/// mark (`CSI ? 2031 h`, `OSC 11`, `OSC 111`) on a pane that asked for the
+/// reports has the server loop look (crate::pane_theme), and a `CSI ? 996 n`
+/// reply counts as told, as tmux's `input_report_current_theme` records it
+/// (input.c:3723-3745 at tag 3.8).
+pub(crate) fn note_theme(screen: &mut vt100::Screen, queries: &[DeviceQuery]) {
+    let changed = screen.take_theme_changed();
+    if !screen.theme_updates() {
+        return;
+    }
+    if changed {
+        crate::pane_theme::request_check();
+    }
+    let asked = queries.iter().rev().find_map(|q| match *q {
+        DeviceQuery::ColourScheme { background } => Some(background),
+        _ => None,
+    });
+    if let Some(background) = asked {
+        let host = crate::types::shared_host_colors();
+        screen.set_last_theme(crate::pane_theme::is_dark(&host, background));
+    }
+}
+
 /// Fixed OSC 7501 capability reply or tmux-compatible device reply.
 /// Empty for a zero-mode DECRQM, matching tmux's `if (m > 0)` guard.
 pub(crate) fn device_reply(q: DeviceQuery, st: &DecrqmState) -> String {
@@ -5273,7 +5296,17 @@ pub(crate) fn pane_replies(
                 fallback: ReplyFallback::Lost("DECRQSS"),
                 console_host: false,
             }),
-            DeviceQuery::ColourScheme => colour(Some(scheme_reply(colours)), COLOR_QUERY_SCHEME),
+            // The colour path answers with the outer terminal's colours
+            // alone, so a reply the pane's own background changed goes to
+            // the pipe, which carries a CSI intact.
+            DeviceQuery::ColourScheme { background } => {
+                let text = scheme_reply(colours, background);
+                if text == scheme_reply(colours, None) {
+                    colour(Some(text), COLOR_QUERY_SCHEME)
+                } else {
+                    Some(PaneReply { text, fallback: ReplyFallback::Pipe, console_host: false })
+                }
+            }
             DeviceQuery::ForegroundColour { colour, bel } => fg(bel, colour),
             DeviceQuery::BackgroundColour { colour, bel } => bg(bel, colour),
             DeviceQuery::PaletteColour { index, own, bel } => {
@@ -5750,6 +5783,7 @@ pub fn spawn_reader_thread(
                 parser.screen_mut().set_program_default_colours_enabled(program_colours);
                 parser.process(&bytes);
                 device_queries = parser.screen_mut().take_queries();
+                note_theme(parser.screen_mut(), &device_queries);
                 if !device_queries.is_empty() {
                     let mut st = DecrqmState::from_screen(parser.screen());
                     st.synchronized_output = sync_gate.is_open();

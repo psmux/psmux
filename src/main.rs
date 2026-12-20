@@ -81,6 +81,7 @@ mod pane_colours;
 mod scroll_on_clear;
 mod cursor_colour;
 mod style_colours;
+mod pane_theme;
 mod pane_style;
 mod pane_look;
 mod clipboard_read;

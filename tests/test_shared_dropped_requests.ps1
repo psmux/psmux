@@ -3,7 +3,8 @@
 # mode, and prefix ! (break-pane, not run there then) gave no word either.
 # Now the first two run, list-buffers runs as a one shot command, prefix !
 # runs break-pane (served within a session since #798 round 22), and a
-# binding of a command still refused (lock-client) says so on the status line.
+# binding of lock-client (refused in shared mode until r28) answers as the
+# default mode does, with its status line message.
 #
 # Isolation: a unique -L namespace, a private PSMUX_DATA_DIR, an empty config;
 # cleanup only with `-L <ns> kill-server` and the client window by PID.
@@ -121,10 +122,11 @@ try {
         $w2 = (P display -p -t A '#{session_windows}') -join ''
         $dump = (P dump-state -t A) -join ''
         $sm = if ($dump -match '"status_message":"([^"]*)"') { $Matches[1] } else { '' }
-        if ($sm -eq 'not supported in shared server mode yet: lock-client') { Write-Pass "a binding's lock-client says it is not supported yet" } else { Write-Fail "F9 lock-client status message: '$sm'" }
-        if ($w1 -eq $w2) { Write-Pass "the refused lock-client changed nothing ($w1 windows)" } else { Write-Fail "windows $w1 -> $w2" }
+        # r28 (43d7e649): lock-client runs, as on a per session server.
+        if ($sm -eq 'lock: not available on Windows') { Write-Pass "a binding's lock-client answers as the default mode does" } else { Write-Fail "F9 lock-client status message: '$sm'" }
+        if ($w1 -eq $w2) { Write-Pass "lock-client changed nothing ($w1 windows)" } else { Write-Fail "windows $w1 -> $w2" }
         $dumpB = (P dump-state -t B) -join ''
-        if ($dumpB -notmatch 'not supported in shared server mode yet') { Write-Pass "session B is not told" } else { Write-Fail "B got A's message" }
+        if ($dumpB -notmatch 'lock: not available|not supported in shared server mode yet') { Write-Pass "session B is not told" } else { Write-Fail "B got A's message" }
     }
 } finally {
     P kill-server | Out-Null

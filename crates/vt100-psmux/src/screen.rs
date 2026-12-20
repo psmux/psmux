@@ -59,6 +59,10 @@ const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
 const MODE_NO_AUTOWRAP: u8 = 0b0010_0000;
 /// IRM (`CSI 4 h`): a printed character moves the rest of the line right.
 const MODE_INSERT: u8 = 0b0100_0000;
+/// `CSI ? 2031 h`: tell the program when the pane turns light or dark, tmux's
+/// `MODE_THEME_UPDATES` (input.c:2084-2090 at tag 3.8). See
+/// [`Screen::theme_updates`].
+const MODE_THEME_UPDATES: u8 = 0b1000_0000;
 
 /// tmux keeps at most ten saved titles (screen.c:298 at tag 3.8).
 const TITLE_STACK_MAX: usize = 10;
@@ -289,6 +293,13 @@ pub struct Screen {
     /// `send-keys -R` drop the program's, as `colour_palette_clear` does
     /// (colour.c:1227 at tag 3.8); a respawn keeps them.
     default_colours: DefaultColours,
+
+    /// The light or dark the program was last told, tmux's `wp->last_theme`:
+    /// `Some(true)` dark. See [`Screen::last_theme`].
+    last_theme: Option<bool>,
+    /// Something the pane's light or dark depends on moved, tmux's
+    /// `PANE_THEMECHANGED`. See [`Screen::take_theme_changed`].
+    theme_changed: bool,
 
     /// The cursor style the program set. See [`Screen::cursor_style`].
     cursor_style: CursorStyle,
@@ -573,6 +584,8 @@ impl Screen {
             scroll_on_clear: true,
             cursor_colour: CursorColour::new(),
             default_colours: DefaultColours::new(),
+            last_theme: None,
+            theme_changed: false,
             cursor_style: CursorStyle::default(),
             win32_input_requested: false,
             extended_keys_mode: initial_extended_keys_mode(),
@@ -792,7 +805,10 @@ impl Screen {
     /// Set what the pane's styles give its foreground and background.
     pub fn set_style_colours(&mut self, fg: StyleColour, bg: StyleColour) {
         self.default_colours.fg.style = fg;
-        self.default_colours.bg.style = bg;
+        if self.default_colours.bg.style != bg {
+            self.default_colours.bg.style = bg;
+            self.theme_changed = true;
+        }
     }
 
     /// Whether `OSC 10`, `OSC 11`, `OSC 110` and `OSC 111` from the program
@@ -801,6 +817,7 @@ impl Screen {
     pub fn set_program_default_colours_enabled(&mut self, enabled: bool) {
         self.default_colours.program_enabled = enabled;
         if !enabled {
+            self.theme_changed |= self.default_colours.bg.program.is_some();
             self.default_colours = self.default_colours.without_program();
         }
     }
@@ -816,7 +833,44 @@ impl Screen {
     pub(crate) fn set_program_background(&mut self, colour: Option<(u8, u8, u8)>) {
         if self.default_colours.program_enabled {
             self.default_colours.bg.program = colour;
+            // tmux marks the pane for `OSC 11` and `OSC 111` alike
+            // (input.c:3141 and 3157 at tag 3.8).
+            self.theme_changed = true;
         }
+    }
+
+    /// Whether the program asked to be told when the pane turns light or
+    /// dark (`CSI ? 2031 h`). psmux tells it with `CSI ? 997 ; 1 n` (dark) or
+    /// `CSI ? 997 ; 2 n` (light), as tmux's `window_pane_send_theme_update`
+    /// does (window.c:2838-2868 at tag 3.8).
+    #[must_use]
+    pub fn theme_updates(&self) -> bool {
+        self.mode(MODE_THEME_UPDATES)
+    }
+
+    /// The light or dark the program was last told, `Some(true)` for dark,
+    /// or `None` since `CSI ? 2031 h` turned the reports on. tmux takes the
+    /// pane's light or dark at that point without sending it
+    /// (input.c:2084-2090 at tag 3.8); psmux, which knows the outer
+    /// terminal's colours only outside the parser, takes it on its next look
+    /// at the pane.
+    #[must_use]
+    pub fn last_theme(&self) -> Option<bool> {
+        self.last_theme
+    }
+
+    /// Record what the program was told, by a report or a `CSI ? 996 n`
+    /// reply (tmux's `input_report_current_theme`, input.c:3723-3745 at tag
+    /// 3.8, sets `last_theme` too).
+    pub fn set_last_theme(&mut self, dark: bool) {
+        self.last_theme = Some(dark);
+    }
+
+    /// Whether `CSI ? 2031 h`, the program's background (`OSC 11`,
+    /// `OSC 111`) or the styles' background moved since the last call, tmux's
+    /// `PANE_THEMECHANGED`. Clears the mark.
+    pub fn take_theme_changed(&mut self) -> bool {
+        std::mem::take(&mut self.theme_changed)
     }
 
     /// The cursor style the program set with DECSCUSR, numbered as DECSCUSR
@@ -1618,9 +1672,9 @@ impl Screen {
     /// `INPUT_CSI_QUERY_PRIVATE`, input.c:1651-1722 at tag 3.8). Any other
     /// query is returned as it is.
     ///
-    /// 2031 stays 0, which tmux answers: psmux sends no theme change
-    /// notification (`CSI ? 997 ; Ps n`), so a program told the mode is known
-    /// would wait for notifications that never come.
+    /// `CSI ? 996 n` takes the pane's own background as it stands here, for
+    /// the reply tmux makes at this point (`input_report_current_theme`,
+    /// input.c:3723 at tag 3.8).
     ///
     /// Kept out of line: the parser calls it for every query from
     /// `csi_dispatch`, and inlined there it cost about 7% on a stream of
@@ -1648,6 +1702,7 @@ impl Screen {
                     1006 => Some(onoff(self.mouse_sgr_flag())),
                     2004 => Some(onoff(self.bracketed_paste())),
                     2026 => None,
+                    2031 => Some(onoff(self.theme_updates())),
                     _ => Some(0),
                 };
                 crate::TerminalQuery::DecrqmPrivate { mode, value }
@@ -1655,6 +1710,9 @@ impl Screen {
             crate::TerminalQuery::DecrqmAnsi { mode, .. } => crate::TerminalQuery::DecrqmAnsi {
                 mode,
                 value: if mode == 4 { onoff(self.insert_mode()) } else { 0 },
+            },
+            crate::TerminalQuery::ColourScheme { .. } => crate::TerminalQuery::ColourScheme {
+                background: self.default_background(),
             },
             other => other,
         }
@@ -2128,6 +2186,50 @@ impl Screen {
     /// doc for which OSC sequences drive each.
     pub(crate) fn set_shell_command(&mut self, cmd: Option<String>) {
         self.osc_shell_command = cmd;
+    }
+
+    /// OSC 133, the shell's marks, put on the cursor's line as tmux's
+    /// `input_osc_133` does (input.c:3266-3337 at tag 3.8). Only the first
+    /// character of the kind counts, as tmux switches on `*p`: `A` and `N`
+    /// start a prompt, so does `P` unless it carries `k=s` (a continuation
+    /// prompt; tmux looks for the first `;k=s` and wants `;` or the end
+    /// after it), and `C` starts a command's output. tmux also
+    /// keeps the columns and the `B`, `I` and `D` lines, which nothing here
+    /// reads.
+    pub(crate) fn shell_mark(&mut self, kind: &[u8], rest: &[&[u8]]) {
+        let marks = match kind.first() {
+            Some(b'A' | b'N') => crate::row::PROMPT_START,
+            Some(b'P') => {
+                let second = rest
+                    .iter()
+                    .find(|p| p.starts_with(b"k=s"))
+                    .is_some_and(|p| *p == b"k=s");
+                if second {
+                    return;
+                }
+                crate::row::PROMPT_START
+            }
+            Some(b'C') => crate::row::OUTPUT_START,
+            _ => return,
+        };
+        self.grid_mut().mark_cursor_row(marks);
+    }
+
+    /// The nearest line after `line` (`down`) or before it where a shell
+    /// prompt starts, or with `output` where a command's output starts, for
+    /// copy mode's `next-prompt` and `previous-prompt` (`window_copy_cursor_prompt`,
+    /// window-copy.c:6861-6907 at tag 3.8). Lines are counted from the oldest
+    /// one in the history of the grid in use, the numbering
+    /// [`Screen::active_scrollback_filled`] goes with. `None` when there is
+    /// no such line, in which case tmux does nothing.
+    #[must_use]
+    pub fn prompt_line(&self, line: usize, down: bool, output: bool) -> Option<usize> {
+        let marks = if output {
+            crate::row::OUTPUT_START
+        } else {
+            crate::row::PROMPT_START
+        };
+        self.grid().marked_line(line, down, marks)
     }
 
     /// Returns `true` if a screen clear (CSI 2J) was detected while
@@ -3232,10 +3334,9 @@ impl Screen {
     /// `format_cb_pane_private_modes` (format.c:2156-2206 at tag 3.8), for
     /// `#{pane_private_modes}`. The blink, 12, counts only when the program
     /// turned it on with `CSI ? 12 h`, not when it came with a DECSCUSR shape,
-    /// as there. 2026 and 2031 are left out: the synchronized update is kept
-    /// outside the parser, and theme updates are not supported. X10 tracking
-    /// is 9, which tmux does not implement and so never lists, while
-    /// `mouse_standard_flag` counts it with 1000.
+    /// as there. 2026 is left out, as the synchronized update is kept outside
+    /// the parser. X10 tracking is 9, which tmux does not implement and so
+    /// never lists, while `mouse_standard_flag` counts it with 1000.
     #[must_use]
     pub fn private_modes(&self) -> Vec<u16> {
         [
@@ -3252,6 +3353,7 @@ impl Screen {
             (1005, self.mouse_utf8_flag()),
             (1006, self.mouse_sgr_flag()),
             (2004, self.bracketed_paste()),
+            (2031, self.theme_updates()),
         ]
         .into_iter()
         .filter_map(|(mode, on)| on.then_some(mode))
@@ -3335,6 +3437,11 @@ impl Screen {
                     }
                 }
                 [2004] => self.set_mode(MODE_BRACKETED_PASTE),
+                [2031] => {
+                    self.set_mode(MODE_THEME_UPDATES);
+                    self.last_theme = None;
+                    self.theme_changed = true;
+                }
                 [9001] => {
                     self.win32_input_requested = true;
                     if lone {
@@ -3416,6 +3523,7 @@ impl Screen {
                     self.focus_sequence = FocusSequence::FocusOff;
                 }
                 [2004] => self.clear_mode(MODE_BRACKETED_PASTE),
+                [2031] => self.clear_mode(MODE_THEME_UPDATES),
                 _ => unhandled(self),
             }
         }
