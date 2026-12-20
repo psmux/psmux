@@ -121,6 +121,13 @@ Case 'i' 'scheme, palette, window report, XTVERSION' '\e[?996n\e]4;1;?\e\\e[14t\
 if (-not $conptyDir -or -not (Test-Path (Join-Path $conptyDir 'conpty.dll')) -or -not (Test-Path (Join-Path $conptyDir 'OpenConsole.exe'))) {
     Write-Host "`n--- 2. OpenConsole: SKIP, set PSMUX_CONPTY_DIR_FOR_TEST to a directory with conpty.dll and OpenConsole.exe ---" -ForegroundColor Yellow
 } else {
+    # The console host is chosen once per server process (the conpty.dll the
+    # server loads at its first pane). With PSMUX_SERVER_MODE=shared, sessions
+    # a and b would join the server part 1 started on the inbox host, and
+    # PSMUX_CONPTY_DIR in this shell would not reach them. Start part 2 on a
+    # server of its own in either mode.
+    & $exe -L $ns kill-server 2>$null | Out-Null
+    Start-Sleep -Milliseconds 500
     $env:PSMUX_CONPTY_DIR = $conptyDir
     P new-session -d -s a -x 120 -y 30 | Out-Null
     P new-session -d -s b -x 120 -y 30 | Out-Null
