@@ -103,7 +103,9 @@ function Invoke-Raw {
 }
 function OkCount($r) { @($r.lines | Where-Object { $_ -eq 'OK' }).Count }
 function Body($r) { (@($r.lines | Where-Object { $_ -ne 'OK' -and $_ -ne '' }) -join '|') }
-function P { param([Parameter(ValueFromRemainingArguments)]$a) (& $PSMUX -L $script:Ns @a 2>&1 | Out-String).TrimEnd("`r", "`n") }
+# A simple function: an advanced one (ValueFromRemainingArguments) binds -d,
+# -s and the rest as its own parameters, and `new-session` alone attaches.
+function P { (& $PSMUX -L $script:Ns @args 2>&1 | Out-String).TrimEnd("`r", "`n") }
 
 Write-Host "`n=== #798 step 2b: clients that wait for OK after AUTH ===" -ForegroundColor Cyan
 Write-Host "  Binary: $PSMUX"
@@ -161,7 +163,16 @@ foreach ($mode in @('default', 'shared')) {
     Check "[$mode] E: CLI run-shell" (P run-shell -t A 'echo rs-ok') 'rs-ok'
     Check "[$mode] E: CLI list-sessions" ((P list-sessions -F '#{session_name}') -replace "`r", '' -replace "`n", ',') 'A,B'
     # An attach: control mode client (-C) lists its session and exits on EOF.
-    $out = ("list-windows -F 'cw:#{session_name}'`n" | & $PSMUX -L $script:Ns -C attach -t A 2>&1 | Out-String)
+    $psi = [Diagnostics.ProcessStartInfo]::new($PSMUX)
+    foreach ($a in @('-L', $script:Ns, '-C', 'attach', '-t', 'A')) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $cp = [Diagnostics.Process]::Start($psi); $script:OpenedPids += $cp.Id
+    $cp.StandardInput.WriteLine("list-windows -F 'cw:#{session_name}'"); $cp.StandardInput.Flush()
+    $read = $cp.StandardOutput.ReadToEndAsync()
+    Start-Sleep -Milliseconds 1500
+    $cp.StandardInput.Close()
+    if (-not $cp.WaitForExit(10000)) { Stop-Process -Id $cp.Id -Force -EA SilentlyContinue }
+    $out = if ($read.Wait(3000)) { $read.Result } else { '' }
     if ($out -match 'cw:A') { Write-Pass "[$mode] E: control mode attach answers" } else { Write-Fail "[$mode] E: control mode attach: $out" }
 
     # F: wrong key.
