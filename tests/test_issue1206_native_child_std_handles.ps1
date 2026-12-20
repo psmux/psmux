@@ -55,7 +55,9 @@ $parts = foreach ($n in -10, -11, -12) {
     $c = if ([P1206.K]::GetConsoleMode($h, [ref]$m)) { 'console' } else { 'noconsole' }
     '{0}={1}/{2}' -f @{ -10 = 'in'; -11 = 'out'; -12 = 'err' }[$n], $t[[int][P1206.K]::GetFileType($h)], $c
 }
-Set-Content -Path $Out -Value ("$Tag " + ($parts -join ' ')) -Encoding ascii
+# Written to a side file and renamed, so the reader never sees half a line.
+Set-Content -Path "$Out.tmp" -Value ("$Tag " + ($parts -join ' ')) -Encoding ascii
+Move-Item -Force "$Out.tmp" $Out
 '@ | Set-Content $probe -Encoding ascii
 
 $want = 'in=char/console out=char/console err=char/console'
@@ -74,6 +76,14 @@ if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
     if (-not $wp.WaitForExit(20000)) { Stop-Process -Id $wp.Id -Force -ErrorAction SilentlyContinue }
     $list = if (Test-Path $lf) { [IO.File]::ReadAllText($lf, [Text.Encoding]::Unicode) -replace "`0", '' } else { '' }
     $distro = @($list -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(docker-desktop|podman-machine)' })[0]
+    # Without WSL the listing prints a message, not names: keep the name only
+    # if that distribution really runs a command.
+    if ($distro) {
+        $vf = Join-Path $root 'wsl-check.txt'
+        $wp = Start-Process wsl.exe -ArgumentList '-d', $distro, '--exec', 'echo', 'r1206ok' -RedirectStandardOutput $vf -RedirectStandardError (Join-Path $root 'wsl-check.err') -WindowStyle Hidden -PassThru
+        if (-not $wp.WaitForExit(60000)) { Stop-Process -Id $wp.Id -Force -ErrorAction SilentlyContinue }
+        if (-not ((Test-Path $vf) -and (Get-Content $vf -Raw) -match 'r1206ok')) { $distro = $null }
+    }
 }
 if (-not $distro) { Write-Skip 'no WSL distribution: the wsl.exe readlink probe is left out' }
 
@@ -82,7 +92,10 @@ function P { & $PSMUX -L $script:ns @args 2>&1 }
 function Wait-File([string]$f, [int]$ms = 30000) {
     $deadline = (Get-Date).AddMilliseconds($ms)
     while ((Get-Date) -lt $deadline) {
-        if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) { Start-Sleep -Milliseconds 100; return (Get-Content $f -Raw).Trim() }
+        if ((Test-Path $f) -and (Get-Item $f).Length -gt 0) {
+            # The writer may still hold the file (the wsl.exe probe writes it in place).
+            try { return ([IO.File]::ReadAllText($f)).Trim() } catch { }
+        }
         Start-Sleep -Milliseconds 150
     }
     $null
