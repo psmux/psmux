@@ -2130,6 +2130,50 @@ impl Screen {
         self.osc_shell_command = cmd;
     }
 
+    /// OSC 133, the shell's marks, put on the cursor's line as tmux's
+    /// `input_osc_133` does (input.c:3266-3337 at tag 3.8). Only the first
+    /// character of the kind counts, as tmux switches on `*p`: `A` and `N`
+    /// start a prompt, so does `P` unless it carries `k=s` (a continuation
+    /// prompt; tmux looks for the first `;k=s` and wants `;` or the end
+    /// after it), and `C` starts a command's output. tmux also
+    /// keeps the columns and the `B`, `I` and `D` lines, which nothing here
+    /// reads.
+    pub(crate) fn shell_mark(&mut self, kind: &[u8], rest: &[&[u8]]) {
+        let marks = match kind.first() {
+            Some(b'A' | b'N') => crate::row::PROMPT_START,
+            Some(b'P') => {
+                let second = rest
+                    .iter()
+                    .find(|p| p.starts_with(b"k=s"))
+                    .is_some_and(|p| *p == b"k=s");
+                if second {
+                    return;
+                }
+                crate::row::PROMPT_START
+            }
+            Some(b'C') => crate::row::OUTPUT_START,
+            _ => return,
+        };
+        self.grid_mut().mark_cursor_row(marks);
+    }
+
+    /// The nearest line after `line` (`down`) or before it where a shell
+    /// prompt starts, or with `output` where a command's output starts, for
+    /// copy mode's `next-prompt` and `previous-prompt` (`window_copy_cursor_prompt`,
+    /// window-copy.c:6861-6907 at tag 3.8). Lines are counted from the oldest
+    /// one in the history of the grid in use, the numbering
+    /// [`Screen::active_scrollback_filled`] goes with. `None` when there is
+    /// no such line, in which case tmux does nothing.
+    #[must_use]
+    pub fn prompt_line(&self, line: usize, down: bool, output: bool) -> Option<usize> {
+        let marks = if output {
+            crate::row::OUTPUT_START
+        } else {
+            crate::row::PROMPT_START
+        };
+        self.grid().marked_line(line, down, marks)
+    }
+
     /// Returns `true` if a screen clear (CSI 2J) was detected while
     /// squelch was pending, signalling that `cls`/`clear` finished.
     /// Calling this does NOT clear the flag; use [`take_squelch_cleared`]

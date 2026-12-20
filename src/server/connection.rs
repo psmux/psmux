@@ -1221,8 +1221,14 @@ fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Res
         }
     } else if has_x {
         // send-keys -X copy-mode-command
+        // A flag of the copy command written after its name, such as
+        // `next-prompt -o`, belongs to the command (see
+        // server::copy_command_flag_kept).
+        let name_at = args.iter().enumerate().position(|(i, a)| is_operand(i, a));
         let cmd_parts: Vec<&str> = args.iter().enumerate()
-            .filter(|(i, a)| is_operand(*i, a))
+            .filter(|(i, a)| is_operand(*i, a)
+                || name_at.is_some_and(|n| *i > n && !past_opts(*i)
+                    && crate::server::copy_command_flag_kept(args[n], a)))
             .map(|(_, a)| *a).collect();
         // One request carrying the count: tmux hands -N to the copy
         // command as its repeat (`wme->prefix`), and refuses -X outside

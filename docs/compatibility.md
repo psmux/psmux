@@ -272,6 +272,12 @@ An OSC 8 hyperlink is not a graphic rendition, so SGR 0 (`ESC [ 0 m`, `ESC [ m`,
 
 One form follows the console hosts rather than tmux 3.8: tmux ends the link at an `ESC [ m` with no parameter, which psmux keeps as it keeps `ESC [ 0 m`.
 
+### Prompt Marks (OSC 133)
+
+A shell can mark where its prompt starts (`ESC ] 133 ; A`) and where a command's output starts (`ESC ] 133 ; C`). As in tmux, the mark goes on the line the cursor is on and stays with that line into the history, and copy mode's `next-prompt` and `previous-prompt` (with `-o` for the output) move between the marked lines. `ESC ] 133 ; N` and `ESC ] 133 ; P` mark a prompt too, except `P` with `k=s`, a continuation prompt. Erasing the line (`ESC [ 2 K`, or `ESC [ K` from its first column) keeps the mark, as tmux does for a shell that redraws its prompt; a line cleared whole by `ESC [ J`, `ESC [ 1 J` or `ESC [ 2 J` loses it, unless `scroll-on-clear` moves the screen into the history first. OpenConsole and the inbox console host of Windows 11 pass the marks on in order with the text.
+
+On Windows 10 (build 19045) the inbox console host passes a mark on at once, but the text written before it only when it next draws, so a mark written in the same write as that text reaches psmux ahead of it and goes on the line the cursor was on before that text: a shell that prints a command's output and its next prompt in one write gets the prompt mark on the first line of that output. Through OpenConsole (`PSMUX_CONPTY_DIR`) the marks arrive in order.
+
 ### Window-scoped Options
 
 Every window carries its own option table, so a window-scoped write reaches one window and nothing else (#648, from the #647 WIN-01 report):
