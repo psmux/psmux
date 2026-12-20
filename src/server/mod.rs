@@ -3506,6 +3506,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
         // replies: two compares and a look at the floats until a style names
         // a colour.
         crate::style_colours::reconcile(&mut app);
+        // Mode 2031: report a pane that turned light or dark. One atomic
+        // load while nothing moved.
+        crate::pane_theme::send_updates(&mut app);
         // A pane's OSC 52 query: answer it and deliver its batch. One atomic
         // load while nothing waits.
         crate::clipboard_read::serve(&mut app, |_, _| true);
