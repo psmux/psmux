@@ -178,6 +178,14 @@ pub const SUPPORTED: &[&str] = &[
     // `unknown command` with exit 1. Dispatch arms copied in r28.
     "show-prompt-history", "showphist",
     "clear-prompt-history", "clearphist",
+    // r29 (#798 step 2b): an attached client's own protocol commands, whose
+    // dispatch arms the shared server already runs for that client. A one
+    // shot that waits for OK after AUTH reached the handler unchecked until
+    // step 2b and so ran them (test_issue234_choose_buffer's delete-buffer-at
+    // and paste-buffer-at); it is checked now, so they are listed.
+    "delete-buffer-at", "paste-buffer-at", "paste-buffer-named",
+    "zoom-pane", "toggle-sync", "rectangle-toggle", "copy-enter",
+    "focus-in", "focus-out", "send-key-raw",
 ];
 
 /// True when `name` is a command the step 2 shared server runs: listed, or
