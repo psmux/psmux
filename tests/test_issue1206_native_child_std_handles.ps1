@@ -137,8 +137,8 @@ function Test-Pane([string]$label, [string]$t) {
     }
     if ($distro) {
         $wf = "$o.wsl"
-        $lin = (& wsl.exe -d $distro --exec wslpath -a ($wf -replace '\\', '/') 2>$null | Out-String).Trim()
-        if (-not $lin) { Write-Skip "$label WSL: wslpath failed"; return }
+        # The default automount path, worked out here so no untimed wsl.exe call is needed.
+        $lin = '/mnt/' + $wf.Substring(0, 1).ToLower() + ($wf.Substring(2) -replace '\\', '/')
         # readlink reads the fds of sh ($$), which stay as wsl.exe set them up:
         # only the echo that follows writes to the file.
         $cmd = "wsl.exe -d $distro --exec sh -c 'x=`$(readlink /proc/`$`$/fd/0 /proc/`$`$/fd/1 /proc/`$`$/fd/2); echo `$x > $lin'"
