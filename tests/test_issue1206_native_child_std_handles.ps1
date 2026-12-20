@@ -67,7 +67,12 @@ if ($pw) { $shells['pwsh'] = $pw.Source } else { Write-Skip 'pwsh.exe not instal
 # A WSL distribution for the probe of the report, if this machine has one.
 $distro = $null
 if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-    $list = (& wsl.exe -l -q 2>$null | Out-String) -replace "`0", ''
+    # The inbox wsl.exe of a machine without WSL may offer to install it and
+    # wait, so the listing gets 20 s and is stopped by its own PID after that.
+    $lf = Join-Path $root 'wsl-list.txt'
+    $wp = Start-Process wsl.exe -ArgumentList '-l', '-q' -RedirectStandardOutput $lf -RedirectStandardError (Join-Path $root 'wsl-list.err') -WindowStyle Hidden -PassThru
+    if (-not $wp.WaitForExit(20000)) { Stop-Process -Id $wp.Id -Force -ErrorAction SilentlyContinue }
+    $list = if (Test-Path $lf) { [IO.File]::ReadAllText($lf, [Text.Encoding]::Unicode) -replace "`0", '' } else { '' }
     $distro = @($list -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(docker-desktop|podman-machine)' })[0]
 }
 if (-not $distro) { Write-Skip 'no WSL distribution: the wsl.exe readlink probe is left out' }
