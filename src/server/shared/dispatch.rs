@@ -2440,6 +2440,49 @@ fn dispatch_request(
                     app.status_message = Some((msg, std::time::Instant::now(), None));
                     state_dirty = true;
                 }
+                // copied from server/mod.rs run_server (CtrlReq::LockClient,
+                // SuspendClient, ClearPromptHistory and ShowPromptHistory at
+                // 81b83b40). Refused before, so a binding or the prompt said
+                // "not supported in shared server mode yet" for each, and
+                // show-prompt-history opened no popup.
+                CtrlReq::LockClient => {
+                    app.status_message = Some(("lock: not available on Windows".to_string(), std::time::Instant::now(), None));
+                    state_dirty = true;
+                }
+                CtrlReq::SuspendClient => {
+                    app.status_message = Some(("suspend: not available on Windows".to_string(), std::time::Instant::now(), None));
+                    state_dirty = true;
+                }
+                CtrlReq::ClearPromptHistory => {
+                    app.command_history.clear();
+                    app.command_history_idx = 0;
+                }
+                CtrlReq::ShowPromptHistory(persistent) => {
+                    if persistent {
+                        let content = if app.command_history.is_empty() {
+                            "(no prompt history)\n".to_string()
+                        } else {
+                            app.command_history.iter().enumerate()
+                                .map(|(i, cmd)| format!("{}: {}", i, cmd))
+                                .collect::<Vec<_>>().join("\n")
+                        };
+                        let lines: Vec<&str> = content.lines().collect();
+                        let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
+                        let height = (lines.len() as u16 + 2).max(5);
+                        app.mode = Mode::PopupMode {
+                            look: crate::popup::PopupLook::titled("show-prompt-history"),
+                            command: "show-prompt-history".to_string(),
+                            output: content,
+                            process: None,
+                            width: width.min(120),
+                            height: height.min(40),
+                            close: Default::default(),
+                            popup_pane: None,
+                            scroll_offset: 0,
+                        };
+                        state_dirty = true;
+                    }
+                }
                 // copied from server/mod.rs run_server (line 7378 at 86a78100)
                 CtrlReq::SwitchClient(target, flag, resp_tx) => {
                     // Resolve the target session name based on the flag
@@ -3197,6 +3240,43 @@ fn dispatch_request(
                 // here, by execute_command_string's shared start
                 // (queue_loop_start). Its server wide writes reach every
                 // session, as a line's do.
+                // copied from server/mod.rs run_server (CtrlReq::DecideOtherSession
+                // at 81b83b40). A one shot `show-options -t B` (and list-windows,
+                // show-environment, set-environment, lock-session) on A's
+                // listener whose bare `-t` the listener does not route: the
+                // connection relays it to B's listener from its own thread. With
+                // no arm it read B's options from A.
+                CtrlReq::DecideOtherSession(line, resp) => {
+                    let words = crate::commands::parse_command_line(&line);
+                    let parts: Vec<&str> = words.iter().map(String::as_str).collect();
+                    let decision = if parts.is_empty() {
+                        crate::commands::OtherSessionDecision::Local
+                    } else {
+                        crate::commands::decide_other_session(&app, &parts, &line)
+                    };
+                    let reply = match decision {
+                        crate::commands::OtherSessionDecision::Local => Ok(None),
+                        crate::commands::OtherSessionDecision::Other { port, key, line, .. } => Ok(Some((port, key, line))),
+                        crate::commands::OtherSessionDecision::Refused(msg) => {
+                            app.status_message = Some((msg.clone(), Instant::now(), None));
+                            state_dirty = true;
+                            Err(msg)
+                        }
+                    };
+                    let _ = resp.send(reply);
+                }
+                // As run_server's arm (server/mod.rs CtrlReq::ForwardToOtherSession):
+                // an attached client's `set -t B:` runs in B (#1014 case 3).
+                CtrlReq::ForwardToOtherSession(line, resp) => {
+                    let reply = super::server::forward_line_to_sibling(&app, &line);
+                    if let Err(ref msg) = reply {
+                        app.status_message = Some((msg.clone(), Instant::now(), None));
+                    }
+                    if reply != Ok(false) {
+                        state_dirty = true;
+                    }
+                    let _ = resp.send(reply);
+                }
                 CtrlReq::RunCommand(cmd, resp) => {
                     let aliases = crate::command_alias::read(&lp.aliases);
                     let refused = super::router::first_unsupported_aliased(&cmd, |n| aliases.get(n))
@@ -3565,6 +3645,14 @@ fn dispatch_request(
                 // copied from server/mod.rs run_server (lines 7935 to 7955 at f6611646)
                 CtrlReq::ClearHistory(reset_hyperlinks) => {
                     crate::window_ops::clear_active_pane_history(&mut app, reset_hyperlinks);
+                }
+                // copied from server/mod.rs run_server (CtrlReq::ResetPaneTerminal
+                // at 565cb99c): send-keys -R resets the pane, and scroll-on-clear
+                // sends its screen to history first (#1015). With no arm here the
+                // request fell to the refusal, so -R did nothing in shared mode.
+                CtrlReq::ResetPaneTerminal => {
+                    crate::window_ops::reset_active_pane_terminal(&mut app);
+                    state_dirty = true;
                 }
                 CtrlReq::SaveBuffer(path) => {
                     if let Some(content) = app.paste_top() {

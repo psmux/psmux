@@ -173,6 +173,19 @@ pub const SUPPORTED: &[&str] = &[
     // r27-shC: psmux's run-command, a line run the way a binding runs it
     // (execute_command_string); the dispatch checks the line it carries.
     "run-command", "runcmd",
+    // r28: a CLI `show-prompt-history` / `clear-prompt-history` exits 0 on a
+    // per session server (the handler's arms); refused here it was
+    // `unknown command` with exit 1. Dispatch arms copied in r28.
+    "show-prompt-history", "showphist",
+    "clear-prompt-history", "clearphist",
+    // r29 (#798 step 2b): an attached client's own protocol commands, whose
+    // dispatch arms the shared server already runs for that client. A one
+    // shot that waits for OK after AUTH reached the handler unchecked until
+    // step 2b and so ran them (test_issue234_choose_buffer's delete-buffer-at
+    // and paste-buffer-at); it is checked now, so they are listed.
+    "delete-buffer-at", "paste-buffer-at", "paste-buffer-named",
+    "zoom-pane", "toggle-sync", "rectangle-toggle", "copy-enter",
+    "focus-in", "focus-out", "send-key-raw",
 ];
 
 /// True when `name` is a command the step 2 shared server runs: listed, or
@@ -478,6 +491,18 @@ pub fn without_target(command: &str) -> String {
             out.push(kept);
         }
         i += if skip_next { 2 } else { 1 };
+    }
+    // psmux's `set <name> <value> -t <target>` (cli::parse_set_option_args):
+    // a target after the operands is a target too. Kept, it reached every
+    // other session as part of the write, whose handler forwards a `set`
+    // naming another session there (ForwardToOtherSession), so `set -ga
+    // @k y -t B:` ran once more in B for every other session.
+    if matches!(name.as_str(), "set-option" | "set" | "set-window-option" | "setw") {
+        let refs: Vec<&str> = operands.iter().map(String::as_str).collect();
+        let parsed = crate::cli::parse_set_option_args(&refs);
+        if parsed.target.is_some() {
+            operands = parsed.positionals.iter().map(|w| w.to_string()).collect();
+        }
     }
     // The command name and its flags as they were; every operand quoted, so
     // spaces and quotes inside a value survive the second parse.

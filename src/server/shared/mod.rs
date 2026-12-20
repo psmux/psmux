@@ -393,6 +393,27 @@ pub fn note_group_kill_on_connection(words: &[String]) {
     server::note_group_kill_on_connection(words);
 }
 
+/// A command an attached client sent (connection.rs, persistent connections
+/// only, write commands only), as its words: its server wide writes go to
+/// every other session of the shared server first, as the CLI's and a
+/// hook's do. Its first act is one thread-local read, false on every thread
+/// but a shared server's attached client connection, so outside the shared
+/// server it does nothing else.
+pub fn spread_connection_line(words: &[String]) {
+    if !server::connection_spreads() {
+        return;
+    }
+    server::spread_connection_line(&crate::command_alias::command_line(words));
+}
+
+/// Whether a shared server already answered this connection's AUTH with
+/// `OK` (#798 step 2b), clearing it: the protocol handler (connection.rs)
+/// then writes no second one. One thread-local read, false on every thread
+/// of a per session server.
+pub fn take_pre_acked() -> bool {
+    server::take_pre_acked()
+}
+
 /// The line the CLI's `kill-session` sends the session (main.rs): master's
 /// `kill-session` unless `-g` is given AND the switch says shared, when it is
 /// `kill-session -g` for the shared server to end the group. The flags are
