@@ -100,7 +100,8 @@ function Invoke-Raw {
         while ($true) { $l = $rd.ReadLine(); if ($null -eq $l) { break }; $acc.Add($l) }
         $res.ok = $true
         $res.lines = $acc.ToArray()
-    } catch { $res.err = "$_" } finally { $tcp.Close() }
+    } catch { $res.err = "$_"; Write-Info "raw connection error after $($acc.Count) line(s): $_" } finally { $tcp.Close() }
+    if ($res.ok -and $acc.Count -eq 0) { Write-Info "raw connection: EOF with no reply at all" }
     return $res
 }
 function OkCount($r) { @($r.lines | Where-Object { $_ -eq 'OK' }).Count }
