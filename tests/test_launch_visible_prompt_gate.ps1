@@ -44,6 +44,20 @@
 #     1.374, r27final4 1.437, r28final1 1.345, r28final2 1.418) and up to 1.57
 #     loaded, while this 32 CPU host stays at 1.19 to 1.36 since 2026-10-22
 #     (2026-12-19: 1.344). An extra process start there would be about 2.4.
+#     Where the cold overhead goes on a 4 vCPU VM (r29, PSMUX_STARTUP_TRACE
+#     against the probe's QPC clock, 12 traced launches): the new console and
+#     the client process reach main 70 to 80 ms after the launch (a bare pwsh
+#     pays the same console), the server process reaches main 47 to 55 ms
+#     after the client spawned it, and the pane's pwsh is in its
+#     pseudoconsole 15 to 25 ms later: about 90 ms of fixed process start.
+#     The pane shell then boots 40 to 100 ms slower than a bare pwsh (its
+#     pseudoconsole, and the one spare the pool trickles once the boot hold
+#     lets go; holding the pool to the prompt instead was A/B tested in r29
+#     and bought nothing measurable while the first new-window after the
+#     launch lost 150 ms). That fixed cost weighs more against a 320 ms bare
+#     pwsh on the VMs than against a 450 ms one on the host.
+#     The ratio is a difference of two timings at heart, so on a loaded
+#     machine a miss is a warning, like the warm < bare check.
 #
 # Isolation: a private PSMUX_DATA_DIR and per run -L namespaces, cleaned with
 # `kill-server -L` only. Every process it starts is closed by PID.
@@ -172,7 +186,8 @@ if ($null -eq $bare -or $null -eq $warm -or $null -eq $coldCmd) {
     $ratio = [math]::Round($coldCmd / $bare, 3)
     if (-not $PSBoundParameters.ContainsKey('ColdRatioMax') -and [Environment]::ProcessorCount -le 4) { $ColdRatioMax = $ColdRatioMaxSmall }
     if ($ratio -le $ColdRatioMax) { Write-Pass "cold new-session with a command / bare pwsh = $ratio (budget $ColdRatioMax)" }
-    else { Write-Fail "cold new-session with a command / bare pwsh = $ratio exceeds $ColdRatioMax" }
+    elseif ($quiet) { Write-Fail "cold new-session with a command / bare pwsh = $ratio exceeds $ColdRatioMax" }
+    else { Write-Warn "cold new-session with a command / bare pwsh = $ratio exceeds $ColdRatioMax on a loaded machine (two timings stretch apart under load)" }
 }
 
 $json = Write-PerfMetrics -Suite "test_launch_visible_prompt_gate" -Binary $Binary -FileStem "launch-visible-prompt" -Data ([ordered]@{
