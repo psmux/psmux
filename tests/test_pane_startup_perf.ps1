@@ -559,24 +559,33 @@ if ($null -eq $poolInfo) {
     # boot ([102, 106, 253, 36, 35]). Wait instead until the server has the
     # pane's shell plus five spare shells and none of them is still using CPU,
     # i.e. they sit at their prompts. Bounded, so a broken pool still fails below.
-    $minWait = [System.Diagnostics.Stopwatch]::StartNew()
-    Start-Sleep -Milliseconds 1500
     $serverPid = [int](((& $PSMUX display-message -p -t $poolSess '#{pid}' 2>&1) -join '').Trim())
-    $settled = $false
-    while (-not $settled -and $minWait.ElapsedMilliseconds -lt 30000) {
-        $procs = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name -EA SilentlyContinue)
-        $kids = @{}; foreach ($p in $procs) { if (-not $kids.ContainsKey([int]$p.ParentProcessId)) { $kids[[int]$p.ParentProcessId] = @() }; $kids[[int]$p.ParentProcessId] += $p }
-        $shells = @(); $queue = [System.Collections.Generic.Queue[int]]::new(); $queue.Enqueue($serverPid)
-        while ($queue.Count) { $id = $queue.Dequeue(); foreach ($c in @($kids[$id])) { if ($c) { $queue.Enqueue([int]$c.ProcessId); if ($c.Name -match '^(pwsh|powershell)\.exe$') { $shells += [int]$c.ProcessId } } } }
-        if ($shells.Count -ge 6) {
-            $cpu1 = @($shells | ForEach-Object { (Get-Process -Id $_ -EA SilentlyContinue).TotalProcessorTime.TotalMilliseconds })
-            Start-Sleep -Milliseconds 700
-            $cpu2 = @($shells | ForEach-Object { (Get-Process -Id $_ -EA SilentlyContinue).TotalProcessorTime.TotalMilliseconds })
-            $busy = 0; for ($j = 0; $j -lt $cpu1.Count; $j++) { if (($cpu2[$j] - $cpu1[$j]) -gt 15) { $busy++ } }
-            $settled = $busy -eq 0
-        } else { Start-Sleep -Milliseconds 300 }
+    $poolInfo = Wait-ServerReady -SessionName $poolSess -TimeoutSec 5
+    # Every sub check below starts from this state again (five spares at
+    # their prompts, nothing booting): the creations before it claimed spares,
+    # and a check that starts while their refills boot measures the refills.
+    function Wait-PoolSettled([string]$Label) {
+        $minWait = [System.Diagnostics.Stopwatch]::StartNew()
+        Start-Sleep -Milliseconds 1500
+        $settled = $false
+        while (-not $settled -and $minWait.ElapsedMilliseconds -lt 30000) {
+            $panes = @((Send-TcpOneShot -Info $poolInfo -Command "list-panes -s -t $poolSess -F '#{pane_id}'") -split "`n" | Where-Object { $_ -match '^%\d+' }).Count
+            if ($panes -lt 1) { $panes = 1 }
+            $procs = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name -EA SilentlyContinue)
+            $kids = @{}; foreach ($p in $procs) { if (-not $kids.ContainsKey([int]$p.ParentProcessId)) { $kids[[int]$p.ParentProcessId] = @() }; $kids[[int]$p.ParentProcessId] += $p }
+            $shells = @(); $queue = [System.Collections.Generic.Queue[int]]::new(); $queue.Enqueue($serverPid)
+            while ($queue.Count) { $id = $queue.Dequeue(); foreach ($c in @($kids[$id])) { if ($c) { $queue.Enqueue([int]$c.ProcessId); if ($c.Name -match '^(pwsh|powershell)\.exe$') { $shells += [int]$c.ProcessId } } } }
+            if ($shells.Count -ge ($panes + 5)) {
+                $cpu1 = @($shells | ForEach-Object { (Get-Process -Id $_ -EA SilentlyContinue).TotalProcessorTime.TotalMilliseconds })
+                Start-Sleep -Milliseconds 700
+                $cpu2 = @($shells | ForEach-Object { (Get-Process -Id $_ -EA SilentlyContinue).TotalProcessorTime.TotalMilliseconds })
+                $busy = 0; for ($j = 0; $j -lt $cpu1.Count; $j++) { if (($cpu2[$j] - $cpu1[$j]) -gt 15) { $busy++ } }
+                $settled = $busy -eq 0
+            } else { Start-Sleep -Milliseconds 300 }
+        }
+        Write-Host ("    pool settled before {0}: {1} after {2} ms" -f $Label, $settled, $minWait.ElapsedMilliseconds) -ForegroundColor DarkGray
     }
-    Write-Host ("    pool settled: {0} after {1} ms" -f $settled, $minWait.ElapsedMilliseconds) -ForegroundColor DarkGray
+    Wait-PoolSettled "new-window (TCP)"
 
     # The pool contract is a SERVER property: a claim of a ready spare puts
     # a prompt on screen at once. So the creations in this test are sent over
@@ -591,7 +600,6 @@ if ($null -eq $poolInfo) {
     # That process cost is real for a script that runs psmux commands back to
     # back, so it is measured on its own right after: "CLI right after a
     # creation", recorded in the JSON and judged on its median.
-    $poolInfo = Wait-ServerReady -SessionName $poolSess -TimeoutSec 5
     $poolWin = @(); $poolCliAfter = @()
     for ($i = 0; $i -lt 5; $i++) {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -604,7 +612,7 @@ if ($null -eq $poolInfo) {
     # The same, through the CLI the way a user types it, and the next CLI
     # command straight after the prompt (what a script pays while the claim's
     # refill boots).
-    Start-Sleep -Milliseconds 3000
+    Wait-PoolSettled "CLI new-window"
     $poolCliWin = @()
     for ($i = 0; $i -lt 5; $i++) {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -624,7 +632,7 @@ if ($null -eq $poolInfo) {
     if ($poolCliAfter.Count -ge 3 -and $afterMed -le 150) { Write-Pass "CLI command right after a creation median ${afterMed}ms <= 150ms" }
     else { Write-Fail "CLI command right after a creation median ${afterMed}ms exceeds 150ms  [$($poolCliAfter -join ', ')]" }
 
-    Start-Sleep -Milliseconds 3000
+    Wait-PoolSettled "splits"
     & $PSMUX select-window -t "${poolSess}:0" 2>&1 | Out-Null
     Start-Sleep -Milliseconds 300
     $poolSplitV = @(); $poolSplitH = @()
@@ -644,7 +652,7 @@ if ($null -eq $poolInfo) {
     # A burst: five commands with no waiting in between. With five settled
     # spares every one is a transplant, so the last prompt must be up promptly
     # after the last command was sent, not a shell startup later.
-    Start-Sleep -Milliseconds 3000
+    Wait-PoolSettled "burst"
     $swPB = [System.Diagnostics.Stopwatch]::StartNew()
     for ($i = 0; $i -lt 5; $i++) { & $PSMUX new-window -t $poolSess 2>&1 | Out-Null }
     $pbSent = $swPB.ElapsedMilliseconds
