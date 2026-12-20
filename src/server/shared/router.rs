@@ -484,6 +484,18 @@ pub fn without_target(command: &str) -> String {
         }
         i += if skip_next { 2 } else { 1 };
     }
+    // psmux's `set <name> <value> -t <target>` (cli::parse_set_option_args):
+    // a target after the operands is a target too. Kept, it reached every
+    // other session as part of the write, whose handler forwards a `set`
+    // naming another session there (ForwardToOtherSession), so `set -ga
+    // @k y -t B:` ran once more in B for every other session.
+    if matches!(name.as_str(), "set-option" | "set" | "set-window-option" | "setw") {
+        let refs: Vec<&str> = operands.iter().map(String::as_str).collect();
+        let parsed = crate::cli::parse_set_option_args(&refs);
+        if parsed.target.is_some() {
+            operands = parsed.positionals.iter().map(|w| w.to_string()).collect();
+        }
+    }
     // The command name and its flags as they were; every operand quoted, so
     // spaces and quotes inside a value survive the second parse.
     let mut text = out.join(" ");

@@ -165,6 +165,13 @@ fn a_global_write_loses_its_target_for_the_other_sessions() {
     assert_eq!(router::without_target("set-hook -g after-new-window 'display x'"), "set-hook -g \"after-new-window\" \"display x\"");
     // Words after the options are kept, even one that looks like -t.
     assert_eq!(router::without_target("set -g @x -t"), "set -g \"@x\" \"-t\"");
+    // A target after the operands (psmux's `<name> <value> -t <target>`) goes
+    // too: kept, the write was forwarded to B again from every session (r29).
+    assert_eq!(router::without_target("set -ga @tagged y -t B:"), "set -ga \"@tagged\" \"y\"");
+    assert_eq!(router::without_target("setw -g @w v -t B:1"), "setw -g \"@w\" \"v\"");
+    // After `--` it is the value's.
+    assert_eq!(router::without_target("set -g -- @x -t B:"), "set -g -- \"@x\" \"-t\" \"B:\"");
+    assert_eq!(router::global_writes("set -ga @tagged y -t B:"), vec!["set -ga \"@tagged\" \"y\"".to_string()]);
     // Not an option, hook or environment command: unchanged.
     assert_eq!(router::without_target("bind -T root x kill-pane"), "bind -T root x kill-pane");
 }
