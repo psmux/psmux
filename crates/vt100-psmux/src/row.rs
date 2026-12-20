@@ -21,7 +21,19 @@ pub struct Row {
     cells: Vec<crate::Cell>,
     cols: u16,
     wrapped: bool,
+    /// The shell's OSC 133 marks on this line, [`PROMPT_START`] and
+    /// [`OUTPUT_START`], tmux's `GRID_LINE_START_PROMPT` and
+    /// `GRID_LINE_START_OUTPUT` line flags (tmux.h:815-818 at tag 3.8). The
+    /// byte fits in the padding after `wrapped`, so a row is no bigger.
+    marks: u8,
 }
+
+/// A shell prompt starts on this line (OSC 133 `A`, `N`, or `P` without
+/// `k=s`), what `next-prompt` and `previous-prompt` look for.
+pub const PROMPT_START: u8 = 0b01;
+/// A command's output starts on this line (OSC 133 `C`), what
+/// `next-prompt -o` and `previous-prompt -o` look for.
+pub const OUTPUT_START: u8 = 0b10;
 
 impl Row {
     pub fn new(cols: u16) -> Self {
@@ -29,6 +41,7 @@ impl Row {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             cols,
             wrapped: false,
+            marks: 0,
         }
     }
 
@@ -39,7 +52,25 @@ impl Row {
             cells: vec![cell; usize::from(cols)],
             cols,
             wrapped: false,
+            marks: 0,
         }
+    }
+
+    /// Add OSC 133 marks to this line, as `input_osc_133` adds line flags
+    /// (input.c:3266-3337 at tag 3.8).
+    pub fn mark(&mut self, marks: u8) {
+        self.marks |= marks;
+    }
+
+    pub fn marks(&self) -> u8 {
+        self.marks
+    }
+
+    /// Put back marks saved before a [`Row::clear`], for an erase that
+    /// keeps them (`screen_write_clearline`, screen-write.c:1617-1650 at
+    /// tag 3.8).
+    pub fn set_marks(&mut self, marks: u8) {
+        self.marks = marks;
     }
 
     fn cols(&self) -> u16 {
@@ -105,6 +136,10 @@ impl Row {
             }
         }
         self.wrapped = false;
+        // A line cleared whole loses its marks, as tmux's `grid_clear_lines`
+        // empties the line flags (grid.c:764-783 at tag 3.8). An erase that
+        // keeps them puts them back with `set_marks`.
+        self.marks = 0;
     }
 
     /// True when every cell on this row holds no glyph.  Used by the

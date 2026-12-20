@@ -1454,6 +1454,8 @@ tmux), and `unbind-key -a -T copy-mode-vi` takes all of them.
 | `history-bottom` | Move to the live bottom of the scrollback |
 | `next-paragraph` | Move to the next blank line |
 | `previous-paragraph` | Move to the previous blank line |
+| `next-prompt [-o]` | Move to the next shell prompt, or with `-o` to the start of the next command's output (needs OSC 133 marks, see [Shell Prompts](keybindings.md#shell-prompts)) |
+| `previous-prompt [-o]` | Move to the previous shell prompt, or with `-o` to the start of the previous command's output |
 | `next-matching-bracket` | Jump to the matching bracket |
 
 ### Scrolling

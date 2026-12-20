@@ -695,6 +695,13 @@ impl Grid {
         }
 
         self.erase_row_forward(attrs);
+        // From the first column the cursor's line is cleared whole, which
+        // drops its marks in tmux (`screen_write_clearendofscreen` clears the
+        // full width through `grid_clear_lines`, screen-write.c:1945-1946
+        // and grid.c:733-736 at tag 3.8).
+        if pos.col == 0 {
+            self.current_row_mut().set_marks(0);
+        }
     }
 
     pub fn erase_all_backward(&mut self, attrs: crate::attrs::Attrs) {
@@ -704,10 +711,51 @@ impl Grid {
         }
 
         self.erase_row_backward(attrs);
+        // The same for the cursor's line cleared up to the last column
+        // (`screen_write_clearstartofscreen`, screen-write.c:2019-2022).
+        if pos.col >= self.size.cols.saturating_sub(1) {
+            self.current_row_mut().set_marks(0);
+        }
     }
 
+    /// Erase the cursor's line, keeping its OSC 133 marks as tmux's
+    /// `screen_write_clearline` does (screen-write.c:1617-1650 at tag 3.8):
+    /// a shell that redraws its prompt line with `CSI 2 K` keeps the line
+    /// marked as a prompt.
     pub fn erase_row(&mut self, attrs: crate::attrs::Attrs) {
-        self.current_row_mut().clear(attrs);
+        let row = self.current_row_mut();
+        let marks = row.marks();
+        row.clear(attrs);
+        row.set_marks(marks);
+    }
+
+    /// Add OSC 133 marks to the cursor's line (`input_osc_133`, input.c:3266
+    /// to :3337 at tag 3.8, marks the line at `s->cy`).
+    pub fn mark_cursor_row(&mut self, marks: u8) {
+        self.current_row_mut().mark(marks);
+    }
+
+    /// The nearest line after `line` (`down`) or before it holding one of
+    /// `marks`, counting lines from the oldest one in the history. tmux's
+    /// `window_copy_cursor_prompt` walks the same way, one line at a time,
+    /// and stops at the first or last line (window-copy.c:6861-6907 at tag
+    /// 3.8). The walk is at most the history plus the screen.
+    pub fn marked_line(&self, line: usize, down: bool, marks: u8) -> Option<usize> {
+        let history = self.scrollback.len();
+        let total = history + self.rows.len();
+        let has = |l: usize| {
+            let row = if l < history {
+                &*self.scrollback[l]
+            } else {
+                &self.rows[l - history]
+            };
+            row.marks() & marks != 0
+        };
+        if down {
+            (line.saturating_add(1)..total).find(|&l| has(l))
+        } else {
+            (0..line.min(total)).rev().find(|&l| has(l))
+        }
     }
 
     pub fn erase_row_forward(&mut self, attrs: crate::attrs::Attrs) {
