@@ -162,6 +162,10 @@ name = "private_modes"
 path = "tests/private_modes.rs"
 
 [[test]]
+name = "theme_updates"
+path = "tests/theme_updates.rs"
+
+[[test]]
 name = "scroll_on_clear"
 path = "tests/scroll_on_clear.rs"
 

@@ -412,6 +412,21 @@ Three differences:
 
 A program's colour is read as for the cursor colour, so X11 names are ignored.
 
+### Light or Dark (CSI ? 996 n and mode 2031)
+
+`ESC [ ? 996 n` asks whether the pane is dark or light, and the answer is `ESC [ ? 997 ; 1 n` for dark or `ESC [ ? 997 ; 2 n` for light. A program that writes `ESC [ ? 2031 h` is sent the same report each time the pane turns from one to the other, until it writes `ESC [ ? 2031 l`. psmux decides as tmux's `window_pane_get_theme` does:
+
+1. The light or dark the outer terminal reported, when the client's terminal answers `ESC [ ? 996 n` itself. Windows Terminal, WezTerm and Alacritty do not, measured, so this step rarely applies on Windows.
+2. The pane's default background (see [Default Colours](#default-colours-osc-10-and-osc-11)): the window styles' and the program's `ESC ] 11`.
+3. The outer terminal's background, which the client reports.
+
+A background is light when its red, green and blue add up to more than 382, as tmux's `colour_totheme` reads it. A report goes out when `window-style` or `window-active-style` gives the pane a new background, when its program sets or resets its own with `ESC ] 11` or `ESC ] 111`, and when a client reports new colours for the outer terminal, each only if the answer changed since the program was last told. Turning the mode on tells nothing until then, and an answer to `ESC [ ? 996 n` counts as told, as in tmux.
+
+Two differences:
+
+- tmux has no answer when nothing is known about the outer terminal, as with no client attached, and then stays silent. psmux answers from the Campbell colours, so dark, as it answers `ESC ] 10 ; ?` and `ESC ] 11 ; ?` (issue #473).
+- With a `window-active-style` background, a pane that becomes active or stops being active is told. tmux marks a pane for this only for `select-pane -m`, `-M` and `-P` and for a new pane's `split-window -s`, so it does not tell, although its answer to `ESC [ ? 996 n` changes too.
+
 ### Git Revision in `psmux -V`
 
 `psmux -V` reports the commit the binary was built from. `git` is the preferred source, and when it is unavailable the build falls back, in order, to `.cargo_vcs_info.json` (present in every crates.io tarball), to the cargo git checkout directory name (`cargo install --git` checks a revision out into a directory named after its short hash), and finally to a `PSMUX_GIT_SHA` environment variable that release tooling can set (#647):
@@ -502,7 +517,7 @@ The reply differs from tmux's in one place. tmux writes `DCS 1 $ r SP q n SP q S
 | 12 (cursor blink) | the blink of the shape the program set with DECSCUSR, or of `CSI ? 12 h` and `l`; with neither, the blink of `cursor-style` (1 for the `blinking-` styles) |
 | 1004 (focus reporting) | whether the program turned it on (see below) |
 | 2026 (synchronized output) | 1 while an update is open, else 2. psmux reads it once for each read of the pane's output, so this one is answered as it stands at the end of the read |
-| 2031 (theme updates) | 0, where tmux answers 1 or 2, because psmux sends no theme change notification |
+| 2031 (theme updates) | 1 or 2 (see [Light or Dark](#light-or-dark-csi--996-n-and-mode-2031)) |
 | ANSI 4 (IRM) | 1 or 2 |
 
 The console host under a pane turns focus reporting on for itself, in the same output as the program's: beside its `CSI ? 9001 h` when the pane starts and after RIS, and with OpenConsole right after the program turns the mode off. psmux does not count a `CSI ? 1004 h` written there, so the answer is the program's. A program that writes `CSI ? 9001 h` itself right after its `CSI ? 1004 h`, with no other `CSI ? ...` between, is taken for the host.

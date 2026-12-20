@@ -35,7 +35,8 @@ pub(crate) fn csi_query(
         // none (INPUT_CSI_XDA, input.c:1884 in tmux 3.8): `CSI > 1 q` is not
         // a version request.
         ('q', [b'>'], 0) => Some(TerminalQuery::Xtversion),
-        ('n', [b'?'], 996) => Some(TerminalQuery::ColourScheme),
+        // The live parser puts in the background (`Screen::decrqm`).
+        ('n', [b'?'], 996) => Some(TerminalQuery::ColourScheme { background: None }),
         // XTSMGRAPHICS, which tmux answers whatever it holds, unless it has
         // more than three parameters (input_csi_dispatch_sm_graphics,
         // input.c:2103 in tmux 3.8).
