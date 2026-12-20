@@ -29,8 +29,17 @@
 # PSMUX_TEST_BIN or PSMUX_EXE picks the binary (defaults to
 # target\release\psmux.exe).
 
-. "$PSScriptRoot\helpers\stop_own_tree.ps1"
 $ErrorActionPreference = "Continue"
+# Stop-OwnTree stops the attached client this suite starts. A copy of the
+# suite run without tests\helpers beside it (a VM payload of the .ps1 alone)
+# used to fail half way, at the first cleanup, and leave that client running.
+$StopOwnTree = Join-Path $PSScriptRoot 'helpers\stop_own_tree.ps1'
+if (-not (Test-Path $StopOwnTree)) {
+    Write-Host "  [FAIL] $StopOwnTree not found: run the suite from tests\ or copy tests\helpers beside it" -ForegroundColor Red
+    Write-Host "`n=== Results: 0 passed, 1 failed ===" -ForegroundColor Cyan
+    exit 1
+}
+. $StopOwnTree
 $PSMUX = if ($env:PSMUX_TEST_BIN) { $env:PSMUX_TEST_BIN } else { $env:PSMUX_EXE }
 $ConptyDir = if ($env:PSMUX_TEST_CONPTY_DIR) { $env:PSMUX_TEST_CONPTY_DIR } elseif ($env:PSMUX_CONPTY_DIR_FOR_TEST) { $env:PSMUX_CONPTY_DIR_FOR_TEST } else { '' }
 foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'PSMUX_*' -and $_.Name -ne 'PSMUX_SERVER_MODE' -or $_.Name -like 'TMUX*' } | ForEach-Object Name)) {
