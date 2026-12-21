@@ -85,6 +85,7 @@ mod pane_theme;
 mod pane_style;
 mod pane_look;
 mod clipboard_read;
+mod shell_events;
 mod clock_style;
 mod conpty_host;
 mod claude_compat;

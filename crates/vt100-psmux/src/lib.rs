@@ -67,6 +67,7 @@ mod program_status;
 mod queries;
 mod row;
 mod screen;
+mod shell_command;
 mod term;
 pub mod width;
 
@@ -83,6 +84,7 @@ pub use perform::{
 };
 pub use queries::{QueryDetector, MAX_PENDING_QUERIES};
 pub use program_status::{ProgramKind, ProgramRecord, ProgramState, ProgramStatus, ProgramStatuses, TerminalQuery, PROGRAM_STATUS_REPLY};
+pub use shell_command::{ShellCommand, ShellEvent, MAX_SHELL_EVENTS};
 pub use screen::{extended_keys_option, set_extended_keys_option, xtmodkeys_off_mode, xtmodkeys_set_mode, MouseProtocolEncoding, MouseProtocolMode, Screen, StyleColour};
 pub use width::{
     char_width, clear_codepoint_widths, has_overrides, parse_entry as parse_codepoint_width_entry,

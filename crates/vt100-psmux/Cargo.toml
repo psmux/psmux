@@ -251,3 +251,7 @@ path = "tests/clear_history.rs"
 [[test]]
 name = "prompt_marks"
 path = "tests/prompt_marks.rs"
+
+[[test]]
+name = "shell_command"
+path = "tests/shell_command.rs"
