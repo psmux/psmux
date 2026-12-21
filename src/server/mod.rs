@@ -7871,10 +7871,6 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         }
                     }
                 }
-                CtrlReq::SetSessionGroup(group_name) => {
-                    app.session_group = Some(group_name);
-                    state_dirty = true;
-                }
                 CtrlReq::FindWindow(resp, pattern) => {
                     let mut output = String::new();
                     for (i, win) in app.windows.iter().enumerate() {

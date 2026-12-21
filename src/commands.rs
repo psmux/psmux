@@ -5005,11 +5005,14 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             let mut start_dir: Option<String> = None;
             let mut env_vars: Vec<(String, String)> = Vec::new();
             let mut initial_command: Option<String> = None;
+            // `-t`: the session to group with (cmd-new-session.c:142).
+            let mut group_target: Option<String> = None;
             {
                 let mut i = 1;
                 while i < parts.len() {
                     match parts[i] {
                         "-s" => { i += 1; if i < parts.len() { session_name = Some(parts[i].trim_matches('"').to_string()); } }
+                        "-t" => { i += 1; if i < parts.len() { group_target = Some(parts[i].trim_matches('"').to_string()); } }
                         "-n" => { i += 1; if i < parts.len() { window_name = Some(parts[i].trim_matches('"').to_string()); } }
                         "-c" => { i += 1; if i < parts.len() { start_dir = Some(parts[i].trim_matches('"').to_string()); } }
                         "-e" => {
@@ -5024,7 +5027,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                         }
                         "-d" => { detached = true; }
                         "-A" | "-D" | "-E" | "-P" | "-X" => { /* compatibility flags, ignored */ }
-                        "-F" | "-f" | "-t" | "-x" | "-y" => { i += 1; /* skip value */ }
+                        "-F" | "-f" | "-x" | "-y" => { i += 1; /* skip value */ }
                         other => {
                             // Positional arg: initial shell command (issue #229)
                             if !other.starts_with('-') {
@@ -5085,10 +5088,23 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                 return Ok(());
             }
 
-            // Try to claim a warm server first (fast path)
+            // The group, decided as the CLI decides it. A target that is this
+            // server is read from its own state: this is the loop thread,
+            // which cannot answer a query of its own.
+            let own_base = app.port_file_base();
+            let group_join = group_target.as_deref().map(|target| {
+                crate::session_group::resolve(
+                    app.socket_name.as_deref(),
+                    target,
+                    Some((own_base.as_str(), app.session_group.as_deref())),
+                )
+            });
+
+            // Try to claim a warm server first (fast path). A claim carries
+            // no group, so a grouped session starts a server of its own.
             let warm_disabled = std::env::var("PSMUX_NO_WARM").map(|v| v == "1" || v == "true").unwrap_or(false)
                 || crate::config::is_warm_disabled_by_config();
-            let claimed_warm = if !warm_disabled && initial_command.is_none() && start_dir.is_none() && env_vars.is_empty() {
+            let claimed_warm = if group_join.is_none() && !warm_disabled && initial_command.is_none() && start_dir.is_none() && env_vars.is_empty() {
                 let warm_base = if let Some(ref sn) = app.socket_name {
                     format!("{}____warm__", sn)
                 } else {
@@ -5185,6 +5201,10 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                     server_args.push("-e".into());
                     server_args.push(format!("{}={}", k, v));
                 }
+                if let Some(ref join) = group_join {
+                    server_args.push("-g".into());
+                    server_args.push(join.group.clone());
+                }
                 #[cfg(windows)]
                 { let _ = crate::platform::spawn_server_hidden(&exe, &server_args); }
                 #[cfg(not(windows))]
@@ -5207,6 +5227,14 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             }
 
             if std::path::Path::new(&port_path).exists() {
+                // The target session joins the group with it.
+                if let Some((group, base)) = group_join.as_ref().and_then(|j| j.mark.as_ref().map(|b| (j.group.as_str(), b.as_str()))) {
+                    if base == own_base {
+                        app.session_group = Some(group.to_string());
+                    } else {
+                        crate::session_group::mark(base, group);
+                    }
+                }
                 if !detached {
                     // Switch to the new session
                     if let Some(port) = app.control_port {

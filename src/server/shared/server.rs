@@ -1799,7 +1799,10 @@ fn enter(s: &mut Session, ids: &ServerIds, ns: &Option<String>) {
     if let Some(ref d) = s.cwd {
         let _ = std::env::set_current_dir(d);
     }
-    crate::types::set_shared_host_colors(s.app.host_colors.clone());
+    // Not set_shared_host_colors: entering a session changes no pane's light
+    // or dark (each session's own pass looks with its own colours,
+    // pane_theme::send_updates), and its wake made every pass start the next.
+    crate::types::point_shared_host_colors(s.app.host_colors.clone());
     super::cursor_env::enter(&s.lp.cursor_env);
 }
 

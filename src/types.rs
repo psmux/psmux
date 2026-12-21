@@ -5046,8 +5046,6 @@ pub enum CtrlReq {
         target: Option<String>,
         resp: mpsc::Sender<Result<(), String>>,
     },
-    /// Set session group (used by new-session -t)
-    SetSessionGroup(String),
     FindWindow(mpsc::Sender<String>, String),
     /// Extract a pane and start I/O forwarding for cross-session transfer.
     /// Fields: the source window and pane (None: the active one; a window
@@ -5602,10 +5600,20 @@ pub fn shared_host_colors() -> HostColors {
 
 /// Publish the latest client-reported host colors for reader threads.
 pub fn set_shared_host_colors(hc: Option<HostColors>) {
-    if let Ok(mut g) = HOST_COLORS_SHARED.lock() { *g = hc; }
+    point_shared_host_colors(hc);
     // A pane with no background of its own takes its light or dark from
     // these, so a program that asked for reports may be due one.
     crate::pane_theme::request_check();
+}
+
+/// Point the reader threads at these host colors without asking the loop to
+/// look at the panes: the shared server (#798) re-points them at the session
+/// it enters before every request and upkeep pass, which reports nothing new.
+/// Through `set_shared_host_colors` that wake started the next pass at once,
+/// so the shared loop never slept while a frame receiver (any persistent
+/// connection) was open: one core spun for as long as it stayed open.
+pub fn point_shared_host_colors(hc: Option<HostColors>) {
+    if let Ok(mut g) = HOST_COLORS_SHARED.lock() { *g = hc; }
 }
 
 /// Issue #473: the host terminal's colors, as reported by an attached client

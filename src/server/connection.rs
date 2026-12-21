@@ -4088,6 +4088,14 @@ if set_option_command {
         i += 1;
     }
 }
+// new-session's own -t is the session to group with (cmd-new-session.c:142),
+// kept here before the outer target is cut from the line.
+let new_session_group: Option<String> = if matches!(cmd, "new-session" | "new") {
+    let scan_end = crate::cli::outer_target_scan_end(cmd, &args).min(args.len());
+    args[..scan_end].windows(2).find(|w| w[0] == "-t").map(|w| w[1].to_string())
+} else {
+    None
+};
 let args = if set_option_command {
     args
 } else {
@@ -7638,10 +7646,6 @@ match cmd {
                 }
             }
             if !persistent && pending_chain.is_empty() { break; }
-        } else
-        // new-session -t target: set session group on this server
-        if let Some(target) = args.windows(2).find(|w| w[0] == "-t").map(|w| w[1].to_string()) {
-            let _ = tx.send(CtrlReq::SetSessionGroup(target));
         } else if from_startup_config && namespace_has_other_live_session() {
             // tmux runs its config once, when the server starts, so a config
             // `new-session` makes its session once (cfg.c:71 to :92). Each
@@ -7722,7 +7726,14 @@ match cmd {
                 // stops only at one that fails (cmd-queue.c cmdq_next and
                 // cmdq_remove_group); a failure here is an `ERROR:` reply,
                 // which clears the list at the top of the loop.
-                let out = run_cli_new_session(&args, from_source_job);
+                // The CLI decides the group and marks the target
+                // (crate::session_group).
+                let mut cli_args: Vec<&str> = args.to_vec();
+                if let Some(ref group_target) = new_session_group {
+                    cli_args.push("-t");
+                    cli_args.push(group_target);
+                }
+                let out = run_cli_new_session(&cli_args, from_source_job);
                 let out = one_shot_new_session_reply(out, in_command_list);
                 if !out.is_empty() {
                     let _ = write!(write_stream, "{}", out);
@@ -7790,6 +7801,16 @@ match cmd {
                     server_args.push("-L".into());
                     server_args.push(n.clone());
                 }
+                // `-t`: the group, decided as the CLI decides it. This runs on
+                // a connection thread, so the loop answers a target that is
+                // this server itself.
+                let group_join = new_session_group
+                    .as_deref()
+                    .map(|target| crate::session_group::resolve(ns.as_deref(), target, None));
+                if let Some(ref join) = group_join {
+                    server_args.push("-g".into());
+                    server_args.push(join.group.clone());
+                }
                 if from_source_job {
                     server_args.push(crate::config::CONFIG_SESSION_ARG.into());
                 }
@@ -7840,6 +7861,9 @@ match cmd {
                 }
 
                 if std::path::Path::new(&port_path).exists() {
+                    if let Some((group, base)) = group_join.as_ref().and_then(|j| j.mark.as_ref().map(|b| (j.group.as_str(), b.as_str()))) {
+                        crate::session_group::mark(base, group);
+                    }
                     if !detached && !from_startup_config {
                         // In-process follow-up to a new-session: nobody is waiting
                         // on a switch result here, the reply for this command has
