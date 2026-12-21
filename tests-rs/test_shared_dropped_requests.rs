@@ -106,8 +106,9 @@ fn a_request_still_not_run_says_so_on_its_session_only() {
     let mut ids = ServerIds::new();
     let mut a = session("A");
     let mut b = session("B");
-    send(&mut a, &mut ids, &ns, CtrlReq::SetSessionGroup("B".into()));
-    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: new-session -t"),
+    let (tx, _rx) = std::sync::mpsc::channel();
+    send(&mut a, &mut ids, &ns, CtrlReq::ShowWindowOptions(tx));
+    assert_eq!(status(&a.app).as_deref(), Some("not supported in shared server mode yet: show-window-options"),
         "BUG: a refused request vanished without a word");
     assert_eq!(status(&b.app), None, "B is not told");
 }
