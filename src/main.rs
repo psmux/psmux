@@ -7,6 +7,7 @@ mod terminal_features;
 mod platform;
 mod cli;
 mod session;
+mod session_group;
 mod tree;
 mod choose_tree;
 mod chooser_prompt;
@@ -1288,6 +1289,13 @@ fn process_target_position(args: &[String], command_index: usize) -> Option<usiz
     }
 
     let command = &args[command_index];
+    // new-session's own -t names the session to group with
+    // (cmd-new-session.c:142-160), which need not exist, not where to send
+    // the command. Taken as the routing target, it was also cut from the
+    // line, so the new session never joined a group.
+    if matches!(command.as_str(), "new-session" | "new") {
+        return None;
+    }
     let command_args = &args[command_index + 1..];
     let scan_end = crate::cli::outer_target_scan_end(command, command_args);
     command_args[..scan_end]
@@ -1318,6 +1326,31 @@ mod process_command_arg_tests {
         ]);
         let command = process_command_index(&args).unwrap();
         assert_eq!(process_target_position(&args, command), Some(2));
+    }
+
+    #[test]
+    fn new_session_own_target_is_the_group_not_the_route() {
+        // `new-session -t a` groups with a (cmd-new-session.c:142-160): it
+        // must not route the client, so it is not cut from the line either.
+        for command in ["new-session", "new"] {
+            let args = strings(&["psmux", "-L", "grp", command, "-d", "-s", "b", "-t", "a"]);
+            let index = process_command_index(&args).unwrap();
+            assert_eq!(process_target_position(&args, index), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_target_before_new_session_still_routes() {
+        let args = strings(&["psmux", "-t", "outer", "new-session", "-d", "-s", "b"]);
+        let index = process_command_index(&args).unwrap();
+        assert_eq!(process_target_position(&args, index), Some(1));
+    }
+
+    #[test]
+    fn other_commands_keep_their_own_target_route() {
+        let args = strings(&["psmux", "new-window", "-d", "-t", "a"]);
+        let index = process_command_index(&args).unwrap();
+        assert_eq!(process_target_position(&args, index), Some(3));
     }
 
     #[test]
@@ -2922,8 +2955,16 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     }
                 }
                 
+                // `-t`: the group the new session joins, and the target
+                // session when it joins with it (crate::session_group).
+                let remote_attach = env::var("PSMUX_REMOTE_ATTACH").ok().as_deref() == Some("1");
+                let group_join = group_target
+                    .as_deref()
+                    .filter(|_| !remote_attach)
+                    .map(|target| crate::session_group::resolve(l_socket_name.as_deref(), target, None));
+
                 // If -A attached to an existing session, skip server creation
-                if env::var("PSMUX_REMOTE_ATTACH").ok().as_deref() == Some("1") {
+                if remote_attach {
                     // Already set up for attach — skip server spawn
                 } else {
                 // Fast path: try to claim a pre-spawned warm server.
@@ -2961,7 +3002,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                         l_socket_name.as_deref(),
                         env::var(crate::session::ROUTE_WARM_ENV).ok().as_deref(),
                     );
-                let claimed_warm = if held_claim || (!warm_disabled && !has_custom_config && !config_session && initial_cmd.is_none() && raw_cmd_args.is_none() && start_dir.is_none() && env_vars.is_empty() && init_width.is_none() && init_height.is_none()) {
+                // A claim carries no group (`claim-session` has no field for it), so
+                // a grouped session starts a server of its own with `-g`.
+                let claimed_warm = if held_claim || (group_join.is_none() && !warm_disabled && !has_custom_config && !config_session && initial_cmd.is_none() && raw_cmd_args.is_none() && start_dir.is_none() && env_vars.is_empty() && init_width.is_none() && init_height.is_none()) {
                     let warm_base = if let Some(ref l) = l_socket_name {
                         format!("{}____warm__", l)
                     } else {
@@ -3156,10 +3199,10 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     server_args.push("-y".into());
                     server_args.push(h.to_string());
                 }
-                // Pass session group target to server
-                if let Some(ref gt) = group_target {
+                // Pass session group to server
+                if let Some(ref join) = group_join {
                     server_args.push("-g".into());
-                    server_args.push(gt.clone());
+                    server_args.push(join.group.clone());
                 }
                 // Pass -e environment variables to server
                 for (k, v) in &env_vars {
@@ -3339,6 +3382,11 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // ignored (issue #370 follow-up). Printed before attaching so it
                 // is visible in the terminal / scrollback.
                 surface_config_warnings(attempt_start_epoch, detached);
+
+                // The target session joins the group with it.
+                if let Some((group, base)) = group_join.as_ref().and_then(|j| j.mark.as_ref().map(|b| (j.group.as_str(), b.as_str()))) {
+                    crate::session_group::mark(base, group);
+                }
 
                 // A held claim (#734) took the standby whatever the flags were;
                 // what the claim itself could not carry is applied now, so the
