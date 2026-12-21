@@ -185,7 +185,7 @@ function Get-LiveJobs {
     if (-not (Test-Path $d)) { return $out }
     foreach ($f in Get-ChildItem $d -Filter '*.json' -ErrorAction SilentlyContinue) {
         try { $j = (Read-Shared $f.FullName) | ConvertFrom-Json } catch { continue }
-        $alive = [bool](Get-Process -Id $j.pid -ErrorAction SilentlyContinue)
+        $alive = [bool]($j.pid -and (Get-Process -Id $j.pid -ErrorAction SilentlyContinue))
         # A dead job's file stays 15 minutes so its end is visible, then goes.
         if (-not $alive -and $f.LastWriteTime -lt (Get-Date).AddMinutes(-15)) { Remove-Item $f.FullName -ErrorAction SilentlyContinue; continue }
         $out += [pscustomobject]@{ Name = $j.job; VM = $j.vm; Since = $(try { [datetime]$j.since } catch { $null }); What = $j.what; Updated = $(try { [datetime]$j.updated } catch { $null }); Progress = $j.progress; Live = $true; Alive = $alive }
