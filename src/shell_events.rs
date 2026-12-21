@@ -64,6 +64,15 @@ pub(crate) fn run_hook(app: &mut AppState, pane_id: usize, hook: &str) -> bool {
     if !app.hooks.contains_key(hook) || !crate::clipboard_read::has_pane(app, pane_id) {
         return false;
     }
+    // The window holding the marking pane keeps its own active pane: the
+    // temporary focus below makes the marking pane active there, and
+    // restore_temp_focus puts back only the current window's, so a mark in
+    // a pane of another window would otherwise become that window's active
+    // pane. tmux runs the hook with the pane as target and changes no focus.
+    let owner = app.windows.iter().find_map(|w| {
+        crate::tree::find_path_by_id(&w.root, pane_id)?;
+        Some((w.id, crate::tree::get_active_pane_id(&w.root, &w.active_path)?))
+    });
     let target = TempTarget { pane: Some(pane_id), pane_is_id: true, ..Default::default() };
     let mut saved = None;
     let ran = crate::server::temp_target::apply_temp_target(app, &mut saved, &target).is_ok();
@@ -71,6 +80,13 @@ pub(crate) fn run_hook(app: &mut AppState, pane_id: usize, hook: &str) -> bool {
         crate::commands::fire_hooks(app, hook);
     }
     crate::server::temp_target::restore_temp_focus(app, &mut saved);
+    if let Some((wid, was_active)) = owner {
+        if let Some(w) = app.windows.iter_mut().find(|w| w.id == wid) {
+            if let Some(path) = crate::tree::find_path_by_id(&w.root, was_active) {
+                w.active_path = path;
+            }
+        }
+    }
     ran
 }
 
