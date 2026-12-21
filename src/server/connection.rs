@@ -2641,6 +2641,9 @@ fn nohooks_sender(tx: mpsc::Sender<CtrlReq>) -> mpsc::Sender<CtrlReq> {
     }
 }
 
+/// The read deadline for a connection's first line after its `OK`.
+pub(crate) const FIRST_COMMAND_WAIT: Duration = Duration::from_secs(30);
+
 /// Handle a single TCP connection from a client.
 /// Parses auth, optional TARGET/PERSISTENT flags, then dispatches commands
 /// to the main server event loop via the `tx` channel.
@@ -2709,9 +2712,13 @@ if !crate::server::shared::take_pre_acked() {
     let _ = write_stream.flush();
 }
 
-// Use a reasonable timeout for the first command after AUTH.
-// Clients may have a small delay between AUTH and the actual command.
-let _ = r.get_ref().set_read_timeout(Some(Duration::from_millis(2000)));
+// How long a client that waited for the OK above may take to send its first
+// command. It was 2 s, and a raw client that read the OK and paused longer (a
+// script on a loaded machine, a VM paging back in) had its connection closed
+// with no reply at all, its command unread. tmux never drops a client for
+// being slow to send its command; the bound only reclaims the thread of a
+// client that authenticated and went silent.
+let _ = r.get_ref().set_read_timeout(Some(FIRST_COMMAND_WAIT));
 
 // Check for PERSISTENT flag and optional TARGET line
 let mut persistent = false;
