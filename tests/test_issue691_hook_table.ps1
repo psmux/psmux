@@ -409,7 +409,10 @@ if (-not (Test-Path $docsTable)) {
     $elsewhere = @(
         'client-attached','client-detached','client-resized','session-closed',
         'pane-died','pane-exited','pane-set-clipboard',
-        'alert-activity','alert-silence','alert-bell'
+        'alert-activity','alert-silence','alert-bell',
+        # OSC 133 marks from the pane's shell: test_issue1209_osc133_command_events
+        # and test_issue1209_hooks_keep_active_pane.
+        'pane-shell-prompt','pane-command-started','pane-command-finished'
     )
     $orphans = $listed | Where-Object { $_ -notin $proven -and $_ -notin $elsewhere }
     if ($listed.Count -eq 0) {
