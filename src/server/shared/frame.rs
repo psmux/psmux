@@ -6,9 +6,8 @@
 //! behaviour, forced by the process model: `types::push_frame` hands a frame
 //! to every attached client of the PROCESS, which in a shared server would
 //! paint one session's screen on another session's client. A pushed frame of
-//! the shared server goes only to the clients attached to its session,
-//! through their own directive channel (`send_directive_to_client`), which
-//! the connection's writer puts on the wire as a line exactly like a frame.
+//! the shared server goes only to the clients attached to its session, into
+//! their own frame slots (`types::push_frame_to`).
 
 use super::super::*;
 use super::server::SessionLoop;
@@ -176,31 +175,37 @@ fn build_frame(app: &mut AppState, c: &mut FrameCache, meta_dirty: &mut bool) ->
     Ok(())
 }
 
-/// Send a frame to this session's attached clients and PERSISTENT readers
-/// other than `except`. A receiver already given this exact frame is skipped:
-/// tmux redraws a client only when what it shows changed, and run_server's
-/// push skips the same way (`types::frame_owed`). A directive queue never
-/// drops a frame, so no older one can be left unread behind the skip.
-pub(crate) fn push_to_session_clients(lp: &mut SessionLoop, frame: &str, except: Option<u64>) {
+/// Send a frame to this session's attached clients and PERSISTENT readers. A
+/// receiver already given this exact frame is skipped: tmux redraws a client
+/// only when what it shows changed, and run_server's push skips the same way
+/// (`types::frame_owed`). The skip never leaves an older frame behind: what a
+/// receiver was given last is in its slot or already on the wire.
+///
+/// `answered` is the client whose dump-state reply this frame is. It gets the
+/// frame in its slot too, as in run_server, whatever it was given before: the
+/// connection's writer puts replies on the wire before the slot, so an older
+/// frame still in the slot was drawn over the newer reply and stayed there,
+/// because the session had nothing further to send (the clock that a click
+/// had closed, #1058 suite). Frames went through the directive queue here,
+/// which the writer also empties after the reply it waits for.
+pub(crate) fn push_to_session_clients(lp: &mut SessionLoop, frame: &mut String, answered: Option<u64>) {
     let key = crate::types::frame_key(frame);
-    let receivers: Vec<u64> = lp
+    let mut owed: Vec<u64> = lp
         .clients
         .iter()
         .chain(lp.viewers.iter().filter(|v| !lp.clients.contains(v)))
         .copied()
+        .filter(|cid| Some(*cid) != answered && (key.is_none() || lp.pushed_keys.get(cid).copied() != key))
         .collect();
-    for cid in receivers {
-        if Some(cid) == except {
-            continue;
-        }
-        if key.is_some() && lp.pushed_keys.get(&cid).copied() == key {
-            continue;
-        }
-        if crate::types::send_directive_to_client(cid, frame) {
-            match key {
-                Some(k) => { lp.pushed_keys.insert(cid, k); }
-                None => { lp.pushed_keys.remove(&cid); }
-            }
+    owed.extend(answered);
+    if owed.is_empty() {
+        return;
+    }
+    crate::types::push_frame_to(frame, &owed, answered);
+    for cid in owed {
+        match key {
+            Some(k) => { lp.pushed_keys.insert(cid, k); }
+            None => { lp.pushed_keys.remove(&cid); }
         }
     }
 }
@@ -264,13 +269,8 @@ pub(crate) fn dump_state(
     lp.state_dirty = false;
     // The other clients of THIS session see the update too (run_server pushes
     // to every client of the process; here that would cross sessions).
-    let frame = lp.frame.combined_buf.clone();
-    push_to_session_clients(lp, &frame, Some(dump_client_id));
-    // The requester has this frame now, in the reply.
-    match crate::types::frame_key(&frame) {
-        Some(k) => { lp.pushed_keys.insert(dump_client_id, k); }
-        None => { lp.pushed_keys.remove(&dump_client_id); }
-    }
+    let mut frame = lp.frame.combined_buf.clone();
+    push_to_session_clients(lp, &mut frame, Some(dump_client_id));
     let _ = resp.send(frame);
     lp.dump_state_seen_full.insert(dump_client_id);
     lp.last_push = std::time::Instant::now();
@@ -298,8 +298,8 @@ pub(crate) fn push(app: &mut AppState, lp: &mut SessionLoop) -> io::Result<()> {
     }
     build_frame(app, &mut lp.frame, &mut lp.meta_dirty)?;
     lp.state_dirty = false;
-    let frame = lp.frame.combined_buf.clone();
-    push_to_session_clients(lp, &frame, None);
+    let mut frame = lp.frame.combined_buf.clone();
+    push_to_session_clients(lp, &mut frame, None);
     lp.last_push = std::time::Instant::now();
     Ok(())
 }
@@ -403,3 +403,7 @@ mod test_issue1118_shared_frame_prefix;
 #[cfg(test)]
 #[path = "../../../tests-rs/test_pr1017_shared_frame_style.rs"]
 mod test_pr1017_shared_frame_style;
+
+#[cfg(test)]
+#[path = "../../../tests-rs/test_shared_stale_frame_after_reply.rs"]
+mod test_shared_stale_frame_after_reply;

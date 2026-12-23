@@ -619,7 +619,7 @@ type Aliases = crate::command_alias::SharedAliases;
 
 
 impl SessionLoop {
-    fn new(aliases: Aliases) -> Self {
+    pub(super) fn new(aliases: Aliases) -> Self {
         let now = Instant::now();
         SessionLoop {
             aliases,
