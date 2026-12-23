@@ -52,7 +52,7 @@ function Run([string[]]$argv) {
     return @{ Code = $p.ExitCode; Out = $(if ($o.IsCompleted) { $o.Result.Trim() } else { "" }); Err = $(if ($e.IsCompleted) { $e.Result.Trim() } else { "" }) }
 }
 function L($ns, [string[]]$argv) { if ($script:used -notcontains $ns) { $script:used += $ns }; Run (@("-L", $ns) + $argv) }
-function Ls($ns) { (((L $ns @("ls", "-F", "#{session_name}")).Out -split "`r?`n") | Where-Object { $_ } | Sort-Object) -join "," }
+function Names($ns) { (((L $ns @("ls", "-F", "#{session_name}")).Out -split "`r?`n") | Where-Object { $_ } | Sort-Object) -join "," }
 function Show($r) { "exit $($r.Code) [$($r.Out)] [$($r.Err)]" }
 # Poll until $test is true, up to $sec seconds.
 function Until($sec, [scriptblock]$test) { $end = (Get-Date).AddSeconds($sec); while ((Get-Date) -lt $end) { if (& $test) { return $true }; Start-Sleep -Milliseconds 250 }; return [bool](& $test) }
@@ -79,8 +79,8 @@ try {
         Check ($r.Code -eq 0) "-L $n1 new-session -s $s1" (Show $r)
         $r = L $n2 @("new-session", "-d", "-s", $s2)
         Check ($r.Code -eq 0) "-L $n2 new-session -s $s2 is no duplicate" (Show $r)
-        Check ((Ls $n1) -eq $s1) "-L $n1 ls lists $s1 alone" (Ls $n1)
-        Check ((Ls $n2) -eq $s2) "-L $n2 ls lists $s2 alone" (Ls $n2)
+        Check ((Names $n1) -eq $s1) "-L $n1 ls lists $s1 alone" (Names $n1)
+        Check ((Names $n2) -eq $s2) "-L $n2 ls lists $s2 alone" (Names $n2)
         foreach ($q in @(@($n1, $s1), @($n2, $s2))) {
             $r = L $q[0] @("display-message", "-p", "-t", $q[1], "#{session_name}|#{socket_path}")
             $sn, $sp = $r.Out -split '\|'
@@ -89,7 +89,7 @@ try {
         $r = L $n2 @("kill-server")
         Check ($r.Code -eq 0) "-L $n2 kill-server" (Show $r)
         Start-Sleep -Milliseconds 500
-        Check ((Ls $n1) -eq $s1) "-L $n1 still has $s1" (Ls $n1)
+        Check ((Names $n1) -eq $s1) "-L $n1 still has $s1" (Names $n1)
         $r = L $n2 @("ls")
         Check ($r.Code -eq 1 -and $r.Err -match [regex]::Escape("(-L $n2)")) "-L $n2 ls says no server, under the name as typed" (Show $r)
         $r = L $n1 @("kill-server")
@@ -102,11 +102,11 @@ try {
     # The standby of the namespace serves the second one in the default mode.
     Start-Sleep -Seconds 3
     $r = L $N @("new-session", "-d", "-s", "two")
-    Check ($r.Code -eq 0 -and (Ls $N) -eq "one,two") "a second new-session, beside the first" "$(Show $r) ls: $(Ls $N)"
+    Check ($r.Code -eq 0 -and (Names $N) -eq "one,two") "a second new-session, beside the first" "$(Show $r) ls: $(Names $N)"
     $r = L $N @("has-session", "-t", "one")
     Check ($r.Code -eq 0) "has-session -t one" (Show $r)
     $r = L $N @("rename-session", "-t", "two", "x__y")
-    Check ($r.Code -eq 0 -and (Ls $N) -eq "one,x__y") "rename-session to x__y" "$(Show $r) ls: $(Ls $N)"
+    Check ($r.Code -eq 0 -and (Names $N) -eq "one,x__y") "rename-session to x__y" "$(Show $r) ls: $(Names $N)"
     $r = L $N @("has-session", "-t", "x__y")
     Check ($r.Code -eq 0) "has-session -t x__y" (Show $r)
     $r = Run @("-S", (Join-Path $TMP $N), "ls", "-F", "#{session_name}")
@@ -120,12 +120,12 @@ try {
     $lines = @(Get-Content $out -EA SilentlyContinue)
     Check (($lines | Select-Object -First 1) -like "/tmp/psmux-*/$N,*") "a pane's `$TMUX carries $N" ($lines -join " / ")
     Check ((@($lines | Select-Object -Skip 1 | Sort-Object) -join ",") -eq "one,x__y") "a bare ls in the pane lists its own server" ($lines -join " / ")
-    Check (Until 10 { (Ls $N) -eq "inner,one,x__y" }) "a bare new-session in the pane joins its own server" (Ls $N)
+    Check (Until 10 { (Names $N) -eq "inner,one,x__y" }) "a bare new-session in the pane joins its own server" (Names $N)
 
     $r = L $N @("run-shell", "-t", "one", "& '$PSMUX' display-message -p '#{socket_path}'")
     Check (($r.Out -replace '.*[\\/]', '') -eq $N) "run-shell reaches its own server" (Show $r)
     $r = L $N @("kill-session", "-t", "x__y")
-    Check ($r.Code -eq 0 -and (Ls $N) -eq "inner,one") "kill-session -t x__y" "$(Show $r) ls: $(Ls $N)"
+    Check ($r.Code -eq 0 -and (Names $N) -eq "inner,one") "kill-session -t x__y" "$(Show $r) ls: $(Names $N)"
 
     $client = Start-Process -FilePath $PSMUX -ArgumentList @("-L", $N, "attach", "-t", "one") -PassThru
     try {
