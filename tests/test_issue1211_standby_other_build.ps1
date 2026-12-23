@@ -28,7 +28,15 @@ function Wait-Standby([int]$not = 0) {
     Get-WarmPid
 }
 function Gone([int]$id) { Wait-Until { -not (Get-Process -Id $id -EA SilentlyContinue) } 5000 }
-function Spoil([string]$how) { if ($how -eq 'gone') { Remove-Item "$D\$WarmBase.build" -EA SilentlyContinue } else { Set-Content -NoNewline "$D\$WarmBase.build" "$(Get-WarmPid) psmux 0.0.1 (another build)" } }
+# A live standby writes its true build back every 5 s, so the file is changed
+# right after one such write, which leaves the change in place for the claim.
+function Spoil([string]$how) {
+    $b = "$D\$WarmBase.build"
+    Remove-Item $b -EA SilentlyContinue
+    [void](Wait-Until { Test-Path $b } 7000)
+    if ($how -eq 'gone') { Remove-Item $b -EA SilentlyContinue }
+    else { [IO.File]::WriteAllText($b, "$(Get-WarmPid) psmux 0.0.1 (another build)") }
+}
 function Session-Pid($s) { P display-message -t $s -p '#{pid}' }
 function Send-Tcp($sess, $line) {
     $c = [Net.Sockets.TcpClient]::new('127.0.0.1', [int](Get-Content "$D\${NS}__$sess.port" -Raw)); $s = $c.GetStream(); $s.ReadTimeout = 15000
