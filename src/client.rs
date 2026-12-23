@@ -13366,7 +13366,7 @@ fn fetch_buffer_text(port: u16, session_key: &str, name: &str) -> Option<String>
 /// (prompt_draw_complete, prompt.c:368 to :396 at tag 3.8a). Only while the
 /// line is still the one they were found for and the cursor is at its end;
 /// the cursor then sits on the space in front of the first one.
-fn render_prompt_matches(
+pub(crate) fn render_prompt_matches(
     f: &mut Frame,
     inner: Rect,
     cx: u16,
@@ -13383,7 +13383,10 @@ fn render_prompt_matches(
     let text = crate::util::str_prefix_within_cols(&text, room as usize);
     if room > 0 && !text.is_empty() {
         let area = Rect { x: cx, y: inner.y, width: room, height: 1 };
-        f.render_widget(Paragraph::new(text.to_string()).style(style.add_modifier(Modifier::UNDERLINED)), area);
+        // On the text itself, not on the paragraph, whose style also fills the
+        // rest of `area`: tmux underlines the names and nothing after them.
+        let names = Span::styled(text.to_string(), style.add_modifier(Modifier::UNDERLINED));
+        f.render_widget(Paragraph::new(Line::from(names)), area);
     }
 }
 

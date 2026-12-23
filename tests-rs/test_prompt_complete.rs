@@ -238,3 +238,38 @@ fn the_client_prompt_keys_hand_the_matches_on() {
         assert_eq!((action, input.as_str()), (PromptKeyAction::Edited, "new-w"), "{:?}", mods);
     }
 }
+
+/// The columns of a 30 column row that hold an underlined cell, and the row's
+/// text, after the matches for `line` are drawn with the cursor at column 8.
+fn drawn(line: &str, back: usize, list: &[&str]) -> (Vec<u16>, String) {
+    use ratatui::{backend::TestBackend, layout::Rect, style::{Modifier, Style}, Terminal};
+    let mut terminal = Terminal::new(TestBackend::new(30, 1)).unwrap();
+    let matches = ("split".to_string(), strings(list));
+    terminal
+        .draw(|f| {
+            let inner = Rect { x: 1, y: 0, width: 28, height: 1 };
+            crate::client::render_prompt_matches(f, inner, 8, Style::default(), Some(&matches), line, back);
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let underlined = (0..30).filter(|x| buffer[(*x, 0)].modifier.contains(Modifier::UNDERLINED)).collect();
+    let text: String = (0..30).map(|x| buffer[(x, 0)].symbol()).collect();
+    (underlined, text.trim_end().to_string())
+}
+
+#[test]
+fn only_the_matches_are_underlined() {
+    // tmux 3.8a measured: `split` Tab draws
+    // `:split\e[4m split-pane split-window splitp\e[0m`, so the underline stops
+    // with the last name and does not run on to the edge.
+    let (underlined, text) = drawn("split", 0, &["splitp"]);
+    assert_eq!(text, "         splitp");
+    assert_eq!(underlined, (8..15).collect::<Vec<u16>>());
+    // A list that does not fit is cut at the edge of the box.
+    let (underlined, text) = drawn("split", 0, &["split-pane", "split-window", "splitp"]);
+    assert_eq!(text, "         split-pane split-win");
+    assert_eq!(underlined, (8..29).collect::<Vec<u16>>());
+    // Another line, or a cursor that is not at the end: no list.
+    assert!(drawn("splitX", 0, &["splitp"]).0.is_empty());
+    assert!(drawn("split", 1, &["splitp"]).0.is_empty());
+}
