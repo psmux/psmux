@@ -139,8 +139,9 @@ pub fn warm_target_addressable(target: &str) -> bool {
 /// A namespaced session is stored as `<ns>__<name>`, so the namespace is the
 /// text before the first `__`. A bare name has none, and neither does the
 /// default namespace's own warm helper `__warm__` (its `__` is not a
-/// separator). It is the namespace's key (see [`namespace_key`]). Used to work out which server family a client belongs to from
-/// the full name it was attached with.
+/// separator). The answer is the namespace's key (see [`namespace_key`]). Used
+/// to work out which server family a client belongs to from the full name it
+/// was attached with.
 pub fn session_namespace(full: &str) -> Option<&str> {
     if is_warm_session(full) {
         return None;
