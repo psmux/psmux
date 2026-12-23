@@ -835,7 +835,7 @@ pub(crate) fn take_pre_acked() -> bool {
 /// `psmux server --shared-server [-L ns]`. Never returns.
 pub(crate) fn run_from_args() -> ! {
     let args: Vec<String> = std::env::args().collect();
-    let ns = args.iter().position(|a| a == "-L").and_then(|i| args.get(i + 1)).cloned();
+    let ns = args.iter().position(|a| a == "-L").and_then(|i| args.get(i + 1)).map(|n| crate::session::namespace_key(n));
     run(ns)
 }
 
@@ -946,7 +946,7 @@ impl Drop for NamespaceLock {
 
 fn namespace_label(ns: &Option<String>) -> String {
     match ns {
-        Some(n) => format!("shared-server -L {}", n),
+        Some(n) => format!("shared-server -L {}", crate::session::namespace_label(n)),
         None => "shared-server".to_string(),
     }
 }

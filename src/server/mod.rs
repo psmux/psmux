@@ -1209,7 +1209,7 @@ fn spawn_warm_server(app: &AppState) {
     let mut args: Vec<String> = vec!["server".into(), "-s".into(), "__warm__".into()];
     if let Some(ref sn) = app.socket_name {
         args.push("-L".into());
-        args.push(sn.clone());
+        args.push(crate::session::namespace_label(sn));
     }
     // Pass current terminal dimensions so the warm server's first window
     // and warm pane are spawned at the right size.

@@ -56,7 +56,7 @@ fn run_cli_new_session(args: &[&str], config_session: bool) -> String {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
     let mut cmd = std::process::Command::new(&exe);
     if let Some(ns) = crate::server::server_namespace() {
-        cmd.arg("-L").arg(ns);
+        cmd.arg("-L").arg(crate::session::namespace_label(&ns));
     }
     cmd.arg("new-session").args(args);
     for var in ["PSMUX_TARGET_SESSION", "PSMUX_TARGET_FULL", crate::session::ROUTE_WARM_ENV, crate::session::ROUTE_WARM_PIN_ENV, "TMUX"] {
@@ -7799,7 +7799,7 @@ match cmd {
                 let mut server_args: Vec<String> = vec!["server".into(), "-s".into(), name.clone()];
                 if let Some(ref n) = ns {
                     server_args.push("-L".into());
-                    server_args.push(n.clone());
+                    server_args.push(crate::session::namespace_label(n));
                 }
                 // `-t`: the group, decided as the CLI decides it. This runs on
                 // a connection thread, so the loop answers a target that is
