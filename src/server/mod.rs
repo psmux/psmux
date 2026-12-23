@@ -643,6 +643,11 @@ fn ensure_session_registry_files(app: &AppState) {
         let _ = std::fs::write(&pid_path, &pid_value);
     }
 
+    // Which build a claim would get (issue #1211).
+    if app.is_warm_server() {
+        crate::session::write_standby_build(&base, self_pid);
+    }
+
     crate::startup_trace::mark("srv.reg.pid");
 
     // Establish the namespace's stable identity (issue #509) before the .port

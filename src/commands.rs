@@ -5120,7 +5120,11 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                                 std::time::Duration::from_millis(100),
                             ).is_ok() {
                                 let warm_key = crate::session::read_session_key(&warm_base).unwrap_or_default();
-                                if !warm_key.is_empty() {
+                                if !warm_key.is_empty() && !crate::session::standby_build_matches(&warm_base) {
+                                    // A standby left by another build (#1211).
+                                    crate::session::retire_standby(&warm_addr, &warm_key);
+                                    false
+                                } else if !warm_key.is_empty() {
                                     // In-TUI new-session runs inside psmux, so the
                                     // resolve reads this server's own environment and
                                     // config rather than a user shell. Sending it is

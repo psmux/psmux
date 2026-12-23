@@ -1498,6 +1498,16 @@ fn ensure_standby_server(ns: Option<&str>, warm_base: &str, wait: bool) -> io::R
             .is_ok()
         })
         .unwrap_or(false);
+    // One left by another build (#1211) is replaced, not adopted.
+    let reachable = reachable && {
+        let ours = crate::session::standby_build_matches(warm_base);
+        if !ours {
+            if let (Ok(port), Ok(key)) = (std::fs::read_to_string(&warm_port_path), crate::session::read_session_key(warm_base)) {
+                crate::session::retire_standby(&format!("127.0.0.1:{}", port.trim()), &key);
+            }
+        }
+        ours
+    };
     let mut spawned_pid: Option<u32> = None;
     if !reachable {
         // Clean up a stale port file if any, then spawn the standby.
@@ -3031,7 +3041,12 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                                 Duration::from_millis(100),
                             ).is_ok() {
                                 let warm_key = crate::session::read_session_key(&warm_base).unwrap_or_default();
-                                if !warm_key.is_empty() {
+                                if !warm_key.is_empty() && !crate::session::standby_build_matches(&warm_base) {
+                                    // A standby left by another build
+                                    // (#1211): end it and start cold.
+                                    crate::session::retire_standby(&warm_addr, &warm_key);
+                                    false
+                                } else if !warm_key.is_empty() {
                                     // A held claim (#734) may carry `-c`: the
                                     // standby re-homes to it as it would to the
                                     // client's directory.
@@ -7011,7 +7026,10 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
         if let Some(port) = warm_port_opt {
             if std::fs::rename(&warm_port_path, &warm_claim_path).is_ok() {
             let warm_key = crate::session::read_session_key(&warm_base).unwrap_or_default();
-            {
+            // A standby left by another build (#1211): end it and start cold.
+            if !crate::session::standby_build_matches(&warm_base) {
+                crate::session::retire_standby(&format!("127.0.0.1:{}", port), &warm_key);
+            } else {
                 {
                     let addr = format!("127.0.0.1:{}", port);
                     if let Ok(mut stream) = std::net::TcpStream::connect_timeout(
