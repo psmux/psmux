@@ -13,22 +13,22 @@ $NS = "i1211x$PID"
 $TMP = Join-Path ([IO.Path]::GetTempPath()) "psmux-1211-$PID"
 New-Item -ItemType Directory -Force "$TMP\home" | Out-Null
 $saved = @{}
-foreach ($v in 'USERPROFILE', 'HOME', 'PSMUX_DATA_DIR', 'PSMUX_CONFIG_FILE', 'TMUX', 'TMUX_PANE', 'PSMUX_SESSION', 'PSMUX_TARGET_SESSION', 'PSMUX_NO_WARM') { $saved[$v] = [Environment]::GetEnvironmentVariable($v); [Environment]::SetEnvironmentVariable($v, $null) }
+foreach ($v in 'USERPROFILE', 'HOME', 'PSMUX_DATA_DIR', 'PSMUX_CONFIG_FILE', 'TMUX', 'TMUX_PANE', 'PSMUX_SESSION', 'PSMUX_TARGET_SESSION', 'PSMUX_NO_WARM') { $saved[$v] = [Environment]::GetEnvironmentVariable($v); Remove-Item "Env:$v" -EA SilentlyContinue }
 $env:USERPROFILE = "$TMP\home"; $env:HOME = "$TMP\home"; $env:PSMUX_DATA_DIR = "$TMP\data"
 $D = $env:PSMUX_DATA_DIR
-$W = "${NS}____warm__"
+$WarmBase = "${NS}____warm__"
 $script:p = 0; $script:f = 0; $script:opened = @()
 function Check($ok, $msg) { if ($ok) { Write-Host "  [PASS] $msg" -ForegroundColor Green; $script:p++ } else { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:f++ } }
 function P { (& $PSMUX -L $NS @args 2>&1 | Out-String).Trim() }
-function Get-WarmPid { try { [int](((Get-Content "$D\$W.pid" -Raw -EA Stop).Trim() -split ':')[0]) } catch { 0 } }
+function Get-WarmPid { try { [int](((Get-Content "$D\$WarmBase.pid" -Raw -EA Stop).Trim() -split ':')[0]) } catch { 0 } }
 function Wait-Until([scriptblock]$c, [int]$ms = 15000) { $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.ElapsedMilliseconds -lt $ms) { if (& $c) { return $true }; Start-Sleep -Milliseconds 100 }; $false }
 function Wait-Standby([int]$not = 0) {
-    [void](Wait-Until { $w = Get-WarmPid; $w -and $w -ne $not -and (Test-Path "$D\$W.port") -and (Get-Process -Id $w -EA SilentlyContinue) })
+    [void](Wait-Until { $w = Get-WarmPid; $w -and $w -ne $not -and (Test-Path "$D\$WarmBase.port") -and (Get-Process -Id $w -EA SilentlyContinue) })
     Start-Sleep -Milliseconds 700
     Get-WarmPid
 }
 function Gone([int]$id) { Wait-Until { -not (Get-Process -Id $id -EA SilentlyContinue) } 5000 }
-function Spoil([string]$how) { if ($how -eq 'gone') { Remove-Item "$D\$W.build" -EA SilentlyContinue } else { Set-Content -NoNewline "$D\$W.build" "$(Get-WarmPid) psmux 0.0.1 (another build)" } }
+function Spoil([string]$how) { if ($how -eq 'gone') { Remove-Item "$D\$WarmBase.build" -EA SilentlyContinue } else { Set-Content -NoNewline "$D\$WarmBase.build" "$(Get-WarmPid) psmux 0.0.1 (another build)" } }
 function Session-Pid($s) { P display-message -t $s -p '#{pid}' }
 function Send-Tcp($sess, $line) {
     $c = [Net.Sockets.TcpClient]::new('127.0.0.1', [int](Get-Content "$D\${NS}__$sess.port" -Raw)); $s = $c.GetStream(); $s.ReadTimeout = 15000
@@ -47,7 +47,7 @@ try {
     } else {
         $w0 = Wait-Standby
         $v = (& $PSMUX -V | Select-Object -Last 1).Trim()
-        Check ("$(Get-Content "$D\$W.build" -Raw -EA SilentlyContinue)".Trim() -eq "$w0 $v") "the standby names its build ($v)"
+        Check ("$(Get-Content "$D\$WarmBase.build" -Raw -EA SilentlyContinue)".Trim() -eq "$w0 $v") "the standby names its build ($v)"
         P new-session -d -s same | Out-Null
         Check ((Session-Pid same) -eq "$w0") 'a standby of this build is claimed, so new-session stays fast'
         Check (-not (Test-Path "$D\${NS}__same.build")) 'the claimed session keeps no .build file'
@@ -60,7 +60,7 @@ try {
             Check (Gone $w) "build file ${how}: the other build's standby ended"
             $w0 = $w
             $n = Wait-Standby $w
-            Check ($n -ne $w -and "$(Get-Content "$D\$W.build" -Raw -EA SilentlyContinue)".Trim() -eq "$n $v") "build file ${how}: a standby of this build took its place"
+            Check ($n -ne $w -and "$(Get-Content "$D\$WarmBase.build" -Raw -EA SilentlyContinue)".Trim() -eq "$n $v") "build file ${how}: a standby of this build took its place"
         }
 
         $w = Wait-Standby $w0; Spoil 'gone'
@@ -85,7 +85,7 @@ try {
         P start-server ';' set-option -g exit-empty off ';' set-option -g '@mark' kept | Out-Null
         $h = Wait-Standby
         Check ($h -ne $w) "start-server replaces a standby of another build ($w to $h)"
-        Check (Test-Path "$D\$W.held") 'exit-empty off holds the standby'
+        Check (Test-Path "$D\$WarmBase.held") 'exit-empty off holds the standby'
         Spoil 'gone'
         P new-session -d -s held | Out-Null
         Check ((Session-Pid held) -eq "$h" -and (P show-options -gv '@mark') -eq 'kept') 'a server the user set up is kept, with its options'
@@ -101,11 +101,11 @@ try {
             Check ((P if-shell -t fresh $cond 'display-message -p YES' 'display-message -p NO') -eq 'YES') "real old build: the issue's #{pid} guard passes"
         }
     }
-    Check (-not (Get-ChildItem $D -Filter '*.build' | Where-Object { $_.BaseName -ne $W })) 'no stray .build file'
+    Check (-not (Get-ChildItem $D -Filter '*.build' | Where-Object { $_.BaseName -ne $WarmBase })) 'no stray .build file'
 } finally {
     P kill-server | Out-Null; Start-Sleep -Milliseconds 700
     foreach ($id in $script:opened) { Stop-Process -Id $id -Force -EA SilentlyContinue }
-    foreach ($v in $saved.Keys) { [Environment]::SetEnvironmentVariable($v, $saved[$v]) }
+    foreach ($v in $saved.Keys) { if ($null -ne $saved[$v]) { Set-Item "Env:$v" $saved[$v] } else { Remove-Item "Env:$v" -EA SilentlyContinue } }
     Remove-Item $TMP -Recurse -Force -EA SilentlyContinue
 }
 Write-Host "`nPassed: $script:p  Failed: $script:f"
