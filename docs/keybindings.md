@@ -417,12 +417,17 @@ psmux/tmux command here.
 | `Ctrl+K` | Kill to end of line |
 | `Ctrl+W` | Delete word backward |
 | `Up` / `Down` | Browse command history (older/newer) |
-| `Tab` | Command name completion |
+| `Tab` | Complete the word at the cursor, as tmux 3.8a does: the first word of the line from the command names and the `command-alias` names, any later word from those and the option and layout names. One match goes in with a space after it, several put in the start they share, and when that adds nothing they are shown underlined after the cursor until the next key |
 | `Enter` | Execute the command (saved to history) |
 | `Escape` | Cancel and close the prompt |
 
 The command prompt remembers your history across the session. Use Up/Down arrows to recall previous
 commands. Inspect it with `show-prompt-history` and wipe it with `clear-prompt-history`.
+
+The rename prompts (`Prefix + ,` and `Prefix + $`) are command prompts in tmux
+(`command-prompt -I'#W'`), so `Tab` completes there as well.
+`Prefix + '` and `Prefix + .` keep the `-T window-target` and `-T target` of tmux 3.7c and older,
+so `Tab` completes nothing at those two prompts. tmux 3.8a binds them without `-T`, and completes there.
 
 You can run any command from the prompt that you would run from the CLI. For example:
 

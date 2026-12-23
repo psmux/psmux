@@ -502,6 +502,13 @@ pub(crate) struct CommandPromptSpec {
 }
 
 impl CommandPromptSpec {
+    /// A prompt of tmux's `command` type, which every `command-prompt`
+    /// without `-T` is: there Tab completes a word (prompt.c:1695 at tag
+    /// 3.8a, `prompt_complete`).
+    pub(crate) fn completes(&self) -> bool {
+        matches!(self.prompt_type.as_deref(), None | Some("command"))
+    }
+
     /// One `(label, initial text)` per prompt: `-p a,b` asks twice, and `-I`
     /// splits the same way (cmd-command-prompt.c:131 to :154).
     pub(crate) fn prompts(&self) -> Vec<(Option<String>, String)> {
@@ -594,9 +601,9 @@ pub(crate) fn parse_command_prompt_args(args: &str) -> CommandPromptSpec {
             match flag {
                 'I' => spec.initial = value.unwrap_or_default(),
                 'p' => spec.label = value,
-                // -T: the prompt type. Only `search` changes anything here,
-                // which history Up and Down walk; psmux has no prompt type
-                // completion.
+                // -T: the prompt type. `search` changes which history Up and
+                // Down walk, and only the `command` type completes with Tab
+                // (CommandPromptSpec::completes).
                 'T' => {
                     spec.search = value.as_deref() == Some("search");
                     spec.prompt_type = value;
@@ -3972,6 +3979,16 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // `-T search`: this prompt walks `search_history`, not `command_history`.
     let mut command_search = false;
     let mut search_history: Vec<String> = Vec::new();
+    // A prompt of tmux's `command` type, where Tab completes a word
+    // (crate::prompt_complete). `:` is one, and so is any `command-prompt`
+    // without -T.
+    let mut command_completes = true;
+    // The matches a Tab found and could not narrow down, shown after the
+    // cursor (prompt_store_complete, prompt.c:1666 at tag 3.8a), with the line
+    // they were found for. Any key at the prompt drops them, as tmux's
+    // prompt_key does first (prompt.c:1224 to :1229); a paste reaches the
+    // line without a key, and the line it leaves no longer matches.
+    let mut prompt_matches: Option<(String, Vec<String>)> = None;
     // `-p a,b`: the prompts still to ask, and the answers given so far
     // (cmd_command_prompt_callback, cmd-command-prompt.c:180).
     let mut command_prompt_queue: Vec<(Option<String>, String)> = Vec::new();
@@ -3991,7 +4008,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // prompt the server asked for (#789 follow up) are set up, so the two
     // behave the same. `$prompts` is one `(label, initial text)` per prompt.
     macro_rules! open_command_prompt {
-        ($prompts:expr, $template:expr, $key:expr, $single:expr, $numeric:expr, $search:expr) => {{
+        ($prompts:expr, $template:expr, $key:expr, $single:expr, $numeric:expr, $search:expr, $complete:expr) => {{
+            // Read before `$template` moves out of the spec it comes from.
+            let complete: bool = $complete;
             let mut prompts: Vec<(Option<String>, String)> = $prompts;
             let (label, initial) = if prompts.is_empty() { (None, String::new()) } else { prompts.remove(0) };
             let single: bool = $single;
@@ -4011,6 +4030,8 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             command_single = single;
             command_numeric = numeric;
             command_search = search;
+            command_completes = complete;
+            prompt_matches = None;
             command_history_idx = if search { search_history.len() } else { command_history.len() };
         }};
     }
@@ -6142,6 +6163,12 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 }
                             }
                         }
+                        // Any key at a prompt drops the matches a Tab showed,
+                        // as tmux's prompt_key does first (prompt.c:1224 to
+                        // :1229 at tag 3.8a); a Tab works them out again.
+                        if command_input || renaming {
+                            prompt_matches = None;
+                        }
                         // `status-keys vi` at the command prompt: Escape enters
                         // command mode instead of closing the prompt, and there
                         // a key is a vi command, as tmux's prompt_translate_key
@@ -6780,12 +6807,14 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         port, &session_key, "#{window_name}", &active_window_name);
                                     rename_back = 0;
                                     prompt_saved = None;
+                                    prompt_matches = None;
                                 } else if cmd == "rename-session" {
                                     renaming = true; session_renaming = true;
                                     rename_buf = overlay_initial_name(
                                         port, &session_key, "#{session_name}", &session_label);
                                     rename_back = 0;
                                     prompt_saved = None;
+                                    prompt_matches = None;
                                 } else if cmd == "command-prompt" || cmd.starts_with("command-prompt ") {
                                     let spec = parse_command_prompt_args(
                                         cmd.strip_prefix("command-prompt")
@@ -6804,7 +6833,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                                 .replace("#{session_name}", &session_label))
                                         })
                                         .collect();
-                                    open_command_prompt!(prompts, spec.template, spec.key, spec.single, spec.numeric, spec.search);
+                                    open_command_prompt!(prompts, spec.template, spec.key, spec.single, spec.numeric, spec.search, spec.completes());
                                 } else if cmd == "list-keys" {
                                     keys_viewer_scroll = 0;
                                     let user_binds: Vec<(bool, String, String, String)> = synced_bindings
@@ -6819,7 +6848,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     // that binds it: it opens the same prompt
                                     // as the default `'` binding.
                                     let spec = parse_command_prompt_args(help::WINDOW_INDEX_PROMPT_ARGS);
-                                    open_command_prompt!(spec.prompts(), spec.template, spec.key, spec.single, spec.numeric, spec.search);
+                                    open_command_prompt!(spec.prompts(), spec.template, spec.key, spec.single, spec.numeric, spec.search, spec.completes());
                                 } else if let Some(kind) = local_chooser(cmd) {
                                     match kind {
                                         crate::choose_tree::ChooserKind::Tree => {
@@ -6902,6 +6931,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         port, &session_key, "#{window_name}", &active_window_name);
                                     rename_back = 0;
                                     prompt_saved = None;
+                                    prompt_matches = None;
                                 }
                                 KeyCode::Char('$') => {
                                     // Rename session, through the same overlay,
@@ -6913,6 +6943,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         port, &session_key, "#{session_name}", &session_label);
                                     rename_back = 0;
                                     prompt_saved = None;
+                                    prompt_matches = None;
                                 }
                                 KeyCode::Char('?') => {
                                     // Build comprehensive help overlay from help.rs
@@ -6932,13 +6963,13 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 // because the `.` fallback below sets one and
                                 // this table is read before the first state dump
                                 // has a chance to rebuild either prompt.
-                                KeyCode::Char(':') => { command_input = true; prompt_vi_command = false; command_buf.clear(); command_back = 0; prompt_saved = None; command_history_idx = command_history.len(); command_template = None; command_prompt_label = None; command_key_answer = false; command_single = false; }
+                                KeyCode::Char(':') => { command_input = true; prompt_vi_command = false; command_buf.clear(); command_back = 0; prompt_saved = None; command_history_idx = command_history.len(); command_template = None; command_prompt_label = None; command_key_answer = false; command_single = false; command_completes = true; prompt_matches = None; }
                                 // Same command as the PREFIX_DEFAULTS entry for
                                 // `'`, for the moment before the first state
                                 // sync arrives.
                                 KeyCode::Char('\'') => {
                                     let spec = parse_command_prompt_args(help::WINDOW_INDEX_PROMPT_ARGS);
-                                    open_command_prompt!(spec.prompts(), spec.template, spec.key, spec.single, spec.numeric, spec.search);
+                                    open_command_prompt!(spec.prompts(), spec.template, spec.key, spec.single, spec.numeric, spec.search, spec.completes());
                                 }
                                 // Same command as the PREFIX_DEFAULTS entry for
                                 // `.`, so the key is not dead for the moment
@@ -6954,6 +6985,8 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     command_prompt_label = Some("(move-window)".into());
                                     command_key_answer = false;
                                     command_single = false;
+                                    command_completes = true;
+                                    prompt_matches = None;
                                 }
                                 KeyCode::Char('w') => { do_choose_tree = true; }
                                 KeyCode::Char('s') => { do_choose_session = true; }
@@ -7918,13 +7951,46 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 KeyCode::Esc if renaming => { renaming = false; session_renaming = false; }
                                 KeyCode::Esc if command_input => { command_input = false; command_back = 0; command_template = None; command_prompt_label = None; }
 
-                                // Every key the rename overlay has no use for
-                                // stops here. Up, Down, Tab, PageUp, F keys and
-                                // the rest used to fall through to the arms
+                                // Every other key goes to the shared prompt
+                                // editor and stops here whether it had a use
+                                // for it or not. Up, Down, Tab, PageUp, F keys
+                                // and the rest used to fall through to the arms
                                 // below and reach the pane's shell while the
                                 // overlay sat on top of it, the way C-c did
                                 // before the overlay had an editor. tmux's
-                                // prompt keeps every key it is given.
+                                // prompt keeps every key it is given. tmux
+                                // renames through `command-prompt -I'#W'` (and
+                                // `-I'#S'`), a prompt of the `command` type, so
+                                // Tab completes here too (prompt.c:1695 at tag
+                                // 3.8a). This overlay has
+                                // no history, so Up and Down change nothing.
+                                // A character that gets this far is the host's
+                                // copy of a paste the overlay has taken (#290),
+                                // and is dropped.
+                                _ if renaming && !matches!(key.code, KeyCode::Char(_)) => {
+                                    match command_prompt_key_completing(
+                                        &mut rename_buf,
+                                        &mut rename_back,
+                                        &mut prompt_saved,
+                                        &word_separators,
+                                        key.code,
+                                        key.modifiers,
+                                        || top_paste_buffer(port, &session_key),
+                                        Some(|| prompt_alias_names(port, &session_key)),
+                                    ) {
+                                        PromptKeyAction::Close => {
+                                            renaming = false;
+                                            session_renaming = false;
+                                            selection_changed = true;
+                                        }
+                                        PromptKeyAction::Matches(list) => {
+                                            prompt_matches = Some((rename_buf.clone(), list));
+                                        }
+                                        PromptKeyAction::HistoryUp
+                                        | PromptKeyAction::HistoryDown
+                                        | PromptKeyAction::Edited => {}
+                                    }
+                                }
                                 _ if renaming => {}
 
                                 // Every other key at the command prompt goes to
@@ -7940,8 +8006,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 // `C-l` cleared the shell's screen behind the
                                 // prompt and `C-p` recalled the shell's own
                                 // history (discussion #782).
+                                // Tab completes a word at a prompt of the
+                                // `command` type (prompt.c:1311 at tag 3.8a);
+                                // at any other the editor has no use for it.
                                 _ if command_input => {
-                                    match command_prompt_key(
+                                    match command_prompt_key_completing(
                                         &mut command_buf,
                                         &mut command_back,
                                         &mut prompt_saved,
@@ -7949,6 +8018,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         effective_code,
                                         key.modifiers,
                                         || top_paste_buffer(port, &session_key),
+                                        command_completes.then_some(|| prompt_alias_names(port, &session_key)),
                                     ) {
                                         PromptKeyAction::Close => {
                                             command_input = false;
@@ -7982,6 +8052,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                                 };
                                                 command_back = 0;
                                             }
+                                        }
+                                        PromptKeyAction::Matches(list) => {
+                                            prompt_matches = Some((command_buf.clone(), list));
                                         }
                                         PromptKeyAction::Edited => {}
                                     }
@@ -10082,7 +10155,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 if busy {
                     prompt_done_pending.push(req.id);
                 } else {
-                    open_command_prompt!(req.prompts, req.template, req.key, req.single, req.numeric, req.search);
+                    open_command_prompt!(req.prompts, req.template, req.key, req.single, req.numeric, req.search, req.complete);
                     command_request_id = Some(req.id);
                 }
             }
@@ -11509,6 +11582,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // since #741 and #746. Without it the
                 // overlay gave no sign of where the next character would land.
                 let cx = inner.x + 6 + cur_col as u16;
+                render_prompt_matches(f, inner, cx, Style::default(), prompt_matches.as_ref(), &rename_buf, rename_back);
                 f.set_cursor_position((cx, inner.y));
                 prompt_cursor_pos = Some((cx, inner.y));
             }
@@ -11552,6 +11626,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 let para = Paragraph::new(format!(": {}", shown)).style(command_style);
                 f.render_widget(para, inner);
                 let cx = inner.x + 2 + cur_col as u16;
+                render_prompt_matches(f, inner, cx, command_style, prompt_matches.as_ref(), &command_buf, command_back);
                 f.set_cursor_position((cx, inner.y));
                 prompt_cursor_pos = Some((cx, inner.y));
             }
@@ -13010,7 +13085,7 @@ pub(crate) fn is_altgr_char(c: char, mods: KeyModifiers) -> bool {
 }
 
 /// What a key typed at the client's command prompt asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PromptKeyAction {
     /// C-c, C-g or C-[: cancel the prompt, as Escape does.
     Close,
@@ -13018,6 +13093,9 @@ pub(crate) enum PromptKeyAction {
     HistoryUp,
     /// Down or C-n: a newer one.
     HistoryDown,
+    /// Tab found these names and could not narrow them down; the
+    /// prompt shows them after the cursor (copy_mode::PromptEdit::Matches).
+    Matches(Vec<String>),
     /// The editor took the key, or had no use for it. Either way it stops at
     /// the prompt.
     Edited,
@@ -13126,6 +13204,22 @@ pub(crate) fn command_prompt_key(
     mods: KeyModifiers,
     top_buffer: impl FnOnce() -> Option<String>,
 ) -> PromptKeyAction {
+    command_prompt_key_completing(buf, back, saved, separators, code, mods, top_buffer, None::<fn() -> Vec<String>>)
+}
+
+/// [`command_prompt_key`] at a prompt that may complete with Tab: `aliases` is Some at a prompt of tmux's `command` type
+/// (copy_mode::prompt_edit_completing).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn command_prompt_key_completing(
+    buf: &mut String,
+    back: &mut usize,
+    saved: &mut Option<String>,
+    separators: &str,
+    code: KeyCode,
+    mods: KeyModifiers,
+    top_buffer: impl FnOnce() -> Option<String>,
+    aliases: Option<impl FnOnce() -> Vec<String>>,
+) -> PromptKeyAction {
     if let KeyCode::Char(c) = code {
         if mods.contains(KeyModifiers::CONTROL)
             && matches!(c.to_ascii_lowercase(), 'c' | 'g' | '[')
@@ -13134,9 +13228,10 @@ pub(crate) fn command_prompt_key(
         }
     }
     let name = crate::config::format_key_binding(&(code, mods));
-    match crate::copy_mode::prompt_edit(buf, back, saved, separators, &name, top_buffer) {
+    match crate::copy_mode::prompt_edit_completing(buf, back, saved, separators, &name, top_buffer, aliases) {
         crate::copy_mode::PromptEdit::HistoryUp => PromptKeyAction::HistoryUp,
         crate::copy_mode::PromptEdit::HistoryDown => PromptKeyAction::HistoryDown,
+        crate::copy_mode::PromptEdit::Matches(list) => PromptKeyAction::Matches(list),
         _ => PromptKeyAction::Edited,
     }
 }
@@ -13264,6 +13359,50 @@ fn fetch_buffer_text(port: u16, session_key: &str, name: &str) -> Option<String>
         Duration::from_millis(100),
         Duration::from_millis(200),
     )
+}
+
+/// The matches a Tab could not narrow down, underlined after the cursor at
+/// `cx` and cut at the edge of the box, as tmux draws them
+/// (prompt_draw_complete, prompt.c:368 to :396 at tag 3.8a). Only while the
+/// line is still the one they were found for and the cursor is at its end;
+/// the cursor then sits on the space in front of the first one.
+fn render_prompt_matches(
+    f: &mut Frame,
+    inner: Rect,
+    cx: u16,
+    style: Style,
+    matches: Option<&(String, Vec<String>)>,
+    line: &str,
+    back: usize,
+) {
+    let Some((_, list)) = matches.filter(|(found_for, _)| back == 0 && found_for == line) else {
+        return;
+    };
+    let room = inner.right().saturating_sub(cx);
+    let text = crate::prompt_complete::display(list);
+    let text = crate::util::str_prefix_within_cols(&text, room as usize);
+    if room > 0 && !text.is_empty() {
+        let area = Rect { x: cx, y: inner.y, width: room, height: 1 };
+        f.render_widget(Paragraph::new(text.to_string()).style(style.add_modifier(Modifier::UNDERLINED)), area);
+    }
+}
+
+/// The `command-alias` names, for Tab at the command prompt and the rename
+/// overlay. The aliases live in the server, so the client asks for them, as
+/// `psmux <alias>` does (run_cli_alias) and with the budget C-y asks for the
+/// top paste buffer with. When the server does not answer in time there are
+/// none, and the other names still complete.
+fn prompt_alias_names(port: u16, session_key: &str) -> Vec<String> {
+    let reply = crate::session::fetch_authed_response_multi(
+        &format!("127.0.0.1:{}", port),
+        session_key,
+        b"show-options -s command-alias\n",
+        Duration::from_millis(100),
+        Duration::from_millis(200),
+    )
+    .unwrap_or_default();
+    let aliases = crate::command_alias::from_show_output(&reply);
+    crate::prompt_complete::alias_names(aliases.items().map(|(_, value)| value))
 }
 
 fn top_paste_buffer(port: u16, session_key: &str) -> Option<String> {

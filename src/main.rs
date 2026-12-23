@@ -73,6 +73,7 @@ mod startup_trace;
 mod wsl_path;
 mod terminal_overrides;
 mod command_alias;
+mod prompt_complete;
 mod option_array;
 mod socket_path;
 mod environ;
