@@ -176,7 +176,12 @@ if (-not $proc) {
 $script:cpid = $proc.Id
 Start-Sleep -Milliseconds 800
 P send-keys -t $SESS "echo MARKER_ONE" Enter | Out-Null
-Start-Sleep -Seconds 2
+# A cold shell can take longer than two seconds to answer; a baseline taken
+# before the echo is on screen makes section 7 fail on any build.
+for ($i = 0; $i -lt 40; $i++) {
+    Start-Sleep -Milliseconds 500
+    if ((Pane-Text) -match '\| MARKER_ONE \|.*>$') { break }
+}
 $script:paneBefore = Pane-Text
 Write-Info "the pane holds: $script:paneBefore"
 $mode = if ($env:PSMUX_SERVER_MODE) { $env:PSMUX_SERVER_MODE } else { "default" }
@@ -283,6 +288,11 @@ $v = Rename-After "," "rename window" "sp" "$TAB{SLEEP:200}${TAB}{SLEEP:200}{LEF
 Check ($v -ceq "split") "rename window, a key drops the list: [$v]" "rename window, a key drops the list: wanted [split], the box reads [$v]"
 $v = Rename-After '$' "rename session" "new-w" "${TAB}X"
 Check ($v -ceq "new-window X") "rename session, one match: [$v]" "rename session, one match: wanted [new-window X], the box reads [$v]"
+# Keys the box has no use for go to the shared editor and stop there: the
+# text stays, and section 7 checks the pane. tmux 3.8a does the same, except
+# for Down, which there walks its history to an empty line.
+$v = Rename-After "," "rename window" "abc" "{UP}{DOWN}{PGUP}{PGDN}{F1}{F5}{F12}{MOD:09:0009:0010}X"
+Check ($v -ceq "abcX") "rename window, keys with no use there: [$v]" "rename window, keys with no use there: wanted [abcX], the box reads [$v]"
 $after = (P display-message -t $SESS -p '#{window_name}') -join ''
 Check ($after -ceq $name) "Escape left the window name [$after]" "the window name went from [$name] to [$after]"
 
