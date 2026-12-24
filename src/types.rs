@@ -187,6 +187,11 @@ pub struct PromptRequest {
     pub single: bool,
     pub numeric: bool,
     pub search: bool,
+    /// A prompt of tmux's `command` type, where Tab completes a word
+    /// (CommandPromptSpec::completes). A server from before this field
+    /// sends none, and its prompts do not complete.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 /// The synthetic tty a client is listed under (`#{client_name}`): its process
