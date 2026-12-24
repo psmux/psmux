@@ -4416,5 +4416,6 @@ mod tests_kill_session_all;
 #[path = "../tests-rs/test_issue1211_standby_build.rs"]
 mod tests_issue1211_standby_build;
 
+#[cfg(test)]
 #[path = "../tests-rs/test_discussion844_namespace_key.rs"]
 mod tests_discussion844_namespace_key;
