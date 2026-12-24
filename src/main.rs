@@ -1516,7 +1516,7 @@ fn ensure_standby_server(ns: Option<&str>, warm_base: &str, wait: bool) -> io::R
         let mut server_args: Vec<String> = vec!["server".into(), "-s".into(), "__warm__".into()];
         if let Some(l) = ns {
             server_args.push("-L".into());
-            server_args.push(l.to_string());
+            server_args.push(crate::session::namespace_label(l));
         }
         // Detect terminal size for the warm server
         if let Ok((tw, th)) = crossterm::terminal::size() {
@@ -1804,6 +1804,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
         eprintln!("psmux: {}", msg);
         std::process::exit(1);
     }
+    // From here on the namespace is its registry key, which is the name itself
+    // unless the name has `__` in it or ends with `_` (discussion #844).
+    let mut l_socket_name = l_socket_name.as_deref().map(crate::session::namespace_key);
 
     // Issue #730: `-S <path>` names a server just as `-L` does, and wins over
     // `-L` like tmux (tmux.c main: a path, when given, is used as is and the
@@ -2331,7 +2334,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // kill that never happened.
                 match (shown_socket.as_deref(), l_socket_name.as_deref()) {
                     (Some(s), _) => eprintln!("psmux: no server running on {}", s),
-                    (None, Some(l)) => eprintln!("psmux: no server running on {} (-L {})", psmux_dir, l),
+                    (None, Some(l)) => eprintln!("psmux: no server running on {} (-L {})", psmux_dir, crate::session::namespace_label(l)),
                     (None, None) => eprintln!("psmux: no server running on {}", psmux_dir),
                 }
                 std::process::exit(1);
@@ -2539,7 +2542,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     // empty listing at exit 0 was a portability trap.
                     match (shown_socket.as_deref(), l_socket_name.as_deref()) {
                         (Some(s), _) => eprintln!("psmux: no server running on {}", s),
-                        (None, Some(l)) => eprintln!("psmux: no server running on {} (-L {})", dir, l),
+                        (None, Some(l)) => eprintln!("psmux: no server running on {} (-L {})", dir, crate::session::namespace_label(l)),
                         (None, None) => eprintln!("psmux: no server running on {}", dir),
                     }
                     std::process::exit(1);
@@ -2615,7 +2618,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     if let Some(ns_args) = crate::config::config_new_session_args() {
                         let exe = env::current_exe()?;
                         let mut child = std::process::Command::new(exe);
-                        if let Some(ref l) = l_socket_name { child.arg("-L").arg(l); }
+                        if let Some(ref l) = l_socket_name { child.arg("-L").arg(crate::session::namespace_label(l)); }
                         // The child attaches, so it carries this client's `-T`.
                         if client_flag_features.bits() != 0 {
                             child.arg("-T").arg(client_flag_features.to_string());
@@ -2717,7 +2720,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     std::process::exit(1);
                 }
                 // Parse -L socket name for namespace isolation
-                let server_socket_name = args.iter().position(|a| a == "-L").and_then(|i| args.get(i+1)).map(|s| s.clone());
+                let server_socket_name = args.iter().position(|a| a == "-L").and_then(|i| args.get(i+1)).map(|s| crate::session::namespace_key(s));
                 // Check for initial command via -c flag (shell-wrapped)
                 let initial_cmd = args.iter().position(|a| a.as_str() == "-c").and_then(|i| args.get(i+1)).map(|s| s.clone());
                 // Parse start directory via -d flag
@@ -3189,7 +3192,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // Pass -L socket name to server for namespace isolation
                 if let Some(ref l) = l_socket_name {
                     server_args.push("-L".into());
-                    server_args.push(l.clone());
+                    server_args.push(crate::session::namespace_label(l));
                 }
                 // Pass initial command if provided
                 if let Some(ref init_cmd) = initial_cmd {
@@ -7127,7 +7130,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
             // timed out then failed with "handle is invalid" / exit 1.
             if let Some(ref l) = l_socket_name {
                 server_args.push("-L".into());
-                server_args.push(l.clone());
+                server_args.push(crate::session::namespace_label(l));
             }
             #[cfg(windows)]
             crate::platform::spawn_server_hidden(&exe, &server_args)?;

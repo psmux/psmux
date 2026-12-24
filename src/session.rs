@@ -194,8 +194,9 @@ pub fn warm_target_addressable(target: &str) -> bool {
 /// A namespaced session is stored as `<ns>__<name>`, so the namespace is the
 /// text before the first `__`. A bare name has none, and neither does the
 /// default namespace's own warm helper `__warm__` (its `__` is not a
-/// separator). Used to work out which server family a client belongs to from
-/// the full name it was attached with.
+/// separator). The answer is the namespace's key (see [`namespace_key`]). Used
+/// to work out which server family a client belongs to from the full name it
+/// was attached with.
 pub fn session_namespace(full: &str) -> Option<&str> {
     if is_warm_session(full) {
         return None;
@@ -242,6 +243,54 @@ pub fn namespaced_session_base_with(
         }
         _ => name.to_string(),
     }
+}
+
+/// The registry key of the `-L` namespace the user calls `name`: the text its
+/// registry bases start with, before the `__` separator.
+///
+/// `<ns>__<session>` reads one way only when the first `__` in it is the
+/// separator. A `-L` name with `__` in it or with a `_` at its end broke that
+/// (discussion #844): `-L xa__xb` session `xc` and `-L xa` session `xb__xc`
+/// shared every registry file, as did `-L a_` session `b` and `-L a` session
+/// `_b`. So a `_` that is followed by another `_` or ends the name is written
+/// `~u`, and a `~` that would read as one of these escapes is written `~t`.
+/// No key contains `__` or ends with `_`, no two names share a key (nor a file
+/// on a file system that ignores case), and every other name is its own key,
+/// so its file names are what they always were.
+///
+/// Everything past the command line works with the key: `AppState::socket_name`,
+/// the bases, the shared mode marker and mutex names. The user's spelling comes
+/// back through [`namespace_label`] wherever it is shown or put on the command
+/// line of another psmux.
+pub fn namespace_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('_', None | Some('_')) => key.push_str("~u"),
+            ('~', Some('u' | 'U' | 't' | 'T')) => key.push_str("~t"),
+            _ => key.push(c),
+        }
+    }
+    key
+}
+
+/// The `-L` name whose registry key is `key`: the inverse of [`namespace_key`].
+pub fn namespace_label(key: &str) -> String {
+    let mut name = String::with_capacity(key.len());
+    let mut rest = key;
+    while let Some(c) = rest.chars().next() {
+        let (out, used) = if rest.starts_with("~u") {
+            ('_', 2)
+        } else if rest.starts_with("~t") {
+            ('~', 2)
+        } else {
+            (c, c.len_utf8())
+        };
+        name.push(out);
+        rest = &rest[used..];
+    }
+    name
 }
 
 /// The registry base a session NAMED `name` gets under namespace `ns`: the
@@ -4366,3 +4415,6 @@ mod tests_kill_session_all;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1211_standby_build.rs"]
 mod tests_issue1211_standby_build;
+
+#[path = "../tests-rs/test_discussion844_namespace_key.rs"]
+mod tests_discussion844_namespace_key;

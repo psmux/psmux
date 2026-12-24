@@ -5177,7 +5177,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                 let mut server_args: Vec<String> = vec!["server".into(), "-s".into(), name.clone()];
                 if let Some(ref sn) = app.socket_name {
                     server_args.push("-L".into());
-                    server_args.push(sn.clone());
+                    server_args.push(crate::session::namespace_label(sn));
                 }
                 if let Some(ref dir) = start_dir {
                     server_args.push("-d".into());

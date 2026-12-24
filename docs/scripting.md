@@ -1206,6 +1206,15 @@ with `invalid session: NAME`. A session named `a__b` would otherwise share its f
 session `b` of `-L a`. Under `-L` any name works, including one that starts with the namespace
 itself (`psmux -L work new-session -s work__x`, then `-t work__x`).
 
+A namespace name with `__` in it or with `_` at its end is written differently on disk, so that
+the first `__` of a file name always ends the namespace: a `_` that is followed by another `_`
+or ends the name becomes `~u` (and a `~` before `u` or `t` becomes `~t`). Session `b` of
+`-L my__ns` is `my~u_ns__b.*`, and of `-L work_` it is `work~u__b.*`. Use the name as you chose
+it with `-L`; the written form matters only to a script that reads the files, or that sets
+`PSMUX_SESSION_NAME`. Every other name is stored as it is. A server that an older psmux started
+under such a name keeps its old files: end it before you upgrade, or with `psmux kill-server -a`
+afterwards, which ends the servers of every namespace.
+
 ## Key Binding Management
 
 ```powershell
