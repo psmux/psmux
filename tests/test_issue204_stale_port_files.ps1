@@ -31,6 +31,21 @@ function Start-Process-Timeout {
     }
 }
 
+# Wait until the server of $Session has exited, up to 20 s. Files that are there
+# while it still runs are not stale: on a cold machine the server needs 6 s to
+# notice the failed spawn and end, and a fixed 3 s wait looked too early.
+function Wait-ServerExit {
+    param([string]$Session)
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $id = 0
+    while ($sw.ElapsedMilliseconds -lt 20000) {
+        if (-not $id) { try { $id = [int](((Get-Content "$psmuxDir\$Session.pid" -Raw -EA Stop).Trim() -split ':')[0]) } catch {} }
+        if (-not (Test-Path "$psmuxDir\$Session.port") -and -not (Test-Path "$psmuxDir\$Session.key")) { return $true }
+        if ($id -and -not (Get-Process -Id $id -EA SilentlyContinue)) { Start-Sleep -Milliseconds 500; return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
 # === TEST 1: Nonexistent binary leaves no stale port file ===
 Write-Host "`n[Test 1] Nonexistent binary: no stale port file after server exits" -ForegroundColor Yellow
 $SESSION1 = "stale_test_204_1"
@@ -40,6 +55,7 @@ Start-Sleep -Milliseconds 500
 # Launch with a nonexistent binary
 Start-Process-Timeout -FilePath $PSMUX -ArgumentList "new-session","-d","-s",$SESSION1,"C:\nonexistent_path_204\binary.exe" -TimeoutSec 10
 Start-Sleep -Seconds 3
+[void](Wait-ServerExit $SESSION1)
 
 # Check WITHOUT running any other psmux command (to avoid cleanup_stale_port_files)
 $portExists = Test-Path "$psmuxDir\$SESSION1.port"
@@ -70,6 +86,7 @@ Start-Sleep -Milliseconds 500
 
 Start-Process-Timeout -FilePath $PSMUX -ArgumentList "new-session","-d","-s",$SESSION2,"C:\nonexistent_path_204\ghost.exe" -TimeoutSec 10
 Start-Sleep -Seconds 3
+[void](Wait-ServerExit $SESSION2)
 
 $lsOutput = & $PSMUX ls 2>&1 | Out-String
 if ($lsOutput -notmatch $SESSION2) { Write-Pass "Ghost session not listed in 'psmux ls'" }
@@ -84,6 +101,7 @@ Start-Sleep -Milliseconds 500
 
 Start-Process-Timeout -FilePath $PSMUX -ArgumentList "new-session","-d","-s",$SESSION3,"C:\nonexistent_path_204\check.exe" -TimeoutSec 10
 Start-Sleep -Seconds 3
+[void](Wait-ServerExit $SESSION3)
 
 & $PSMUX has-session -t $SESSION3 2>$null
 if ($LASTEXITCODE -ne 0) { Write-Pass "has-session correctly reports session does not exist" }
@@ -126,6 +144,7 @@ Start-Sleep -Milliseconds 500
 
 Start-Process-Timeout -FilePath $PSMUX -ArgumentList "new-session","-d","-s",$SESSION5,"C:\nonexistent_path_204\consist.exe" -TimeoutSec 10
 Start-Sleep -Seconds 3
+[void](Wait-ServerExit $SESSION5)
 
 $lsOutput5 = & $PSMUX ls 2>&1 | Out-String
 $lsShows = $lsOutput5 -match $SESSION5

@@ -63,6 +63,61 @@ pub fn set_held_marker(base: &str, held: bool) {
     }
 }
 
+/// Record which build the standby `base`, process `pid`, runs (issue #1211).
+/// The pid ties the file to this server, so one left by an earlier standby
+/// never vouches for a later one.
+pub fn write_standby_build(base: &str, pid: u32) {
+    let path = crate::paths::build_file(base);
+    let value = standby_build_line(pid, &crate::types::build_version_string());
+    if std::fs::read_to_string(&path).map(|s| s.trim() != value).unwrap_or(true) {
+        let _ = std::fs::write(&path, value);
+    }
+}
+
+fn standby_build_line(pid: u32, build: &str) -> String {
+    format!("{} {}", pid, build)
+}
+
+/// Whether the standby whose `.pid` and `.build` files read as given runs
+/// `build`. No `.build` file is a standby from before the file existed, which
+/// is an older build by definition.
+fn standby_build_matches_in(pid_body: Option<&str>, build_body: Option<&str>, build: &str) -> bool {
+    let Some((pid, _)) = pid_body.and_then(parse_pid_file_contents) else { return false };
+    build_body.map(str::trim) == Some(standby_build_line(pid, build).as_str())
+}
+
+/// Whether the standby `base` may become a session of this client: it runs
+/// the same build, or it is the namespace's held, empty server (#734), which
+/// the user started and set up, and which stays what it is until it is
+/// stopped, as a tmux server does.
+///
+/// A standby outlives an upgrade: it is a process of the old build, and
+/// `new-session` used to turn it into the new session, which then ran the old
+/// code while `psmux -V` named the new version (issue #1211: `if-shell` left
+/// `#{pid}` unexpanded, as 3.3.8 did, under a 3.4.0 client).
+pub fn standby_build_matches(base: &str) -> bool {
+    if std::path::Path::new(&crate::paths::held_file(base)).is_file() {
+        return true;
+    }
+    standby_build_matches_in(
+        std::fs::read_to_string(crate::paths::pid_file(base)).ok().as_deref(),
+        std::fs::read_to_string(crate::paths::build_file(base)).ok().as_deref(),
+        &crate::types::build_version_string(),
+    )
+}
+
+/// End a standby of another build, so the cold spawned session puts one of
+/// its own build in its place. `kill-session` ends only the server it is sent
+/// to, in every release that had a standby.
+pub fn retire_standby(addr: &str, key: &str) {
+    // A dead port is refused only after about 2 s of SYN retries on Windows.
+    let up = addr.parse().is_ok_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(100)).is_ok());
+    if !up {
+        return;
+    }
+    let _ = send_auth_cmd_response(addr, key, b"kill-session\n");
+}
+
 /// Environment variable through which `start-server` hands the standby it just
 /// started to the commands queued after it (issue #734). Set only on those
 /// child invocations, never in a server's environment.
@@ -139,8 +194,9 @@ pub fn warm_target_addressable(target: &str) -> bool {
 /// A namespaced session is stored as `<ns>__<name>`, so the namespace is the
 /// text before the first `__`. A bare name has none, and neither does the
 /// default namespace's own warm helper `__warm__` (its `__` is not a
-/// separator). Used to work out which server family a client belongs to from
-/// the full name it was attached with.
+/// separator). The answer is the namespace's key (see [`namespace_key`]). Used
+/// to work out which server family a client belongs to from the full name it
+/// was attached with.
 pub fn session_namespace(full: &str) -> Option<&str> {
     if is_warm_session(full) {
         return None;
@@ -187,6 +243,54 @@ pub fn namespaced_session_base_with(
         }
         _ => name.to_string(),
     }
+}
+
+/// The registry key of the `-L` namespace the user calls `name`: the text its
+/// registry bases start with, before the `__` separator.
+///
+/// `<ns>__<session>` reads one way only when the first `__` in it is the
+/// separator. A `-L` name with `__` in it or with a `_` at its end broke that
+/// (discussion #844): `-L xa__xb` session `xc` and `-L xa` session `xb__xc`
+/// shared every registry file, as did `-L a_` session `b` and `-L a` session
+/// `_b`. So a `_` that is followed by another `_` or ends the name is written
+/// `~u`, and a `~` that would read as one of these escapes is written `~t`.
+/// No key contains `__` or ends with `_`, no two names share a key (nor a file
+/// on a file system that ignores case), and every other name is its own key,
+/// so its file names are what they always were.
+///
+/// Everything past the command line works with the key: `AppState::socket_name`,
+/// the bases, the shared mode marker and mutex names. The user's spelling comes
+/// back through [`namespace_label`] wherever it is shown or put on the command
+/// line of another psmux.
+pub fn namespace_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('_', None | Some('_')) => key.push_str("~u"),
+            ('~', Some('u' | 'U' | 't' | 'T')) => key.push_str("~t"),
+            _ => key.push(c),
+        }
+    }
+    key
+}
+
+/// The `-L` name whose registry key is `key`: the inverse of [`namespace_key`].
+pub fn namespace_label(key: &str) -> String {
+    let mut name = String::with_capacity(key.len());
+    let mut rest = key;
+    while let Some(c) = rest.chars().next() {
+        let (out, used) = if rest.starts_with("~u") {
+            ('_', 2)
+        } else if rest.starts_with("~t") {
+            ('~', 2)
+        } else {
+            (c, c.len_utf8())
+        };
+        name.push(out);
+        rest = &rest[used..];
+    }
+    name
 }
 
 /// The registry base a session NAMED `name` gets under namespace `ns`: the
@@ -535,6 +639,8 @@ pub fn remove_session_id_file(port_file_base: &str) {
     // `<ns>__<name>.act` after `-L <ns> kill-server` in test_mouse_hover) and
     // would keep ranking a session that no longer exists.
     remove_session_activity_file(port_file_base);
+    // And a standby's `.build` file (issue #1211).
+    let _ = std::fs::remove_file(crate::paths::build_file(port_file_base));
 }
 
 /// Remove the `.act` activity stamp for a session (issue #603).
@@ -674,7 +780,7 @@ fn cleanup_stale_port_files_in(psmux_dir: &Path) {
 /// Registry file extensions that only ever exist as satellites of a `.port`
 /// entry. Anything else in the data dir (`next_session_id`, its `.lock`, debug
 /// logs, the `instances/` and `servers/` subdirectories) is never touched.
-const ORPHAN_REGISTRY_EXTS: &[&str] = &["sid", "key", "pid", "spawnlock", "act", "held"];
+const ORPHAN_REGISTRY_EXTS: &[&str] = &["sid", "key", "pid", "spawnlock", "act", "held", "build"];
 
 /// How long a `.port`-less registry file must sit untouched before it is
 /// considered abandoned (issue #530).
@@ -2254,6 +2360,8 @@ pub(crate) fn remove_session_registry_files(port_path: &Path) {
     // And a standby's `.held` marker (issue #734).
     let held_path = port_path.with_extension("held");
     let _ = std::fs::remove_file(&held_path);
+    // And its `.build` file (issue #1211).
+    let _ = std::fs::remove_file(port_path.with_extension("build"));
 }
 
 /// Outcome of a single AUTH handshake against the listener on a port.
@@ -4303,3 +4411,11 @@ mod tests_stale_registry_exited_pid;
 #[cfg(test)]
 #[path = "../tests-rs/test_kill_session_all.rs"]
 mod tests_kill_session_all;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1211_standby_build.rs"]
+mod tests_issue1211_standby_build;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_discussion844_namespace_key.rs"]
+mod tests_discussion844_namespace_key;

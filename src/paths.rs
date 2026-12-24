@@ -233,6 +233,13 @@ pub fn held_file(session: impl AsRef<str>) -> String {
     format!("{}\\{}.held", psmux_dir(), session.as_ref())
 }
 
+/// Path to a standby's `.build` file: which psmux build the standby runs, so
+/// a client only claims one of its own build (issue #1211,
+/// `session::standby_build_matches`).
+pub fn build_file(session: impl AsRef<str>) -> String {
+    format!("{}\\{}.build", psmux_dir(), session.as_ref())
+}
+
 /// Path to a session's `.spawnlock` file (the warm-pool spawn lock).
 pub fn spawnlock_file(session: impl AsRef<str>) -> String {
     format!("{}\\{}.spawnlock", psmux_dir(), session.as_ref())

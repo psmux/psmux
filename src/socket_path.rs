@@ -76,7 +76,7 @@ pub fn is_hashed_namespace(ns: &str) -> bool {
 }
 
 fn label_namespace(label: &str) -> Option<String> {
-    if label == "default" { None } else { Some(label.to_string()) }
+    if label == "default" { None } else { Some(crate::session::namespace_key(label)) }
 }
 
 /// `/tmp/psmux-<pid>/<label>`, the first field of `$TMUX` in panes.
@@ -179,7 +179,7 @@ pub fn socket_path_for(ns: Option<&str>, psmux_dir: &str, recorded: Option<&str>
                     return p.to_string();
                 }
             }
-            format!("{}/{}", psmux_dir, n)
+            format!("{}/{}", psmux_dir, crate::session::namespace_label(n))
         }
     }
 }
@@ -195,7 +195,8 @@ pub fn tmux_env_path_for(ns: Option<&str>, server_pid: u32, recorded: Option<&st
             }
         }
     }
-    format!("/tmp/psmux-{}/{}", server_pid, ns.unwrap_or("default"))
+    let label = ns.map(crate::session::namespace_label);
+    format!("/tmp/psmux-{}/{}", server_pid, label.as_deref().unwrap_or("default"))
 }
 
 static SERVER_SOCKET_PATH: OnceLock<Option<String>> = OnceLock::new();

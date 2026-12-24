@@ -268,7 +268,7 @@ fn ensure_server_started(ns: Option<&str>) -> Result<(Marker, bool), String> {
     let mut args: Vec<String> = vec!["server".into(), super::SHARED_SERVER_ARG.into()];
     if let Some(n) = ns {
         args.push("-L".into());
-        args.push(n.to_string());
+        args.push(crate::session::namespace_label(n));
     }
     stdio_not_inheritable();
     #[cfg(windows)]
@@ -344,7 +344,7 @@ fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
     let mut cmd = std::process::Command::new(exe);
     if let Some(n) = ns {
-        cmd.arg("-L").arg(n);
+        cmd.arg("-L").arg(crate::session::namespace_label(n));
     }
     if let Some(c) = control {
         cmd.arg(c);
@@ -637,7 +637,7 @@ pub(super) fn server_start_args(args: &[String]) -> Option<(Option<String>, NewS
         let value = args.get(i + 1).cloned();
         match args[i].as_str() {
             "-s" => out.name = value,
-            "-L" => ns = value,
+            "-L" => ns = value.as_deref().map(crate::session::namespace_key),
             "-d" => out.start_dir = value,
             "-n" => out.window_name = value,
             "-c" => out.command = value,

@@ -2125,6 +2125,7 @@ pub fn request_client_prompt(app: &mut AppState, args: &str) -> Result<PromptReq
         single,
         numeric,
         search: spec.search,
+        complete: spec.completes(),
     });
     Ok(PromptRequestOutcome::Queued(id))
 }

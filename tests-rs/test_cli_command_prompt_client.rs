@@ -184,6 +184,24 @@ fn the_wire_form_round_trips_without_the_connection_id() {
     assert_eq!(back.prompts, req.prompts);
 }
 
+#[test]
+fn only_a_command_type_prompt_completes_with_tab() {
+    // tmux completes at a prompt of the `command` type only, which every
+    // command-prompt without -T is (prompt.c:1695 at tag 3.8a).
+    let mut app = app_with_clients(&[100]);
+    assert!(queued(&mut app, "-p say \"set -g @s '%%'\"").complete);
+    app.prompt_request = None;
+    assert!(queued(&mut app, "-T command -p say \"set -g @s '%%'\"").complete);
+    app.prompt_request = None;
+    assert!(!queued(&mut app, "-T window-target -p idx \"select-window -t ':%%'\"").complete);
+    app.prompt_request = None;
+    assert!(!queued(&mut app, "-T search -p find \"set -g @s '%%'\"").complete);
+    // A server from before the field sends none: no completion.
+    let old = r#"{"id":1,"pid":100,"prompts":[],"template":null,"key":false,"single":false,"numeric":false,"search":false}"#;
+    let back: crate::types::PromptRequest = serde_json::from_str(old).unwrap();
+    assert!(!back.complete);
+}
+
 // ───────────────────────── waiting ─────────────────────────
 
 #[test]

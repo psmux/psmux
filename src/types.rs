@@ -187,6 +187,11 @@ pub struct PromptRequest {
     pub single: bool,
     pub numeric: bool,
     pub search: bool,
+    /// A prompt of tmux's `command` type, where Tab completes a word
+    /// (CommandPromptSpec::completes). A server from before this field
+    /// sends none, and its prompts do not complete.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 /// The synthetic tty a client is listed under (`#{client_name}`): its process
@@ -6056,7 +6061,16 @@ impl CtrlReq {
 /// A client that already has this exact frame is not sent it again
 /// ([`frame_owed`]).
 pub fn push_frame(frame: &str) {
-    push_frame_inner(frame, None);
+    push_frame_inner(frame, None, None);
+}
+
+/// Put `frame` in the slots of the clients `to` and no others: a frame of the
+/// shared server is one session's screen (server/shared/frame.rs), which also
+/// decides who is owed it. `answered` is the client whose dump-state reply
+/// `frame` is, as for [`push_frame_answered`].
+pub fn push_frame_to(frame: &mut String, to: &[u64], answered: Option<u64>) {
+    let carried = push_frame_inner(frame, answered, Some(to));
+    merge_carried(frame, carried);
 }
 
 /// Forget what every client was last given, so the next frame reaches all
@@ -6074,7 +6088,11 @@ pub fn invalidate_delivered_frames() {
 /// push, but its one-shots travel only in the reply. Any older unread events
 /// move out of its slot into that reply, before the newer reply's events.
 pub fn push_frame_answered(frame: &mut String, answered: Option<u64>) {
-    let mut carried = push_frame_inner(frame, answered);
+    let carried = push_frame_inner(frame, answered, None);
+    merge_carried(frame, carried);
+}
+
+fn merge_carried(frame: &mut String, mut carried: crate::frame_oneshot::OneShots) {
     if !carried.is_empty() {
         carried.merge_newer(crate::frame_oneshot::take(frame));
         crate::frame_oneshot::append(frame, &carried);
@@ -6083,12 +6101,16 @@ pub fn push_frame_answered(frame: &mut String, answered: Option<u64>) {
 
 /// Keep the new frame immutable throughout fanout: events carried from the
 /// requester's slot belong to its reply, never to another client's frame.
-fn push_frame_inner(frame: &str, answered: Option<u64>) -> crate::frame_oneshot::OneShots {
+/// With `to`, only those clients get the frame, and each of them does.
+fn push_frame_inner(frame: &str, answered: Option<u64>, to: Option<&[u64]>) -> crate::frame_oneshot::OneShots {
     let key = frame_key(frame);
     let mut carried = crate::frame_oneshot::OneShots::default();
     if let Ok(mut slots) = FRAME_PUSH_SLOTS.lock() {
         slots.retain_mut(|r| {
             let FrameReceiver { client_id, slot, poke, last_key } = r;
+            if to.is_some_and(|to| !to.contains(client_id)) {
+                return true;
+            }
             match slot.lock() {
                 Ok(mut s) => {
                     // The client whose dump-state this answers is pushed the
@@ -6100,7 +6122,7 @@ fn push_frame_inner(frame: &str, answered: Option<u64>) -> crate::frame_oneshot:
                     // changed or the client has never had one, so this is one
                     // copy per real change, not one per poll.
                     let requester = Some(*client_id) == answered;
-                    if !requester && !frame_owed(*last_key, key, s.is_some()) {
+                    if !requester && to.is_none() && !frame_owed(*last_key, key, s.is_some()) {
                         return true;
                     }
                     *last_key = key;

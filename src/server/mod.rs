@@ -643,6 +643,11 @@ fn ensure_session_registry_files(app: &AppState) {
         let _ = std::fs::write(&pid_path, &pid_value);
     }
 
+    // Which build a claim would get (issue #1211).
+    if app.is_warm_server() {
+        crate::session::write_standby_build(&base, self_pid);
+    }
+
     crate::startup_trace::mark("srv.reg.pid");
 
     // Establish the namespace's stable identity (issue #509) before the .port
@@ -1209,7 +1214,7 @@ fn spawn_warm_server(app: &AppState) {
     let mut args: Vec<String> = vec!["server".into(), "-s".into(), "__warm__".into()];
     if let Some(ref sn) = app.socket_name {
         args.push("-L".into());
-        args.push(sn.clone());
+        args.push(crate::session::namespace_label(sn));
     }
     // Pass current terminal dimensions so the warm server's first window
     // and warm pane are spawned at the right size.

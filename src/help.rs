@@ -48,7 +48,8 @@ pub const PREFIX_DEFAULTS: &[(&str, &str)] = &[
     // with its history, and `select-window` resolves an index or a name. It
     // used to be `select-window-index`, a box of the client's own that took
     // four keys and let the rest reach the pane (#821). `-T window-target` is
-    // kept for the reason given for `.` below. The client opens the same
+    // kept for the reason given for `.` below, so Tab completes nothing at
+    // this prompt (tmux 3.8a binds it without -T). The client opens the same
     // prompt from WINDOW_INDEX_PROMPT_ARGS before the first state sync.
     ("'",       "command-prompt -T window-target -p index \"select-window -t ':%%'\""),
     // tmux binds `.` by default: prompt for an index and move the current
@@ -58,12 +59,16 @@ pub const PREFIX_DEFAULTS: &[(&str, &str)] = &[
     // quoting form psmux's parser reads. parse_command_line strips the quotes
     // again before move-window sees the index, so the two are equivalent.
     //
-    // `-T target` is what every tmux release from 3.4 to 3.7b binds here. tmux
-    // dropped the `target` and `window-target` prompt types after 3.7b (7b02cb6d,
-    // "Fix . and ; bindings"), so its own HEAD now writes the binding without a
-    // prompt type. It is kept because it is what a user copying a released tmux
-    // will have, and psmux consumes and ignores the flag either way: the prompt
-    // types only ever chose which completions tmux offered, and psmux has none.
+    // `-T target` is what every tmux release from 3.4 to 3.7c binds here. tmux
+    // 3.8 dropped the `target` and `window-target` prompt types (7b02cb6d, "Fix
+    // . and ; bindings"), so tmux 3.8a binds `.` and `'` without a prompt type
+    // (key-bindings.c:397 and :404 at tag 3.8a) and refuses the two names as
+    // "unknown type". They are kept here because they are what a user copying
+    // tmux 3.7c or older will have. The prompt type only chooses what Tab
+    // completes: a prompt without `-T` completes command, option and layout
+    // names (crate::prompt_complete), and these two complete nothing, since
+    // psmux has no target completion. So in this one respect the two keys
+    // still differ from tmux 3.8a, where Tab completes the names there too.
     (".",       "command-prompt -T target \"move-window -t '%%'\""),
     ("0",       "select-window -t :0"),
     ("1",       "select-window -t :1"),

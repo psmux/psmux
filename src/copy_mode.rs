@@ -2516,7 +2516,7 @@ pub fn tick_auto_refresh(app: &mut AppState) -> bool {
 }
 
 /// What a key did to the input of a copy-mode prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptEdit {
     /// The key edited the input or moved the cursor.
     Edited,
@@ -2524,6 +2524,10 @@ pub enum PromptEdit {
     HistoryUp,
     /// Down or C-n: a newer entry.
     HistoryDown,
+    /// Tab found several names and had nothing more to put in: the
+    /// prompt shows them after the cursor until the next key
+    /// (crate::prompt_complete).
+    Matches(Vec<String>),
     /// Not a line editing key.
     Other,
 }
@@ -2545,6 +2549,9 @@ pub enum PromptEdit {
 /// prompt is open and clears it when a prompt opens. `top_buffer` gives the
 /// top paste buffer, and is only called for a C-y with nothing saved, because
 /// the client's prompts have to ask the server for it.
+///
+/// Tab is not an editing key here: a prompt that completes with Tab calls
+/// [`prompt_edit_completing`].
 pub fn prompt_edit(
     input: &mut String,
     back: &mut usize,
@@ -2553,6 +2560,32 @@ pub fn prompt_edit(
     key: &str,
     top_buffer: impl FnOnce() -> Option<String>,
 ) -> PromptEdit {
+    prompt_edit_completing(input, back, saved, separators, key, top_buffer, None::<fn() -> Vec<String>>)
+}
+
+/// [`prompt_edit`] at a prompt that may complete with Tab. `aliases` is Some
+/// at a prompt of tmux's `command` type, the only type where Tab completes
+/// (prompt.c:1695 at tag 3.8a), and gives the `command-alias` names
+/// when there is a word to complete (crate::prompt_complete::complete).
+/// With None, Tab is no editing key, as at a search prompt.
+pub fn prompt_edit_completing(
+    input: &mut String,
+    back: &mut usize,
+    saved: &mut Option<String>,
+    separators: &str,
+    key: &str,
+    top_buffer: impl FnOnce() -> Option<String>,
+    aliases: Option<impl FnOnce() -> Vec<String>>,
+) -> PromptEdit {
+    // Tab is handled and stops at the prompt even when nothing completes
+    // (prompt.c:1311 to :1314).
+    if key.eq_ignore_ascii_case("tab") {
+        let Some(aliases) = aliases else { return PromptEdit::Other };
+        return match crate::prompt_complete::complete(input, back, aliases) {
+            crate::prompt_complete::TabResult::Matches(list) => PromptEdit::Matches(list),
+            _ => PromptEdit::Edited,
+        };
+    }
     let mut chars: Vec<char> = input.chars().collect();
     let len = chars.len();
     let mut b = (*back).min(len);
