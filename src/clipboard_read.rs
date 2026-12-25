@@ -168,6 +168,13 @@ pub(crate) fn reply(selection: u8, data: &str, bel: bool) -> String {
     out
 }
 
+/// Whether a batch of one of `app`'s panes waits here. One atomic load while
+/// none waits.
+pub(crate) fn waits_for(app: &AppState) -> bool {
+    ANY_WAITING.load(Ordering::Acquire)
+        && WAITING.lock().is_ok_and(|waiting| waiting.iter().any(|b| has_pane(app, b.pane_id)))
+}
+
 /// Answer and deliver the waiting batches of the panes `owns` says are this
 /// server's. A clipboard write earlier in a batch goes to the buffers first,
 /// so a query after it reads it back, as tmux's in-order parser does. A batch

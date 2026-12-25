@@ -1123,19 +1123,33 @@ fn run(ns: Option<String>) -> ! {
                 crate::style_colours::reconcile(app);
                 // Mode 2031: report a pane that turned light or dark.
                 crate::pane_theme::send_updates(app);
-                // A pane's OSC 52 query, answered by the session that has
-                // the pane.
-                crate::clipboard_read::serve(app, crate::clipboard_read::has_pane);
-                // A shell's OSC 133 marks: the hooks of the session that has
-                // the pane.
-                if crate::shell_events::serve(app, crate::clipboard_read::has_pane) {
-                    lp.state_dirty = true;
-                    lp.meta_dirty = true;
-                }
             })
             .into_iter()
             .map(|sid| (sid, "panic")),
         );
+        // A pane's OSC 52 query and a shell's OSC 133 marks, served by the
+        // session that has the pane, and as a request of it: the reply and the
+        // marks' hooks use the paste buffers, which a session holds only while
+        // they are lent to it. Served in the pass above, a query got no reply
+        // and a hook saw no buffers.
+        for (sid, s) in sessions.iter_mut() {
+            if groups.is_borrower(*sid)
+                || !(crate::clipboard_read::waits_for(&s.app) || crate::shell_events::waits_for(&s.app))
+            {
+                continue;
+            }
+            let flow = run_request(s, &mut ids, &mut bufs, &ns, |app, lp| {
+                crate::clipboard_read::serve(app, crate::clipboard_read::has_pane);
+                if crate::shell_events::serve(app, crate::clipboard_read::has_pane) {
+                    lp.state_dirty = true;
+                    lp.meta_dirty = true;
+                }
+                Ok(Flow::Continue)
+            });
+            if matches!(flow, Flow::EndSession) {
+                ended.push((*sid, "panic"));
+            }
+        }
         crate::clipboard_read::drop_orphans(|id| {
             sessions.values().any(|s| crate::clipboard_read::has_pane(&s.app, id))
         });

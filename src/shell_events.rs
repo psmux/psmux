@@ -58,6 +58,13 @@ pub(crate) fn serve(app: &mut AppState, owns: impl Fn(&AppState, usize) -> bool)
     ran
 }
 
+/// Whether an event of one of `app`'s panes waits here. One atomic load while
+/// none waits.
+pub(crate) fn waits_for(app: &AppState) -> bool {
+    ANY_WAITING.load(Ordering::Acquire)
+        && WAITING.lock().is_ok_and(|waiting| waiting.iter().any(|(id, _)| crate::clipboard_read::has_pane(app, *id)))
+}
+
 /// Run `hook` with `pane_id` as the target, as a command with `-t %id` runs.
 /// Nothing when the hook is not set or the pane has gone. True when it ran.
 pub(crate) fn run_hook(app: &mut AppState, pane_id: usize, hook: &str) -> bool {
