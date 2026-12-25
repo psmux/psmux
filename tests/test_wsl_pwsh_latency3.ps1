@@ -46,6 +46,10 @@ Write-Host "  Port: $port  Key length: $($key.Length)"
 Write-Host "Connecting to localhost:$port..."
 $tcp = [System.Net.Sockets.TcpClient]::new("127.0.0.1", [int]$port)
 $tcp.NoDelay = $true
+# A server owes no line for every write (PERSISTENT has no answer, and a shared
+# server has no frame to push there), so no read may wait without an end.
+$tcp.ReceiveTimeout = 2000
+function Read-Reply { try { [string]$reader.ReadLine() } catch { '' } }
 $stream = $tcp.GetStream()
 $reader = [System.IO.StreamReader]::new($stream)
 $writer = [System.IO.StreamWriter]::new($stream)
@@ -53,18 +57,18 @@ $writer.AutoFlush = $true
 
 # 5. AUTH + PERSISTENT
 $writer.WriteLine("AUTH $key")
-$authResp = $reader.ReadLine()
+$authResp = Read-Reply
 Write-Host "  Auth: $authResp"
 if ($authResp -ne "OK") { Write-Host "AUTH FAILED"; $tcp.Close(); exit 1 }
 
 $writer.WriteLine("PERSISTENT")
-$persResp = $reader.ReadLine()
+$persResp = Read-Reply
 Write-Host "  Persistent: $persResp"
 
 # Helper: send command, read response
 function Send-Cmd($cmd) {
     $writer.WriteLine($cmd)
-    $resp = $reader.ReadLine()
+    $resp = Read-Reply
     return $resp
 }
 
@@ -102,12 +106,12 @@ foreach ($ch in $chars.ToCharArray()) {
     
     # Send the character
     $writer.WriteLine("send-text `"$ch`"")
-    $sendResp = $reader.ReadLine()  # "OK"
+    $sendResp = Read-Reply  # "OK"
     $sendMs = $sw.ElapsedMilliseconds
     
     # Immediately request dump-state and measure total time
     $writer.WriteLine("dump-state")
-    $dumpResp = $reader.ReadLine()
+    $dumpResp = Read-Reply
     $totalMs = $sw.ElapsedMilliseconds
     
     # Check if we got NC or real data
@@ -119,7 +123,7 @@ foreach ($ch in $chars.ToCharArray()) {
         while ($isNC -and $sw.ElapsedMilliseconds -lt 100) {
             Start-Sleep -Milliseconds 1
             $writer.WriteLine("dump-state")
-            $dumpResp = $reader.ReadLine()
+            $dumpResp = Read-Reply
             $isNC = ($dumpResp.Trim() -eq "NC")
             if ($isNC) { $ncCount++ }
         }
