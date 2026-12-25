@@ -4,8 +4,18 @@ $SESSION = "cursor_test_$(Get-Random -Maximum 9999)"
 $PSMUX = "psmux"
 
 function Log($msg) { Write-Host $msg }
+$script:Failed = 0
 function Pass($name) { Write-Host "  PASS: $name" -ForegroundColor Green }
-function Fail($name, $detail) { Write-Host "  FAIL: $name - $detail" -ForegroundColor Red }
+function Fail($name, $detail) { Write-Host "  FAIL: $name - $detail" -ForegroundColor Red; $script:Failed++ }
+
+# Without Claude Code the pane only holds the typed word "claude" and an error,
+# which the checks below used to take for a running Claude.
+if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+    Write-Host "[SKIP] claude (Claude Code) is not on PATH, so there is no Claude cursor to look at" -ForegroundColor Yellow
+    exit 0
+}
+$startDir = Join-Path $env:TEMP "cctest"
+New-Item -ItemType Directory -Force $startDir | Out-Null
 
 # Cleanup
 Log "Cleaning up old sessions..."
@@ -14,8 +24,8 @@ Start-Sleep 2
 
 # Start PSMUX session
 Log ""
-Log "=== Starting PSMUX session '$SESSION' with -c c:\cctest ==="
-& $PSMUX new-session -d -s $SESSION -c "c:\cctest" 2>$null
+Log "=== Starting PSMUX session '$SESSION' with -c $startDir ==="
+& $PSMUX new-session -d -s $SESSION -c $startDir 2>$null
 Start-Sleep 3
 
 # Verify session
@@ -25,7 +35,7 @@ Log "  Session info: $info"
 # Verify working directory
 $capture = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
 if ($capture -match "cctest") {
-    Pass "Session started in c:\cctest"
+    Pass "Session started in $startDir"
 } else {
     Fail "Start dir" "capture-pane doesn't show cctest"
 }
@@ -212,3 +222,4 @@ Start-Sleep 1
 Start-Sleep 3
 & $PSMUX kill-server 2>$null
 Log "Done."
+exit $script:Failed

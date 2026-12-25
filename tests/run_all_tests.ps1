@@ -1529,7 +1529,7 @@ $interactiveTests = @(
     "test_claude_mouse", "test_conpty_mouse", "test_mouse_handling", "test_mouse_hover",
     "test_stress_attached", "test_tui_exit_cleanup", "test_claude_cursor_diag",
     "test_issue60_native_tui_mouse", "test_issue15_altgr", "test_cursor_fallback",
-    "test_cursor_style", "test_issue52_cursor", "test_perf_vs_wt"
+    "test_cursor_style", "test_perf_vs_wt"
 )
 # Long-running stress/perf tests
 $perfTests = @(

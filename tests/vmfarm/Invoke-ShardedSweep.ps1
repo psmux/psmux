@@ -162,9 +162,20 @@ $VMNames | ForEach-Object -Parallel {
 Say "checkpoints restored, VMs running"
 # The guest runner's environment: the sandbox flag, plus PSMUX_SERVER_MODE for a
 # shared mode sweep (every suite then talks to one server per namespace, #798).
-$guestEnv = @{ PSMUX_TEST_SANDBOX = '1' }
+# PSMUX_ALLOW_DESTRUCTIVE_TESTS: a guest is put back to its checkpoint before and
+# after a run, so the suites that ask for a disposable machine have one.
+$guestEnv = @{ PSMUX_TEST_SANDBOX = '1'; PSMUX_ALLOW_DESTRUCTIVE_TESTS = '1' }
 if ($ServerMode -eq 'shared') { $guestEnv['PSMUX_SERVER_MODE'] = 'shared' }
 Say "server mode: $ServerMode"
+# About 40 suites run a second time against OpenConsole when they are told where
+# it is, and skip that half without a word on the result line when they are not:
+# no sweep up to round 30 told them. The files are conpty.dll and OpenConsole.exe
+# (x64) from the Microsoft.Windows.Console.ConPTY package on nuget.org.
+$conptyDir = Get-ChildItem (Join-Path $env:USERPROFILE '.psmux-test-data\conpty') -Directory -ErrorAction SilentlyContinue |
+    Where-Object { (Test-Path "$($_.FullName)\conpty.dll") -and (Test-Path "$($_.FullName)\OpenConsole.exe") } |
+    Sort-Object { [version]($_.Name -replace '[^0-9.]') } | Select-Object -Last 1
+if ($conptyDir) { $guestEnv['PSMUX_CONPTY_DIR_FOR_TEST'] = $guestEnv['PSMUX_TEST_CONPTY_DIR'] = 'C:\psmux-conpty'; Say "OpenConsole $($conptyDir.Name) for the suites that take it" }
+else { Say "no OpenConsole under ~\.psmux-test-data\conpty: about 40 suites will SKIP their OpenConsole half" 'Yellow' }
 
 # Lay out C:\psmux in a guest: the tests tree, the repo context, the binaries
 # under test and the prebuilt example helpers, as every shard and the perf
@@ -172,6 +183,10 @@ Say "server mode: $ServerMode"
 function Initialize-FarmGuestTree($s) {
     Invoke-Command -Session $s { Remove-Item C:\psmux -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\psmux\tests, C:\psmux\target\release | Out-Null }
     Copy-Item $zip -Destination 'C:\psmux\tests.zip' -ToSession $s
+    if ($conptyDir) {
+        Invoke-Command -Session $s { New-Item -ItemType Directory -Force C:\psmux-conpty | Out-Null }
+        foreach ($f in 'conpty.dll', 'OpenConsole.exe') { Copy-Item (Join-Path $conptyDir.FullName $f) -Destination "C:\psmux-conpty\$f" -ToSession $s }
+    }
     if (Test-Path $ctxZip) {
         Copy-Item $ctxZip -Destination 'C:\psmux\repo.zip' -ToSession $s
         Invoke-Command -Session $s { Expand-Archive C:\psmux\repo.zip -DestinationPath C:\psmux -Force; Remove-Item C:\psmux\repo.zip }

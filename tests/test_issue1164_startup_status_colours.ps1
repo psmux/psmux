@@ -36,7 +36,7 @@ function Add-Result($name, $ok, $detail) {
     if ($ok) { Write-Host "  PASS: $name $detail" -ForegroundColor Green; $script:pass++ }
     else     { Write-Host "  FAIL: $name $detail" -ForegroundColor Red;   $script:fail++ }
 }
-if (-not $Sandbox) {
+if (-not $Sandbox -and -not $env:PSMUX_ALLOW_DESTRUCTIVE_TESTS) {
     Write-Host "  SKIP: needs -Sandbox (it rewrites ~/.psmux.conf and kills every psmux server)" -ForegroundColor Yellow
     exit 0
 }

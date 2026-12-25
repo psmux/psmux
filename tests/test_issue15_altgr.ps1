@@ -198,7 +198,9 @@ Report "Echo tilde individually"  ($cap -match 'TILDE:~:END')  "got: $(($cap -sp
 Write-Host ""
 Write-Host "--- Test Group 3: TCP send-text Protocol Path ---" -ForegroundColor Cyan
 
-$SESSION = "default"
+# The session's own name: this said "default", which no session has been called
+# for a long time, so the group skipped itself.
+$SESSION = "$(psmux display-message -p '#{session_name}' 2>$null)".Trim()
 $portFile = "$env:USERPROFILE\.psmux\$SESSION.port"
 $keyFile  = "$env:USERPROFILE\.psmux\$SESSION.key"
 $tcpOk = $false
@@ -227,26 +229,21 @@ if ((Test-Path $portFile) -and (Test-Path $keyFile)) {
             $writer.WriteLine('send-keys clear Enter'); $writer.Flush()
             Start-Sleep -Seconds 1
 
-            # Send echo command with AltGr characters via send-text
-            $writer.WriteLine('send-text "Write-Host ""TCP_ALTGR: "'); $writer.Flush()
-            Start-Sleep -Milliseconds 100
-            # Send the actual special characters
-            $writer.WriteLine('send-text "\ @ { } [ ] | ~"'); $writer.Flush()
-            Start-Sleep -Milliseconds 100
-            $writer.WriteLine('send-text """"'); $writer.Flush()
-            Start-Sleep -Milliseconds 100
+            # A line of one quoted string, so what the shell prints is exactly
+            # what arrived.
+            foreach ($part in 'Write-Host ', "'TCP_ALTGR:", '\ @ { } [ ] | ~', ":END'") {
+                $writer.WriteLine('send-text "' + $part.Replace('\', '\\') + '"'); $writer.Flush()
+                Start-Sleep -Milliseconds 100
+            }
             $writer.WriteLine('send-key enter'); $writer.Flush()
             Start-Sleep -Seconds 1
 
             # Capture pane via CLI
             $capTcp = (psmux capture-pane -p 2>$null) -join "`n"
 
-            Report "TCP send-text: backslash passes through"  ($capTcp -match [regex]::Escape('\'))  ""
-            Report "TCP send-text: at-sign passes through"    ($capTcp -match '@')                   ""
-            Report "TCP send-text: curly braces pass through" ($capTcp -match '\{' -and $capTcp -match '\}')  ""
-            Report "TCP send-text: brackets pass through"     ($capTcp -match '\[' -and $capTcp -match '\]')  ""
-            Report "TCP send-text: pipe passes through"       ($capTcp -match '\|')                  ""
-            Report "TCP send-text: tilde passes through"      ($capTcp -match '~')                   ""
+            # The printed line, not the typed one, which starts with the prompt.
+            $printed = @($capTcp -split "`n" | Where-Object { $_ -match '^TCP_ALTGR:' } | ForEach-Object { $_.TrimEnd() })[0]
+            Report "TCP send-text: \ @ { } [ ] | ~ pass through" ($printed -ceq 'TCP_ALTGR:\ @ { } [ ] | ~:END') "printed: [$printed]"
         }
         $tcp.Close()
     } catch {
@@ -255,7 +252,7 @@ if ((Test-Path $portFile) -and (Test-Path $keyFile)) {
 }
 
 if (-not $tcpOk) {
-    Write-Host "  [SKIP] TCP tests skipped (could not connect)" -ForegroundColor Yellow
+    Report "TCP send-text: connected to session '$SESSION'" $false "no port file, or the server did not accept the key"
 }
 
 ###############################################################################
@@ -267,19 +264,23 @@ if (-not $tcpOk) {
 Write-Host ""
 Write-Host "--- Test Group 4: Rust Unit Tests (encode_key_event) ---" -ForegroundColor Cyan
 
-$rustTestOutput = & cargo test --bin psmux input::tests -- --nocapture 2>&1 | Out-String
-$rustTestPassed = $rustTestOutput -match 'test result: ok'
-$rustTestCount = if ($rustTestOutput -match '(\d+) passed') { $Matches[1] } else { "?" }
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Host "  [SKIP] no cargo here: these run with the unit tests" -ForegroundColor Yellow
+} else {
+    $rustTestOutput = & cargo test --bin psmux input::tests -- --nocapture 2>&1 | Out-String
+    $rustTestPassed = $rustTestOutput -match 'test result: ok'
+    $rustTestCount = if ($rustTestOutput -match '(\d+) passed') { $Matches[1] } else { "?" }
 
-Report "Rust unit tests all pass ($rustTestCount tests)"  $rustTestPassed  $(if (-not $rustTestPassed) { $rustTestOutput.Substring(0, [Math]::Min(200, $rustTestOutput.Length)) } else { "" })
+    Report "Rust unit tests all pass ($rustTestCount tests)"  $rustTestPassed  $(if (-not $rustTestPassed) { $rustTestOutput.Substring(0, [Math]::Min(200, $rustTestOutput.Length)) } else { "" })
 
-# Extract individual test names for reporting
-$rustLines = $rustTestOutput -split "`n"
-foreach ($line in $rustLines) {
-    if ($line -match 'test input::tests::(\S+) \.\.\. (\w+)') {
-        $testName = $Matches[1]
-        $testResult = $Matches[2]
-        Report "  Rust: $testName"  ($testResult -eq 'ok')  ""
+    # Extract individual test names for reporting
+    $rustLines = $rustTestOutput -split "`n"
+    foreach ($line in $rustLines) {
+        if ($line -match 'test input::tests::(\S+) \.\.\. (\w+)') {
+            $testName = $Matches[1]
+            $testResult = $Matches[2]
+            Report "  Rust: $testName"  ($testResult -eq 'ok')  ""
+        }
     }
 }
 
