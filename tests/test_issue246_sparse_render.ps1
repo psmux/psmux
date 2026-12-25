@@ -13,7 +13,11 @@
 #      "sparse anomaly" is a row that has a frame tag context (we're clearly in
 #      the middle of a frame) but contains far fewer cells than expected, while
 #      OTHER rows are dense. That is the visual bug from the screenshot.
-#   5. If ANY capture shows >=1 anomalous row, the bug is reproduced.
+#   5. The emitter paints from the top down without synchronized output, so a
+#      capture can land in the middle of a frame: one partial row directly below
+#      the full ones. tmux 3.4 shows the same (9 of 5850 captures, all of that
+#      shape), so it is counted and is not a failure. A partial row anywhere else,
+#      with full rows below it, is the bug.
 
 $ErrorActionPreference = "Continue"
 $PSMUX = (Get-Command psmux -EA Stop).Source
@@ -53,6 +57,7 @@ Start-Sleep -Milliseconds 800
 # Hammer capture-pane and score density.
 $captures = 0
 $anomalies = [System.Collections.ArrayList]::new()
+$midFrame = 0; $framesSeen = 0
 $startSw = [System.Diagnostics.Stopwatch]::StartNew()
 $lastFrameSeen = -1
 
@@ -79,12 +84,12 @@ while ($startSw.Elapsed.TotalSeconds -lt 15) {
         if ($ln -match '\[FRAME (\d+)\]') { $frameNo = [int]$matches[1]; break }
     }
     if ($frameNo -lt 0) { continue }
-    $lastFrameSeen = $frameNo
+    $lastFrameSeen = $frameNo; $framesSeen++
 
     # Score each painted row
     $denseRows = 0
     $sparseRows = 0
-    $sparseDetail = @()
+    $sparseDetail = @(); $lastDense = -1; $lastSparse = -1
     for ($r = 0; $r -lt $lines.Count; $r++) {
         $line = $lines[$r]
         if ([string]::IsNullOrEmpty($line)) { continue }
@@ -92,14 +97,15 @@ while ($startSw.Elapsed.TotalSeconds -lt 15) {
         # Quick heuristic: row contains at least one "#NN" pattern OR is entirely blank between dense neighbours
         $nonSpace = ($line.ToCharArray() | Where-Object { $_ -ne ' ' -and $_ -ne "`t" }).Count
         $hasMarker = ($line -match '#\d\d')
-        if ($hasMarker -and $nonSpace -ge $DENSE_THRESHOLD) { $denseRows++ }
+        if ($hasMarker -and $nonSpace -ge $DENSE_THRESHOLD) { $denseRows++; $lastDense = $r }
         elseif ($hasMarker -and $nonSpace -le $SPARSE_THRESHOLD) {
-            $sparseRows++
+            $sparseRows++; $lastSparse = $r
             $sparseDetail += "row=$r nonSpace=$nonSpace text=[$($line.Substring(0,[Math]::Min(120,$line.Length)))]"
         }
     }
 
-    if ($sparseRows -ge 1 -and $denseRows -ge 5) {
+    if ($sparseRows -eq 1 -and $denseRows -ge 5 -and $lastSparse -eq $lastDense + 1) { $midFrame++ }
+    elseif ($sparseRows -ge 1 -and $denseRows -ge 5) {
         # Anomaly: while most rows are dense, at least one row is sparse mid-frame
         $rec = [PSCustomObject]@{
             Capture = $captures
@@ -120,22 +126,24 @@ Write-Host ""
 Write-Host "=== Reproduction summary ===" -ForegroundColor Cyan
 Write-Host ("Captures taken : {0}" -f $captures)
 Write-Host ("Last frame seen: {0}" -f $lastFrameSeen)
+Write-Host ("Mid frame captures (as in tmux): {0}" -f $midFrame)
 $anomColor = if ($anomalies.Count -gt 0) { "Magenta" } else { "Green" }
 Write-Host ("Anomalies      : {0}" -f $anomalies.Count) -ForegroundColor $anomColor
 
 if ($anomalies.Count -gt 0) {
     Write-Host ""
-    Write-Host "BUG REPRODUCED: at least one captured frame shows the issue #246 sparse-row pattern." -ForegroundColor Magenta
+    Write-Host "[FAIL] a partly drawn row with full rows below it: the issue #246 pattern" -ForegroundColor Red
     # Persist evidence outside repo tree
     $evidenceDir = "$env:USERPROFILE\.psmux-test-data\issue246"
     New-Item -ItemType Directory -Path $evidenceDir -Force | Out-Null
     $evFile = Join-Path $evidenceDir ("repro-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
     $anomalies | ConvertTo-Json -Depth 6 | Set-Content $evFile -Encoding UTF8
     Write-Host "Evidence saved: $evFile" -ForegroundColor DarkGray
+} elseif ($framesSeen -lt 50) {
+    Write-Host "[FAIL] only $framesSeen captures showed a frame, so nothing was tested (is python on PATH?)" -ForegroundColor Red
 } else {
-    Write-Host ""
-    Write-Host "NOT REPRODUCED in this run. Rerun or tune emitter timing." -ForegroundColor Yellow
+    Write-Host "[PASS] $framesSeen captured frames, no partly drawn row above a full one" -ForegroundColor Green
 }
 
 Cleanup
-exit 0
+exit [int]($anomalies.Count -gt 0 -or $framesSeen -lt 50)

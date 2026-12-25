@@ -138,22 +138,21 @@ $pass22 = $r22count -eq 6
 $results += "Test 22: capture-pane -S 0 -E 5 => $r22count lines (expect 6) => $(if($pass22){'PASS'}else{'FAIL'})"
 $results += "  Content: $($r22raw.Trim().Substring(0, [Math]::Min(200, $r22raw.Trim().Length)))"
 
-$r23raw = (& $psmux capture-pane -t fixtest -p -S -5 2>&1) | Out-String
-$r23all = @($r23raw -split "`n" | Where-Object { $_ -ne $null })
-$r23count = $r23all.Count
-# Key check: -S -5 should return at most ~6 lines (NOT the full 30-row screen).
-# The bottom rows may be empty if content hasn't scrolled that far.
-$pass23 = ($r23count -ge 0) -and ($r23count -le 7)
-$results += "Test 23: capture-pane -S -5 => $r23count lines (expect <=7, NOT 30) => $(if($pass23){'PASS'}else{'FAIL'})"
-$results += "  Content: $($r23raw.Trim().Substring(0, [Math]::Min(200, $r23raw.Trim().Length)))"
-
-$r24raw = (& $psmux capture-pane -t fixtest -p -S -3 2>&1) | Out-String
-$r24all = @($r24raw -split "`n" | Where-Object { $_ -ne $null })
-$r24count = $r24all.Count
-# Key check: -S -3 should return at most ~4 lines (NOT the full 30-row screen).
-$pass24 = ($r24count -ge 0) -and ($r24count -le 5)
-$results += "Test 24: capture-pane -S -3 => $r24count lines (expect <=5, NOT 30) => $(if($pass24){'PASS'}else{'FAIL'})"
-$results += "  Content: $($r24raw.Trim().Substring(0, [Math]::Min(200, $r24raw.Trim().Length)))"
+# -S -N starts N lines up in the history and runs to the bottom of the screen, so
+# it prints the whole screen plus N lines of history (or all of it when there is
+# less). Measured on tmux 3.4 with a 30 line pane: 30 lines, 35 for -S -5, 33 for
+# -S -3. This suite used to want at most 7 and 5 lines.
+& $psmux send-keys -t fixtest "1..60" Enter 2>&1 | Out-Null
+for ($w = 0; $w -lt 40; $w++) { Start-Sleep 0.25; $hist = [int]((& $psmux display-message -t fixtest -p '#{history_size}' 2>&1) | Out-String).Trim(); if ($hist -ge 10) { break } }
+$height = [int]((& $psmux display-message -t fixtest -p '#{pane_height}' 2>&1) | Out-String).Trim()
+$screen = @(& $psmux capture-pane -t fixtest -p 2>&1)
+foreach ($t in @(23, 5), @(24, 3)) {
+    $cap = @(& $psmux capture-pane -t fixtest -p -S "-$($t[1])" 2>&1)
+    $want = $height + $t[1]
+    $tail = ($cap | Select-Object -Last $screen.Count) -join "`n"
+    $ok = $hist -ge 10 -and $cap.Count -eq $want -and $tail -eq ($screen -join "`n")
+    $results += "Test $($t[0]): capture-pane -S -$($t[1]) => $($cap.Count) lines (expect $want, history $hist, ending in the screen) => $(if($ok){'PASS'}else{'FAIL'})"
+}
 $results += ""
 
 # ========================================
@@ -198,3 +197,4 @@ $results += "========================================"
 # Write to file and print
 $results | Set-Content $out
 $results | ForEach-Object { Write-Host $_ }
+exit $failed

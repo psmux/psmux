@@ -2058,22 +2058,29 @@ function Run-TestFile {
         # Count PASS/FAIL from output (multiple patterns used by different test scripts).
         # The colon form ("  PASS: msg" / "FAIL: msg") is used by the agent-teams
         # suites; without it their results recorded as 0P/0F despite real outcomes.
-        $passCount = ([regex]::Matches($output, '\[PASS\]')).Count
-        $passCount += ([regex]::Matches($output, '(?m)^PASS\s')).Count
-        $passCount += ([regex]::Matches($output, '(?m)^\s*PASS:(?!\s*\d+\s*$)')).Count
-        $passCount += ([regex]::Matches($output, '=> PASS$', [System.Text.RegularExpressions.RegexOptions]::Multiline)).Count
-        $failCount = ([regex]::Matches($output, '\[FAIL\]')).Count
-        $failCount += ([regex]::Matches($output, '(?m)^FAIL\s')).Count
+        # Counted on text without colour codes and carriage returns: '=> FAIL$' never
+        # matched a CRLF line, so suites that report that way had their failures ignored
+        # (test_bugfixes said "2 FAILED" and was recorded PASS through round 29).
+        $counted = [regex]::Replace($output, '\x1b\[[0-9;?]*[ -/]*[@-~]', '').Replace("`r", '')
+        $passCount = ([regex]::Matches($counted, '\[PASS\]')).Count
+        $passCount += ([regex]::Matches($counted, '(?m)^PASS\s')).Count
+        $passCount += ([regex]::Matches($counted, '(?m)^\s*PASS:(?!\s*\d+\s*$)')).Count
+        $passCount += ([regex]::Matches($counted, '=> PASS$', [System.Text.RegularExpressions.RegexOptions]::Multiline)).Count
+        $failCount = ([regex]::Matches($counted, '\[FAIL\]')).Count
+        $failCount += ([regex]::Matches($counted, '(?m)^FAIL\s')).Count
         # Negative lookahead: a bare number after the colon is a summary line
         # ("FAIL: 0"), not an assertion result, and must not be counted.
-        $failCount += ([regex]::Matches($output, '(?m)^\s*FAIL:(?!\s*\d+\s*$)')).Count
-        $failCount += ([regex]::Matches($output, '=> FAIL$', [System.Text.RegularExpressions.RegexOptions]::Multiline)).Count
-        $skipCount = ([regex]::Matches($output, '\[SKIP\]')).Count
+        $failCount += ([regex]::Matches($counted, '(?m)^\s*FAIL:(?!\s*\d+\s*$)')).Count
+        $failCount += ([regex]::Matches($counted, '=> FAIL$', [System.Text.RegularExpressions.RegexOptions]::Multiline)).Count
+        $skipCount = ([regex]::Matches($counted, '\[SKIP\]')).Count
 
         # Show output
         Write-Host $output
 
         $status = if ($timedOut) { "TIMEOUT" }
+                  # A suite that checked nothing and says it skipped is a SKIP, not a PASS:
+                  # about 50 suites a sweep were counted as passes for a missing tool.
+                  elseif ($exitCode -eq 0 -and $failCount -eq 0 -and $passCount -eq 0 -and $counted -match '(?m)^\s*(\[SKIP\]|SKIP(PED)?\b)') { "SKIP" }
                   elseif ($exitCode -eq 0 -and $failCount -eq 0) { "PASS" }
                   else { "FAIL" }
 
@@ -2087,6 +2094,10 @@ function Run-TestFile {
         # 2026-10-01_01-53-14, three injectors) is stamped on the result line.
         $avHits = @(Get-AvDetections -Since $auditStart -Suite $baseName)
         if ($avHits.Count) { $uiNote += "  AV-QUARANTINED(" + ($avHits -join ', ') + ")" }
+
+        # Exit code 0 with no counted check and no skip message: the suite only printed.
+        if ($status -eq 'PASS' -and $passCount -eq 0) { $uiNote += "  NO-CHECKS" }
+        if ($status -eq 'SKIP') { $uiNote += "  (" + ([regex]::Match($counted, '(?m)^\s*(?:\[SKIP\]|SKIP(?:PED)?\b:?)\s*(.{0,110})').Groups[1].Value.Trim()) + ")" }
 
         # Storage Sense (StorSvc) deletes empty directories (and stale files) in %TEMP%
         # when the disk runs low, on its own schedule (about every 6 h 10 min on
@@ -2110,7 +2121,7 @@ function Run-TestFile {
         # output is, right in progress.log and results.jsonl, so a sweep's
         # failures can be read without hunting for the suite log.
         $firstFails = @()
-        if ($status -ne "PASS") {
+        if ($status -notin 'PASS', 'SKIP') {
             $plain = [regex]::Replace($output, '\x1b\[[0-9;?]*[ -/]*[@-~]', '')
             $firstFails = @([regex]::Matches($plain, '(?m)^(?:.*(?:\[FAIL\]|\[TIMEOUT\]|=> FAIL$).*|\s*FAIL(?::(?!\s*\d+\s*$)|\s).*)$') |
                 Select-Object -First 3 | ForEach-Object { $t = $_.Value.Trim(); if ($t.Length -gt 300) { $t.Substring(0, 300) + '...' } else { $t } })
