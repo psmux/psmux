@@ -52,6 +52,10 @@ Step by step, tested on the shipped binary, copy pasteable.
 | [iTerm2 Control Mode](iterm2-control-mode.md) | Driving psmux from the iTerm2 tmux gateway over SSH |
 | [Developer Integration](integration.md) | Driving psmux from Python (libtmux), Node.js, Go and Rust |
 
+## Building from source
+
+[Windows Cargo toolchain runbook](windows-cargo-toolchain.org) covers compiler and linker setup for MSVC and MinGW-w64.
+
 ## For AI assistants and crawlers
 
 The repository root carries an [llms.txt](../llms.txt) that summarises psmux and links every page above with a one line description. Every page in `docs/` opens with a short statement of what it covers, uses question shaped headings, and ends with a FAQ, so answers can be quoted directly.

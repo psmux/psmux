@@ -1,0 +1,87 @@
+#+title: Windows Cargo C/C++ toolchain runbook
+#+author: psmux contributors
+#+date: <2026-12-25 Fri>
+#+language: en
+#+options: toc:nil num:nil ^:nil
+#+filetags: :process:windows:cargo:
+#+bibliography: bib.tex
+
+* Move and verify Windows toolchain defaults
+Keep workstation tool choices in the user Cargo config. Leave project
+requirements such as psmux's static MSVC C runtime in the
+[[file:../.cargo/config.toml][project Cargo config]].
+
+** 1. Pick the Rust toolchain and native tools
+Check ~rustup toolchain list~, ~rustc -vV~, and ~Get-Command~ before changing
+~PATH~. Use an installed Rust host toolchain with the same ABI as the target
+so build scripts and procedural macros also build with that ABI.
+
+| x64 Rust target        | Native tools and libraries                                     |
+|------------------------+----------------------------------------------------------------|
+| x86_64-pc-windows-msvc | Clang, ~lld-link~, Visual Studio C++ libraries, Windows SDK     |
+| x86_64-pc-windows-gnu  | Clang, MinGW-w64 GCC and libraries, GNU-mode ~ld.lld~            |
+
+MSVC uses the SDK's ~rc.exe~ for resources. MinGW-w64 uses ~windres~ and
+~ar~ and needs no Windows SDK. In MSYS2 use native ~mingw64\bin~ for x64,
+not ~usr\bin~. The triplet ~x86_64-w64-mingw32~ is 64-bit; check it with
+~gcc -dumpmachine~.
+
+** 2. Move tool selection to the user config
+Edit ~%CARGO_HOME%\config.toml~ (default: ~%USERPROFILE%\.cargo\config.toml~).
+Merge entries into existing tables, then remove the migrated keys from
+~.cargo/config.toml~. Cargo also reads ancestor configs; if both ~config~
+and ~config.toml~ exist in one directory, it uses ~config~. [cite:@cargo-config]
+
+#+begin_src toml :eval never
+[env]
+CC_x86_64_pc_windows_msvc = "clang"
+CXX_x86_64_pc_windows_msvc = "clang++"
+CC_x86_64_pc_windows_gnu = "clang"
+CXX_x86_64_pc_windows_gnu = "clang++"
+
+[target.x86_64-pc-windows-msvc]
+linker = "lld-link"
+
+[target.x86_64-pc-windows-gnu]
+linker = "gcc"
+rustflags = ["-C", "link-self-contained=yes", "-C", "link-arg=-fuse-ld=lld"]
+#+end_src
+
+~CC~/~CXX~ select compilers for ~cc~-based build scripts, not for Rust.
+Override these defaults with the same target-specific environment keys;
+plain ~CC~/~CXX~ have lower priority in ~cc~. Cargo's linker override is
+~CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER~ (replace ~GNU~ with ~MSVC~ as needed).
+Matching target ~rustflags~ replace the ~[build]~ fallback; ~RUSTFLAGS~ and
+~CARGO_ENCODED_RUSTFLAGS~ can supersede both. [cite:@cc-env; @cargo-config]
+
+** 3. Verify from the workspace root
+Example for separate Scoop LLVM and MinGW-w64 installs. Use a fresh
+PowerShell session so the environment changes stay local to it.
+
+#+begin_src powershell :eval never
+$mingw = 'D:\scoop\apps\gcc\current'
+$llvm = 'D:\scoop\apps\llvm\current\bin'
+$env:Path = "$llvm;$mingw\bin;$env:Path"
+$env:CFLAGS_x86_64_pc_windows_gnu = "--sysroot=$mingw"
+$env:CXXFLAGS_x86_64_pc_windows_gnu = "--sysroot=$mingw"
+$env:PSMUX_REQUIRE_RESOURCES = '1'
+cargo +stable-x86_64-pc-windows-gnu build --offline --locked --bin psmux -vv
+#+end_src
+
+On a fresh build, check the Rust command for ~-C linker=gcc~ and
+~-C link-arg=-fuse-ld=lld~. Check native compiler invocations if a dependency
+actually builds C/C++. The psmux build must succeed with resources required.
+
+** 4. Troubleshoot or roll back
+- Missing ~kernel32.lib~ on MSVC: use a Visual Studio Developer PowerShell
+  with the Windows SDK. MinGW's import archives are for the GNU build.
+- Missing ~libgcc_eh.a~ on GNU: check that ~link-self-contained=yes~ reached
+  ~rustc~ so it uses Rust's bundled MinGW libraries. [cite:@rustc-link-self-contained]
+- To use GCC with GNU ~ld~, set the GNU ~CC~ and ~CXX~ defaults to ~gcc~ and
+  ~g++~, keep ~linker = "gcc"~, and remove the ~-fuse-ld=lld~ flag pair.
+  Do not pass compiler-driver options to ~ld~ directly.
+- To undo the migration on this machine, remove the entries you added to
+  the user config and close the build shell.
+
+* References
+#+print_bibliography:
