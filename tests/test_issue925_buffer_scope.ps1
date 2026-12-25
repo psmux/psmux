@@ -35,7 +35,7 @@ if ($Mode -eq "shared") { $env:PSMUX_SERVER_MODE = "shared" } else { Remove-Item
 function P { & $Exe -L $ns @args 2>&1 }
 function Lsb($s) { ((P list-buffers -t "=${s}:") | Out-String).Trim() }
 function Wait-Pane($s, $pat) {
-    for ($i = 0; $i -lt 40; $i++) {
+    for ($i = 0; $i -lt 160; $i++) {
         $t = (P capture-pane -p -t "=${s}:") | Out-String
         if ($t -match $pat) { return $true }
         Start-Sleep -Milliseconds 250
@@ -56,14 +56,17 @@ try {
     $default = ((P display -p '#{session_name}') -join '').Trim()
 
     # The issue's repro: load-buffer with no -t, then use it with -t.
-    "hola925" | & $Exe -L $ns load-buffer -b g - 2>&1 | Out-Null
+    # A comment: pasted with its line break, the shell runs it. As a plain word it
+    # was an unknown command, and PowerShell alone took 36 to 59 s to say so in a
+    # freshly restored VM, with the rest of this suite waiting behind it.
+    "#hola925" | & $Exe -L $ns load-buffer -b g - 2>&1 | Out-Null
     $loadExit = $LASTEXITCODE
     if ($loadExit -eq 0) { Write-Pass "load-buffer -b g - exits 0" } else { Write-Fail "load-buffer exit $loadExit" }
 
     if ($Mode -eq "shared") {
         foreach ($s in 'a', 'b', 'c') {
             $o = ((P show-buffer -b g -t "=${s}:") | Out-String).Trim()
-            if ($o -eq "hola925") { Write-Pass "show-buffer -b g -t =${s}: finds the target-less buffer" } else { Write-Fail "show-buffer -b g -t =${s}: gave '$o' exit $LASTEXITCODE" }
+            if ($o -eq "#hola925") { Write-Pass "show-buffer -b g -t =${s}: finds the target-less buffer" } else { Write-Fail "show-buffer -b g -t =${s}: gave '$o' exit $LASTEXITCODE" }
         }
         $o = P paste-buffer -b g -t "=a:"
         $e = $LASTEXITCODE
@@ -82,7 +85,9 @@ try {
 
         # A copy mode yank in a is a buffer in b.
         P send-keys -t "=a:" "echo yank925marker" Enter | Out-Null
-        Start-Sleep -Milliseconds 800
+        # The output line and the prompt after it, not a fixed 0.8 s: before the text
+        # is there the search finds nothing and copy mode yanks an empty line.
+        if (-not (Wait-Pane 'a' '(?s)yank925marker.*\n.*yank925marker.*\nPS [^\n]*>')) { Write-Fail "the echo in a was not drawn: $((P capture-pane -p -t '=a:') -join ' / ')" }
         P copy-mode -t "=a:" | Out-Null
         $inMode = ((P display -p -t "=a:" '#{pane_in_mode}') -join '').Trim()
         if ($inMode -ne '1') {
@@ -114,7 +119,8 @@ try {
     $out = Join-Path $data "inpane.txt"
     $cmd = "'inpane925' | & '$Exe' -L $ns load-buffer -b ip - ; & '$Exe' -L $ns display-message -p '#{session_name}' | Out-File -Encoding ascii '$out'"
     P send-keys -t "=${inner}:" $cmd Enter | Out-Null
-    for ($i = 0; $i -lt 40 -and -not (Test-Path $out); $i++) { Start-Sleep -Milliseconds 250 }
+    # Its content, not the file: Out-File makes the file before the command answers.
+    for ($i = 0; $i -lt 160 -and -not (Get-Content $out -EA SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
     Start-Sleep -Milliseconds 300
     $seen = ((Get-Content $out -EA SilentlyContinue) -join '').Trim()
     if ($seen -eq $inner) { Write-Pass "inside a pane of $inner, a target-less command names $inner" } else { Write-Fail "inside a pane of ${inner}: '$seen'" }
