@@ -282,6 +282,50 @@ pub fn process_is_alive(pid: u32) -> bool {
     }
 }
 
+/// A process this one started, held open so that how it ended can still be read
+/// once it is gone.
+pub struct ProcessWatch(#[cfg(windows)] std::os::windows::io::OwnedHandle);
+
+impl ProcessWatch {
+    #[cfg(windows)]
+    pub fn open(pid: u32) -> Option<Self> {
+        use std::os::windows::io::FromRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        }
+        const SYNCHRONIZE_AND_QUERY_LIMITED: u32 = 0x0010_0000 | 0x1000;
+        let h = unsafe { OpenProcess(SYNCHRONIZE_AND_QUERY_LIMITED, 0, pid) };
+        (h != 0).then(|| Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(h as *mut std::ffi::c_void) }))
+    }
+    #[cfg(not(windows))]
+    pub fn open(_pid: u32) -> Option<Self> {
+        None
+    }
+
+    /// The code it exited with, `None` while it runs.
+    #[cfg(windows)]
+    pub fn exit_code(&self) -> Option<u32> {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn WaitForSingleObject(hHandle: *mut std::ffi::c_void, dwMilliseconds: u32) -> u32;
+            fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
+        }
+        let h = self.0.as_raw_handle();
+        let mut code = 0u32;
+        unsafe {
+            (WaitForSingleObject(h as *mut std::ffi::c_void, 0) == 0
+                && GetExitCodeProcess(h as isize, &mut code) != 0)
+                .then_some(code)
+        }
+    }
+    #[cfg(not(windows))]
+    pub fn exit_code(&self) -> Option<u32> {
+        None
+    }
+}
+
 /// True only on a POSITIVE sign that `pid` has exited or is exiting: a handle
 /// opened and the process already has an exit status.
 ///

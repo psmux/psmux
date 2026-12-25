@@ -272,9 +272,11 @@ fn ensure_server_started(ns: Option<&str>) -> Result<(Marker, bool), String> {
     }
     stdio_not_inheritable();
     #[cfg(windows)]
-    {
-        crate::platform::spawn_server_hidden(&exe, &args).map_err(|e| format!("failed to start the shared server: {e}"))?;
-    }
+    let started = crate::platform::ProcessWatch::open(
+        crate::platform::spawn_server_hidden(&exe, &args).map_err(|e| format!("failed to start the shared server: {e}"))?,
+    );
+    #[cfg(not(windows))]
+    let started: Option<crate::platform::ProcessWatch> = None;
     #[cfg(not(windows))]
     {
         std::process::Command::new(&exe)
@@ -289,10 +291,18 @@ fn ensure_server_started(ns: Option<&str>) -> Result<(Marker, bool), String> {
     // answers a ping is the namespace's server.
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
+        // Read before the marker: a server that answers wins over this one's end.
+        let ended = started.as_ref().and_then(|p| p.exit_code());
         if let Some(m) = registry::live_marker(ns) {
             if ping(&m) {
                 return Ok((m, true));
             }
+        }
+        // Dead before it answered: say so now, not at the deadline, as the per
+        // session client does. 0 is a server that found the namespace taken by
+        // another one still starting: that is the one to wait for.
+        if let Some(code) = ended.filter(|c| *c != 0) {
+            return Err(format!("the shared server exited while starting (exit code {code:#x})"));
         }
         std::thread::sleep(Duration::from_millis(5));
     }

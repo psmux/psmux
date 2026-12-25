@@ -70,10 +70,13 @@ Write-Result "H1 fails FAST (< 5000ms, not the 15s deadline)" ($h1.ms -lt 5000) 
 
 # --- H2: alive but create_window hangs forever -> must return at bounded deadline ---
 Write-Host "`n[H2] server alive but create_window hangs 60s (>> 15s deadline)" -ForegroundColor Yellow
-$h2 = Run-Scenario -Tag "stuck" -EnvVars @{ PSMUX_TEST_WINDOW_DELAY_MS = "60000" }
+$h2 = Run-Scenario -Tag "stuck" -EnvVars @{ PSMUX_TEST_WINDOW_DELAY_MS = "90000" }
 Write-Host ("  new-session returned in {0}ms, rc={1}" -f $h2.ms, $h2.rc) -ForegroundColor DarkGray
 Write-Result "H2 reports failure (rc != 0)" ($h2.rc -ne 0) "rc=$($h2.rc)"
-Write-Result "H2 is BOUNDED (returned in 12-20s, not 60s, not infinite)" (($h2.ms -ge 12000) -and ($h2.ms -le 20000)) "elapsed=$($h2.ms)ms"
+# The shared server makes the sessions of every client in turn, so a client of
+# it may be queued behind others: its bound is 60s (serve_control), not 15s.
+$low, $high = if ($env:PSMUX_SERVER_MODE -eq 'shared') { 55000, 68000 } else { 12000, 20000 }
+Write-Result "H2 is BOUNDED (returned in $($low / 1000)-$($high / 1000)s, not infinite)" (($h2.ms -ge $low) -and ($h2.ms -le $high)) "elapsed=$($h2.ms)ms"
 
 Write-Host ""
 Write-Host "=== Results: $pass passed, $fail failed ===" -ForegroundColor Cyan

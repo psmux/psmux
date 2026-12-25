@@ -1054,9 +1054,17 @@ fn run(ns: Option<String>) -> ! {
             }
         });
     }
+    // The marker is what a client waits for, as the .port file is for a server
+    // of its own session, so the test faults of run_server sit around it here.
+    #[cfg(debug_assertions)]
+    startup_fault_delay("PSMUX_TEST_PORTFILE_DELAY_MS");
     if let Err(e) = registry::write_marker(&marker_path, &marker) {
         eprintln!("psmux: shared server: cannot write {}: {e}", marker_path.display());
         std::process::exit(1);
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("PSMUX_TEST_DIE_AFTER_PORTFILE").is_some() {
+        std::process::exit(3);
     }
 
     let pty_system = native_pty_system();
@@ -2358,6 +2366,16 @@ fn create_session_opts(
     Ok(Session { app, lp, cwd, port, stop, _guard: guard })
 }
 
+/// TEST-ONLY, compiled out of release builds: hold the server up for the
+/// milliseconds in `var`, as run_server does at the same points
+/// (tests/test_new_session_{hang,readiness,no_orphan}.ps1).
+#[cfg(debug_assertions)]
+fn startup_fault_delay(var: &str) {
+    if let Some(ms) = std::env::var(var).ok().and_then(|v| v.parse::<u64>().ok()) {
+        thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 /// The part of `create_session` that runs with the new session holding its
 /// listener and files: entering it, its registry files, its threads, the
 /// config, the first window and the hooks. Runs under `create_session`'s
@@ -2490,6 +2508,8 @@ fn set_up_session(
         // A member joining a group with windows: they are lent to it.
         return Ok(mark);
     }
+    #[cfg(debug_assertions)]
+    startup_fault_delay("PSMUX_TEST_WINDOW_DELAY_MS");
     let created = if let Some(ref raw) = args.raw {
         create_window_raw(pty_system, app, raw)
     } else {
