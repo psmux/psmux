@@ -160,7 +160,7 @@ $j = CmdPrompt @("-b", "rename-window %%"); $null = Wait-Prompt "(rename-window)
 Check (OnScreen "(rename-window)") "no -p: labelled (rename-window)" "no -p: (rename-window) not drawn"
 Inj "{ESC}"; $null = Done $j
 
-$j = CmdPrompt @("-b"); Start-Sleep -Milliseconds 800
+$j = CmdPrompt @("-b"); Check (Wait-Prompt "command---") "bare: the command box is drawn" "bare: no command box on the client"
 Inj "rename-window BARE{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $null = Done $j
 Check ($w -ceq "BARE") "bare: the typed line runs: [$w]" "bare: window [$w], wanted BARE"
@@ -170,8 +170,8 @@ Inj "{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $null = Done $j
 Check ($w -ceq "init") "-I init, Enter: [$w]" "-I: window [$w], wanted init"
 
-$j = CmdPrompt @("-b", "-p", "a,b", "rename-window %1-%2"); Start-Sleep -Milliseconds 800
-Inj "x{ENTER}"; Inj "y{ENTER}"; Start-Sleep -Milliseconds 300
+$j = CmdPrompt @("-b", "-p", "lab1,lab2", "rename-window %1-%2"); $null = Wait-Prompt "lab1"
+Inj "x{ENTER}"; $null = Wait-Prompt "lab2"; Inj "y{ENTER}"; Start-Sleep -Milliseconds 300
 $w = Win; $null = Done $j
 Check ($w -ceq "x-y") "-p a,b, x Enter y Enter: [$w]" "-p a,b: window [$w], wanted x-y"
 
@@ -219,19 +219,19 @@ Check ($r -like "rc=1*unknown type: nope*") "-T nope is refused: $r" "-T nope: $
 
 Write-Head "3. waiting without -b, a second prompt, -t"
 P rename-window -t $SESS START | Out-Null
-$j = CmdPrompt @("-p", "w", "rename-window %%"); Start-Sleep -Milliseconds 1500
+$j = CmdPrompt @("-p", "wait1", "rename-window %%"); $null = Wait-Prompt "wait1"
 Check ($j.State -eq "Running") "no -b: still waiting before the answer" "no -b: [$($j.State)] before the answer"
 Inj "WAITED{ENTER}"; Start-Sleep -Milliseconds 500
 $r = Done $j; $w = Win
 Check (($r -like "rc=0*") -and $w -ceq "WAITED") "no -b: returned rc 0 after the command ran: $r, [$w]" "no -b: $r, window [$w]"
-$j = CmdPrompt @("-p", "w", "rename-window %%"); Start-Sleep -Milliseconds 1200
+$j = CmdPrompt @("-p", "wait2", "rename-window %%"); $null = Wait-Prompt "wait2"
 Inj "{ESC}"; Start-Sleep -Milliseconds 500
 $r = Done $j
 Check ($r -like "rc=0*") "no -b, Escape: rc 0: $r" "no -b, Escape: $r"
 
 P rename-window -t $SESS START | Out-Null
-$j1 = CmdPrompt @("-b", "-p", "first", "rename-window F%%"); Start-Sleep -Milliseconds 700
-$j2 = CmdPrompt @("-b", "-p", "second", "rename-window S%%"); Start-Sleep -Milliseconds 700
+$j1 = CmdPrompt @("-b", "-p", "first", "rename-window F%%"); $null = Wait-Prompt "first"
+$j2 = CmdPrompt @("-b", "-p", "second", "rename-window S%%"); $null = Wait-Job $j2 -Timeout 8
 Inj "x{ENTER}"; Start-Sleep -Milliseconds 400
 $w = Win; $null = Done $j1; $null = Done $j2
 Check ($w -ceq "Fx") "a second prompt is dropped while the first is open: [$w]" "second prompt: window [$w], wanted Fx"
@@ -249,7 +249,7 @@ Check ($r -like "rc=1*can't find client*") "-t /nonexistent: $r" "-t /nonexisten
 
 Write-Head "4. a command-prompt a hook runs opens on the client"
 P set-hook -g after-new-window "command-prompt -p hk 'rename-window %%'" | Out-Null
-P new-window -t $SESS | Out-Null; Start-Sleep -Milliseconds 1200
+P new-window -t $SESS | Out-Null; $null = Wait-Prompt "hk"
 Inj "HK{ENTER}"; Start-Sleep -Milliseconds 500
 $w = Win
 Check ($w -ceq "HK") "after-new-window prompt renamed the new window: [$w]" "hook prompt: window [$w], wanted HK"
