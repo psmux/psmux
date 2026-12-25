@@ -124,6 +124,7 @@ struct NewSessionCli {
     detached: bool,
     attach_if_exists: bool,
     group: Option<String>,
+    client_flags: crate::cli::ClientFlags,
 }
 
 fn parse_new_session(words: &[String]) -> Result<NewSessionCli, String> {
@@ -170,7 +171,8 @@ fn parse_new_session(words: &[String]) -> Result<NewSessionCli, String> {
                     't' => out.group = Some(value),
                     'x' => out.args.width = value.parse().ok(),
                     'y' => out.args.height = value.parse().ok(),
-                    _ => {} // -f client flags: nothing in step 2
+                    'f' => out.client_flags.apply(&value),
+                    _ => {}
                 }
                 break;
             }
@@ -350,7 +352,7 @@ fn ignore_console_interrupts() {}
 
 /// Attach to a session the ordinary way and leave with the client's code.
 /// `control` is `-C` or `-CC` for a control mode client (#798 stage 3).
-fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
+fn attach(ns: Option<&str>, name: &str, control: Option<&str>, flags: crate::cli::ClientFlags) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
     let mut cmd = std::process::Command::new(exe);
     if let Some(n) = ns {
@@ -365,6 +367,12 @@ fn attach(ns: Option<&str>, name: &str, control: Option<&str>) -> ! {
         cmd.arg("-T").arg(features.to_string());
     }
     cmd.arg("attach-session").arg("-t").arg(name);
+    if flags.scrollback {
+        cmd.arg("-f").arg("scrollback");
+    }
+    if let Some(names) = flags.server_names() {
+        cmd.arg("-f").arg(names);
+    }
     // This process only waits for the client, on the same console. A Ctrl+C
     // or Ctrl+Break signal reaches both: the client traps it and passes it to
     // the pane (#454), and this one, with no handler, was ended by it, so the
@@ -500,7 +508,7 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>, list: 
                 if parsed.detached {
                     std::process::exit(0);
                 }
-                attach(ns, name, control);
+                attach(ns, name, control, parsed.client_flags);
             }
         }
     }
@@ -558,7 +566,7 @@ fn new_session(ns: Option<&str>, words: &[String], control: Option<&str>, list: 
     }
     // The client attaches whatever the list did, as the default mode's does.
     let _ = run_new_session_list(list, ns, &name);
-    attach(ns, &name, control);
+    attach(ns, &name, control, parsed.client_flags);
 }
 
 /// A failed `new-session`. A first window that could not start wrote its

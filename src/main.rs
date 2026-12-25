@@ -2702,11 +2702,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 // parsed and dropped, so a read only client could type and no
                 // tool could tell it apart from a writable one.
                 let flags = crate::cli::attach_client_flags(sub_args.iter().map(|s| s.as_str()));
-                if flags.read_only {
-                    env::set_var("PSMUX_CLIENT_READONLY", "1");
-                } else {
-                    env::remove_var("PSMUX_CLIENT_READONLY");
-                }
+                flags.to_env();
                 scrollback = flags.scrollback.then_some(flags);
             }
             "server" => {
@@ -2953,9 +2949,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                             // -A flag: attach to existing session instead of erroring
                             env::set_var("PSMUX_SESSION_NAME", &port_file_base);
                             env::set_var("PSMUX_REMOTE_ATTACH", "1");
-                            if client_flags.read_only {
-                                env::set_var("PSMUX_CLIENT_READONLY", "1");
-                            }
+                            client_flags.to_env();
                             // The rest of a command list runs on it first.
                             let _ = run_new_session_list(command_list.as_ref(), &port_file_base, l_socket_name.as_deref());
                             // Skip server creation, jump straight to attach
@@ -3474,9 +3468,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     // User wants attached session - set env vars to attach
                     env::set_var("PSMUX_SESSION_NAME", &port_file_base);
                     env::set_var("PSMUX_REMOTE_ATTACH", "1");
-                    if client_flags.read_only {
-                        env::set_var("PSMUX_CLIENT_READONLY", "1");
-                    }
+                    client_flags.to_env();
                     // Continue to attach below...
                 }
             }

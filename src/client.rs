@@ -1135,16 +1135,28 @@ fn row_chars(runs: &[crate::layout::CellRunJson], width: usize) -> Vec<char> {
 ///   * Columns are NOT modified here. The caller's render loop already
 ///     clips runs that exceed `inner.width`, so column geometry stays
 ///     pixel-accurate.
+///
+/// `first` is the first of those rows, from [`view_first_row`].
 pub(crate) fn downscale_rows_v2(
     src: &[crate::layout::RowRunsJson],
-    _src_h: u16,
-    _src_w: u16,
+    first: u16,
     dst_h: u16,
-    _dst_w: u16,
 ) -> Vec<crate::layout::RowRunsJson> {
+    let first = (first as usize).min(src.len());
+    let end = (first + dst_h as usize).min(src.len());
+    src[first..end].to_vec()
+}
+
+/// The pane row a view of `dst_h` rows starts at: 0 when the pane fits, and
+/// otherwise the bottom rows with anything on them. `cursor` is the row of a
+/// cursor that must stay in the view, which moves up to it by the rule tmux has
+/// for a client smaller than the window (`tty_window_offset1`, tty.c). Whatever
+/// is drawn at a place in the pane is that many rows higher on the screen: the
+/// cursor was not, and sat on the last row (#1214).
+pub(crate) fn view_first_row(src: &[crate::layout::RowRunsJson], dst_h: u16, cursor: Option<u16>) -> u16 {
     use crate::layout::RowRunsJson;
-    if dst_h == 0 || src.is_empty() {
-        return Vec::new();
+    if src.len() <= dst_h as usize {
+        return 0;
     }
     // Find the last row that has any non-blank cell (with bg colour or
     // non-space text). Everything after that is empty filler from the
@@ -1165,9 +1177,47 @@ pub(crate) fn downscale_rows_v2(
     if last_used < src.len() {
         last_used += 1;
     }
-    let trimmed = &src[..last_used];
-    let start = trimmed.len().saturating_sub(dst_h as usize);
-    trimmed[start..].to_vec()
+    if let Some(row) = cursor {
+        last_used = last_used.max(row as usize + 1).min(src.len());
+    }
+    let first = (last_used as u16).saturating_sub(dst_h);
+    match cursor {
+        Some(row) if row < first && row < dst_h => 0,
+        Some(row) if row < first => row + 1 - dst_h,
+        _ => first,
+    }
+}
+
+/// The active pane's cursor, and what [`view_first_row`] needs to place it.
+struct ActiveCursor<'a> {
+    hidden: bool,
+    copy_mode: bool,
+    row: u16,
+    col: u16,
+    rows_v2: &'a [crate::layout::RowRunsJson],
+}
+
+impl ActiveCursor<'_> {
+    fn of(node: &LayoutJson) -> Option<ActiveCursor<'_>> {
+        match node {
+            LayoutJson::Leaf { active, hide_cursor, cursor_row, cursor_col, copy_mode, rows_v2, .. } => {
+                active.then(|| ActiveCursor {
+                    hidden: *hide_cursor, copy_mode: *copy_mode, row: *cursor_row, col: *cursor_col, rows_v2,
+                })
+            }
+            LayoutJson::Split { children, .. } => children.iter().find_map(ActiveCursor::of),
+        }
+    }
+
+    /// Its (column, row) in a view of `width` by `height`. A hidden cursor does
+    /// not move the view, which would jump while a program redraws.
+    fn in_view(&self, width: u16, height: u16) -> (u16, u16) {
+        let first = view_first_row(self.rows_v2, height, (!self.hidden).then_some(self.row));
+        (
+            self.col.min(width.saturating_sub(1)),
+            self.row.saturating_sub(first).min(height.saturating_sub(1)),
+        )
+    }
 }
 
 /// Normalise a selection (start, end) into reading-order or block-mode bounds.
@@ -2708,7 +2758,7 @@ pub fn render_layout_json(
             cursor_col,
             alternate_screen,
             wants_mouse: _,
-            hide_cursor: _,
+            hide_cursor,
             cursor_shape: _,
             cursor_colour: _,
             cursor_blink: _,
@@ -2751,6 +2801,14 @@ pub fn render_layout_json(
                 && (!border_format.is_empty() || border_label.is_some())
                 && area.height > 1;
             let inner = pane_content_inner(area, border_status, border_format);
+            // The pane's first row in this view, 0 unless the pane is larger.
+            let use_full_cells = *copy_mode && *active && !content.is_empty();
+            let first_row = if use_full_cells {
+                0
+            } else {
+                view_first_row(rows_v2, inner.height, (*active && !*hide_cursor).then_some(*cursor_row))
+            };
+            let cursor_row = &cursor_row.saturating_sub(first_row);
             // ── Sixel: collect the visible part of each image for post-draw emit (#431) ──
             // Mirror FRAME_HYPERLINKS: push geometry+id during render, defer the
             // blob-cache-presence check to emit time (the cache is not in scope
@@ -2764,7 +2822,7 @@ pub fn render_layout_json(
                     crate::sixel::draw::frame_sixel_hid_push(desc.id, hidden);
                 }
                 let Some(part) = crate::sixel::scale::visible_cells(
-                    desc.row, desc.col, desc.cw, desc.ch, inner.width, inner.height,
+                    desc.row - i32::from(first_row), desc.col, desc.cw, desc.ch, inner.width, inner.height,
                 ) else {
                     continue;
                 };
@@ -2783,7 +2841,6 @@ pub fn render_layout_json(
                 }
             }
             let mut lines: Vec<Line> = Vec::new();
-            let use_full_cells = *copy_mode && *active && !content.is_empty();
             // If the source pane is larger than the preview area, reflow
             // (word-wrap) the rows onto preview-width lines instead of
             // dropping characters via nearest-neighbour sampling. The bottom
@@ -2796,7 +2853,7 @@ pub fn render_layout_json(
                 && (*src_rows > inner.height || *src_cols > inner.width);
             let scaled_holder: Vec<RowRunsJson>;
             let rows_v2_eff: &[RowRunsJson] = if needs_scale {
-                scaled_holder = downscale_rows_v2(rows_v2, *src_rows, *src_cols, inner.height, inner.width);
+                scaled_holder = downscale_rows_v2(rows_v2, first_row, inner.height);
                 &scaled_holder
             } else {
                 rows_v2.as_slice()
@@ -3540,12 +3597,13 @@ fn establish_connection_with_timeout(
             );
         }
     }
-    // `attach -r` (issue #724): ask to be a read only client. Like the last
-    // session above it must follow client-attach, and it is resent on every
-    // reconnect because the flag lives on the connection. Sent only when set,
-    // so a normal attach is byte-identical to before.
-    if std::env::var("PSMUX_CLIENT_READONLY").map(|v| v == "1").unwrap_or(false) {
-        let _ = writer.write_all(b"client-flags read-only\n");
+    // `attach -r` (issue #724) and `-f ignore-size` (#1215). Like the last
+    // session above they must follow client-attach, and before the client's
+    // size, and they are resent on every reconnect because the flags live on
+    // the connection. Sent only when set, so a normal attach is byte-identical
+    // to before.
+    if let Some(names) = crate::cli::ClientFlags::from_env().server_names() {
+        let _ = writer.write_all(format!("client-flags {names}\n").as_bytes());
     }
     // Issue #473: report the host terminal's colors (queried once at client
     // startup) so the server can answer pane color queries (OSC 4/10/11,
@@ -10194,24 +10252,14 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         // states visible to Windows Terminal between vsync frames,
         // which causes rapid cursor flicker during high-frequency
         // output (e.g. opencode streaming).
-        let mut post_draw_cursor: Option<(u16, u16)> = None; // pane-local (col, row)
-        let mut post_draw_park: Option<(u16, u16)> = None; // hidden cursor, pane-local (col, row)
+        let mut post_draw_cursor: Option<ActiveCursor> = None;
+        let mut post_draw_park: Option<ActiveCursor> = None; // hidden cursor
         {
-            fn active_cursor_info(node: &LayoutJson) -> Option<(bool, u16, u16, bool)> {
-                match node {
-                    LayoutJson::Leaf { active, hide_cursor, cursor_row, cursor_col, copy_mode, .. } => {
-                        if *active { Some((*hide_cursor, *cursor_row, *cursor_col, *copy_mode)) } else { None }
-                    }
-                    LayoutJson::Split { children, .. } => {
-                        children.iter().find_map(active_cursor_info)
-                    }
-                }
-            }
-            if let Some((hide, cr, cc, copy)) = active_cursor_info(&root) {
-                if !hide && !clock_active && !copy {
-                    post_draw_cursor = Some((cc, cr));
-                } else if hide && !clock_active && !copy {
-                    post_draw_park = Some((cc, cr));
+            if let Some(cursor) = ActiveCursor::of(&root).filter(|c| !clock_active && !c.copy_mode) {
+                if cursor.hidden {
+                    post_draw_park = Some(cursor);
+                } else {
+                    post_draw_cursor = Some(cursor);
                 }
             }
         }
@@ -12085,12 +12133,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // pane's cursor, leaving it blinking at the prompt behind the
                 // float while every keystroke went into the float.
                 float_cursor
-            } else if let (Some((cc, cr)), Some(outer)) = (post_draw_cursor, active_pane_area) {
+            } else if let (Some(cursor), Some(outer)) = (&post_draw_cursor, active_pane_area) {
                 // Content lives inside the border-label reservation; use the render's inner rect.
                 let inner = pane_content_inner(outer, &client_border_status, &client_border_format);
-                let cy = inner.y + cr.min(inner.height.saturating_sub(1));
-                let cx = inner.x + cc.min(inner.width.saturating_sub(1));
-                Some((cx, cy))
+                let (cc, cr) = cursor.in_view(inner.width, inner.height);
+                Some((inner.x + cc, inner.y + cr))
             } else {
                 None
             };
@@ -12108,11 +12155,10 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 && !renaming
                 && !srv_floats.iter().any(|fl| fl.focused)
             {
-                if let (Some((cc, cr)), Some(outer)) = (post_draw_park, active_pane_area) {
+                if let (Some(cursor), Some(outer)) = (&post_draw_park, active_pane_area) {
                     let inner = pane_content_inner(outer, &client_border_status, &client_border_format);
-                    let cy = inner.y + cr.min(inner.height.saturating_sub(1));
-                    let cx = inner.x + cc.min(inner.width.saturating_sub(1));
-                    terminal.backend_mut().park_cursor((cx, cy));
+                    let (cc, cr) = cursor.in_view(inner.width, inner.height);
+                    terminal.backend_mut().park_cursor((inner.x + cc, inner.y + cr));
                 }
             }
             // DECSCUSR only when style actually changes (avoids blink
@@ -13853,3 +13899,7 @@ mod test_pr1017_prompt_vi_style;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue1065_pane_commands.rs"]
 mod tests_issue1065_pane_commands;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1214_view_first_row.rs"]
+mod tests_issue1214_view_first_row;

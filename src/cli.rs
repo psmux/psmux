@@ -2466,6 +2466,9 @@ pub fn attach_client_flags<'a>(args: impl IntoIterator<Item = &'a str>) -> Clien
     flags
 }
 
+const READ_ONLY_ENV: &str = "PSMUX_CLIENT_READONLY";
+const IGNORE_SIZE_ENV: &str = "PSMUX_CLIENT_IGNORE_SIZE";
+
 /// The client flags psmux acts on, from `-r` and the `-f` list of
 /// `attach-session` and `new-session`.
 ///
@@ -2473,8 +2476,8 @@ pub fn attach_client_flags<'a>(args: impl IntoIterator<Item = &'a str>) -> Clien
 /// active pane's output bytes instead of drawing frames, so the terminal's
 /// own scrollback fills as it would in a plain shell session (see
 /// `crate::scrollback`). `passthrough` is accepted as another name for it;
-/// it is unrelated to the `allow-passthrough` option. `ignore-size` is read
-/// for the scrollback client, which passes it on with `refresh-client -f`.
+/// it is unrelated to the `allow-passthrough` option. `read-only` and
+/// `ignore-size` are the server's to act on: a client passes them on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ClientFlags {
     pub read_only: bool,
@@ -2483,6 +2486,31 @@ pub struct ClientFlags {
 }
 
 impl ClientFlags {
+    /// Leave the flags for this process's client to send when it attaches,
+    /// and again on each reconnect.
+    pub fn to_env(self) {
+        for (name, on) in [(READ_ONLY_ENV, self.read_only), (IGNORE_SIZE_ENV, self.ignore_size)] {
+            if on {
+                std::env::set_var(name, "1");
+            } else {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    /// The flags [`to_env`](Self::to_env) left.
+    pub fn from_env() -> Self {
+        let on = |name| std::env::var(name).is_ok_and(|v| v == "1");
+        Self { read_only: on(READ_ONLY_ENV), ignore_size: on(IGNORE_SIZE_ENV), scrollback: false }
+    }
+
+    /// The names of the flags the server acts on, as a `-f` list.
+    pub fn server_names(&self) -> Option<String> {
+        let names: Vec<&str> = [(self.read_only, "read-only"), (self.ignore_size, "ignore-size")]
+            .into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
+        (!names.is_empty()).then(|| names.join(","))
+    }
+
     /// Apply one `-f` value: a comma separated list in which `!name` clears
     /// a flag. Flags psmux does not act on are ignored, as before.
     pub fn apply(&mut self, value: &str) {

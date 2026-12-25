@@ -5840,6 +5840,8 @@ match cmd {
             if name == "read-only" {
                 client_readonly = !off;
                 let _ = tx.send(CtrlReq::SetClientReadonly(client_id, client_readonly));
+            } else if name == "ignore-size" {
+                let _ = tx.send(CtrlReq::SetClientIgnoreSize(client_id, !off));
             }
         }
         if !persistent { let _ = write!(write_stream, "ok\n"); }

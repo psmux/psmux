@@ -177,14 +177,7 @@ pub fn route_keys(input: &[u8], prefix: Option<u8>, after_prefix: &mut bool) -> 
 /// and shows in `list-clients`, `ignore-size` leaves the window size to the
 /// other clients.
 pub fn client_flags_command(flags: &crate::cli::ClientFlags) -> Option<String> {
-    let mut names = Vec::new();
-    if flags.read_only {
-        names.push("read-only");
-    }
-    if flags.ignore_size {
-        names.push("ignore-size");
-    }
-    (!names.is_empty()).then(|| format!("refresh-client -f {}", names.join(",")))
+    flags.server_names().map(|names| format!("refresh-client -f {names}"))
 }
 
 pub fn send_keys_command(keys: &[u8]) -> String {
