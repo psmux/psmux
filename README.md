@@ -88,16 +88,34 @@ Download the latest `.zip` from [GitHub Releases](https://github.com/psmux/psmux
 ```powershell
 git clone https://github.com/psmux/psmux.git
 cd psmux
-cargo build --release
 ```
 
-Built binaries:
+#### MinGW-w64 (x64, no Visual Studio or Windows SDK)
 
-```text
-target\release\psmux.exe
-target\release\pmux.exe
-target\release\tmux.exe
+Use the `stable-x86_64-pc-windows-gnu` Rust toolchain. Put MinGW-w64's
+`gcc`, `windres`, and `ar` and LLVM's `clang`, `clang++`, and `ld.lld` on
+`PATH`. Cargo uses GCC to drive LLVM's GNU-mode linker. `windres` embeds the
+application icon and version info.
+
+```powershell
+cargo +stable-x86_64-pc-windows-gnu build --release
 ```
+
+If a separate LLVM installation cannot find your MinGW headers, set
+`CFLAGS_x86_64_pc_windows_gnu` and `CXXFLAGS_x86_64_pc_windows_gnu` to
+`--sysroot=<MinGW-w64 installation directory>`.
+
+#### MSVC
+
+Use Rust's Windows MSVC toolchain and put LLVM's `clang`, `clang++`, and
+`lld-link` on `PATH`. Visual Studio Build Tools and the Windows SDK provide
+the MSVC libraries and `rc.exe`. If these aren't found from PowerShell, run
+`cargo build --release` from a Visual Studio Developer PowerShell.
+
+Both builds produce `psmux.exe`, `pmux.exe`, and `tmux.exe` in `target\release`.
+Override the tool defaults with your target's linker and compiler environment
+variables, for example `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER`,
+`CC_x86_64_pc_windows_gnu`, and `CXX_x86_64_pc_windows_gnu`.
 
 ### Docker (build environment)
 
