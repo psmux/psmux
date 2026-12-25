@@ -55,6 +55,12 @@ $parts = foreach ($n in -10, -11, -12) {
     $c = if ([P1206.K]::GetConsoleMode($h, [ref]$m)) { 'console' } else { 'noconsole' }
     '{0}={1}/{2}' -f @{ -10 = 'in'; -11 = 'out'; -12 = 'err' }[$n], $t[[int][P1206.K]::GetFileType($h)], $c
 }
+# PowerShell starts a native program with all three streams piped once its own
+# IsServerSide flag is set, and any process that connects into this shell
+# (Enter-PSHostProcess, a NamedPipeConnectionInfo runspace) sets it for good,
+# with or without psmux. The affected panes of #1206 had it set, so it is recorded.
+$f = [psobject].Assembly.GetType('System.Management.Automation.NativeCommandProcessor').GetProperty('IsServerSide', [Reflection.BindingFlags]'NonPublic,Static')
+Set-Content -Path "$Out.flag" -Value $(if ($f) { $f.GetValue($null) } else { 'unknown' }) -Encoding ascii
 # Written to a side file and renamed, so the reader never sees half a line.
 Set-Content -Path "$Out.tmp" -Value ("$Tag " + ($parts -join ' ')) -Encoding ascii
 Move-Item -Force "$Out.tmp" $Out
@@ -123,7 +129,10 @@ function Test-Pane([string]$label, [string]$t) {
         $got = Wait-File "$o.$($k.ToLower())"
         if ($null -eq $got) { Write-Fail "$label $k`: the probe wrote nothing"; continue }
         $got = $got -replace '^\w+ ', ''
-        if ($got -ceq $want) { Write-Pass "$label $k -> $got" } else { Write-Fail "$label $k gave [$got], expected [$want]" }
+        if ($got -ceq $want) { Write-Pass "$label $k -> $got" } else {
+            $flag = if (Test-Path "$o.self.flag") { (Get-Content "$o.self.flag" -Raw).Trim() } else { 'not read' }
+            Write-Fail "$label $k gave [$got], expected [$want] (IsServerSide in the pane shell: $flag; True means another process connected into it, see #1206)"
+        }
     }
     if (-not $script:controlDone) {
         # Control: the same child with its input and output piped must read as
