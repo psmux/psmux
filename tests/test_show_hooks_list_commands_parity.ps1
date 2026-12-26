@@ -63,7 +63,8 @@ try {
     Check ((Run @('show-hooks', '-w')).Out -eq '') "show-hooks -w prints nothing"
     Check ((Run @('show-hooks', '-p')).Out -eq '') "show-hooks -p prints nothing"
     $g = Lines (Run @('show-hooks', '-g')).Out
-    Check ($g.Count -eq 61) "show-hooks -g lists the 61 session hooks" "got $($g.Count)"
+    # tmux 3.8a prints 62: the 89 hooks less the 19 pane and 8 window ones.
+    Check ($g.Count -eq 62) "show-hooks -g lists the 62 session hooks" "got $($g.Count)"
     Check ($g[0] -eq 'after-bind-key' -and $g[-1] -eq 'window-unlinked') "in tmux table order" "$($g[0]) .. $($g[-1])"
     Check (-not ($g -match 'no hooks')) "no (no hooks) line"
     Check (-not ($g -contains 'pane-exited')) "pane hooks are not session hooks"
