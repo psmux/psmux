@@ -1,33 +1,12 @@
 [alias]
 lint = "clippy -- -D warnings"
 
-# Native compilers for cc-rs build scripts. Per-target environment overrides
-# still work, and other target families keep their own defaults.
-[env]
-CC_x86_64_pc_windows_msvc = "clang"
-CXX_x86_64_pc_windows_msvc = "clang++"
-CC_i686_pc_windows_msvc = "clang"
-CXX_i686_pc_windows_msvc = "clang++"
-CC_aarch64_pc_windows_msvc = "clang"
-CXX_aarch64_pc_windows_msvc = "clang++"
-CC_x86_64_pc_windows_gnu = "clang"
-CXX_x86_64_pc_windows_gnu = "clang++"
-
-# Use LLVM's linker with the MSVC ABI and retain the static C runtime.
+# Statically link the C runtime so binaries don't need vcruntime140.dll
 [target.x86_64-pc-windows-msvc]
-linker = "lld-link"
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.i686-pc-windows-msvc]
-linker = "lld-link"
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
-linker = "lld-link"
 rustflags = ["-C", "target-feature=+crt-static"]
-
-# Use MinGW GCC as the driver for GNU-flavor LLD. Use Rust's bundled MinGW
-# runtime libraries when the installed GCC toolchain omits libgcc_eh.a.
-[target.x86_64-pc-windows-gnu]
-linker = "gcc"
-rustflags = ["-C", "link-self-contained=yes", "-C", "link-arg=-fuse-ld=lld"]

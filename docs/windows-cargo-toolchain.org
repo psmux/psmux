@@ -6,31 +6,35 @@
 #+filetags: :process:windows:cargo:
 #+bibliography: bib.tex
 
-* Move and verify Windows toolchain defaults
-Keep workstation tool choices in the user Cargo config. Leave project
-requirements such as psmux's static MSVC C runtime in the
-[[file:../.cargo/config.toml][project Cargo config]].
+* Build with the default Windows toolchain or opt into LLVM
+psmux does not require LLVM. The [[file:../.cargo/config.toml][project Cargo config]]
+keeps the static MSVC C runtime but does not select a compiler or linker.
+Use the default toolchain below unless you want to configure LLVM locally.
 
 ** 1. Pick the Rust toolchain and native tools
 Check ~rustup toolchain list~, ~rustc -vV~, and ~Get-Command~ before changing
 ~PATH~. Use an installed Rust host toolchain with the same ABI as the target
 so build scripts and procedural macros also build with that ABI.
 
-| x64 Rust target        | Native tools and libraries                                     |
-|------------------------+----------------------------------------------------------------|
-| x86_64-pc-windows-msvc | Clang, ~lld-link~, Visual Studio C++ libraries, Windows SDK     |
-| x86_64-pc-windows-gnu  | Clang, MinGW-w64 GCC and libraries, GNU-mode ~ld.lld~            |
+| x64 Rust target        | Default native tools                          | Build command                                          |
+|------------------------+-----------------------------------------------+--------------------------------------------------------|
+| x86_64-pc-windows-msvc | Visual Studio Build Tools and the Windows SDK | ~cargo +stable-x86_64-pc-windows-msvc build --release~ |
+| x86_64-pc-windows-gnu  | MinGW-w64 ~gcc~, ~windres~, and ~ar~          | ~cargo +stable-x86_64-pc-windows-gnu build --release~  |
 
-MSVC uses the SDK's ~rc.exe~ for resources. MinGW-w64 uses ~windres~ and
-~ar~ and needs no Windows SDK. In MSYS2 use native ~mingw64\bin~ for x64,
-not ~usr\bin~. The triplet ~x86_64-w64-mingw32~ is 64-bit; check it with
-~gcc -dumpmachine~.
+If MSVC cannot find its linker or the SDK's ~rc.exe~, use a Visual Studio
+Developer PowerShell. MinGW-w64 does not require the Windows SDK. In MSYS2
+use native ~mingw64\bin~ for x64, not ~usr\bin~. The triplet
+~x86_64-w64-mingw32~ is 64-bit; check it with ~gcc -dumpmachine~.
 
-** 2. Move tool selection to the user config
+** 2. Optional: configure LLVM in user Cargo config
+For MSVC, add ~clang~, ~clang++~, and ~lld-link~ to ~PATH~; keep Visual Studio
+Build Tools and the Windows SDK. For GNU, add ~clang~, ~clang++~, and
+~ld.lld~ alongside MinGW-w64; GCC drives the linker.
+
 Edit ~%CARGO_HOME%\config.toml~ (default: ~%USERPROFILE%\.cargo\config.toml~).
-Merge entries into existing tables, then remove the migrated keys from
-~.cargo/config.toml~. Cargo also reads ancestor configs; if both ~config~
-and ~config.toml~ exist in one directory, it uses ~config~. [cite:@cargo-config]
+Merge the settings for your target into existing tables. Cargo also reads
+ancestor configs; if both ~config~ and ~config.toml~ exist in one directory,
+it uses ~config~. [cite:@cargo-config]
 
 #+begin_src toml :eval never
 [env]
@@ -54,9 +58,11 @@ plain ~CC~/~CXX~ have lower priority in ~cc~. Cargo's linker override is
 Matching target ~rustflags~ replace the ~[build]~ fallback; ~RUSTFLAGS~ and
 ~CARGO_ENCODED_RUSTFLAGS~ can supersede both. [cite:@cc-env; @cargo-config]
 
-** 3. Verify from the workspace root
-Example for separate Scoop LLVM and MinGW-w64 installs. Use a fresh
-PowerShell session so the environment changes stay local to it.
+** 3. Verify the selected tools from the workspace root
+For a default build, use the command for your target in step 1. The example
+below checks the optional GNU LLVM setup with separate Scoop LLVM and
+MinGW-w64 installs. Use a fresh PowerShell session so the environment
+changes stay local to it.
 
 #+begin_src powershell :eval never
 $mingw = 'D:\scoop\apps\gcc\current'
@@ -77,11 +83,10 @@ actually builds C/C++. The psmux build must succeed with resources required.
   with the Windows SDK. MinGW's import archives are for the GNU build.
 - Missing ~libgcc_eh.a~ on GNU: check that ~link-self-contained=yes~ reached
   ~rustc~ so it uses Rust's bundled MinGW libraries. [cite:@rustc-link-self-contained]
-- To use GCC with GNU ~ld~, set the GNU ~CC~ and ~CXX~ defaults to ~gcc~ and
-  ~g++~, keep ~linker = "gcc"~, and remove the ~-fuse-ld=lld~ flag pair.
-  Do not pass compiler-driver options to ~ld~ directly.
-- To undo the migration on this machine, remove the entries you added to
-  the user config and close the build shell.
+- To return to the default toolchain, remove only the LLVM overrides you
+  added to the user config and close the build shell. If you set the GNU
+  ~-fuse-ld=lld~ override, remove both ~"-C"~ and its paired
+  ~"link-arg=-fuse-ld=lld"~ entry.
 
 * References
 #+print_bibliography:
