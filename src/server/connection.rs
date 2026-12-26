@@ -1524,8 +1524,7 @@ fn list_keys_notes_args(args: &[&str]) -> (Option<String>, bool, Option<String>)
 /// Whether set-hook may take `name`: a tmux option name (hooks are options
 /// there), an `@` user option, or `after-` or `before-` and a command, the
 /// form of the hooks psmux fires that its tmux option list does not carry
-/// (`before-select-window`, `after-break-pane`, and tmux 3.8's
-/// `after-swap-window`, 5269e141).
+/// (`before-select-window`, `after-break-pane`).
 pub(crate) fn is_hook_name(name: &str) -> bool {
     let base = name.split('[').next().unwrap_or(name);
     crate::server::option_catalog::is_valid_option_name(name)
