@@ -1206,18 +1206,54 @@ fn select_orphan_pids(
 /// Read the set of ports referenced by `.port` files and the set of PIDs
 /// recorded in `.pid` files whose sibling `.port` still exists. A `.pid` without
 /// a live `.port` is ignored so a dead-then-reused PID can't be treated as
-/// tracked.
-fn read_tracked_registry(psmux_dir: &Path)
-    -> (std::collections::HashSet<u16>, std::collections::HashSet<u32>)
+/// tracked. A standby being claimed is tracked by its claim file
+/// (`claiming_port`).
+fn read_tracked_registry(psmux_dir: &Path) -> TrackedRegistry {
+    scan_tracked_registry(psmux_dir, &mut |path| std::fs::read_to_string(path)).0
+}
+
+type TrackedRegistry = (std::collections::HashSet<u16>, std::collections::HashSet<u32>);
+
+/// [`read_tracked_registry`] from a scan no move ran through, or `None` when
+/// three scans in a row met one (#1217). A rename writes the new `.port` before
+/// it removes the old one, and a claim file goes once the claimed server's new
+/// `.port` is there, so a scan that listed a file and found it gone may have
+/// listed too early to see what replaced it. `read` reads each file, so a test
+/// can move a session mid-scan.
+fn settled_tracked_registry(psmux_dir: &Path, mut read: impl FnMut(&Path) -> std::io::Result<String>)
+    -> Option<TrackedRegistry>
+{
+    for _ in 0..3 {
+        let (tracked, moved) = scan_tracked_registry(psmux_dir, &mut read);
+        if !moved {
+            return Some(tracked);
+        }
+    }
+    None
+}
+
+/// One pass over the registry, and whether a file it listed was gone when read.
+fn scan_tracked_registry(psmux_dir: &Path, read: &mut impl FnMut(&Path) -> std::io::Result<String>)
+    -> (TrackedRegistry, bool)
 {
     let mut tracked_ports = std::collections::HashSet::new();
     let mut tracked_pids = std::collections::HashSet::new();
+    let mut moved = false;
+    let mut contents = |path: &Path| match read(path) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            // Gone, or being deleted: Windows refuses to open a file whose
+            // delete is pending while another handle holds it (CounterLock).
+            moved |= matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied);
+            None
+        }
+    };
     if let Ok(entries) = std::fs::read_dir(psmux_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             match path.extension().and_then(|e| e.to_str()) {
                 Some("port") => {
-                    if let Ok(s) = std::fs::read_to_string(&path) {
+                    if let Some(s) = contents(&path) {
                         if let Ok(p) = s.trim().parse::<u16>() { tracked_ports.insert(p); }
                     }
                 }
@@ -1225,17 +1261,38 @@ fn read_tracked_registry(psmux_dir: &Path)
                     // Only trust a PID whose session still has a live .port file.
                     let port_sibling = path.with_extension("port");
                     if port_sibling.exists() {
-                        if let Ok(s) = std::fs::read_to_string(&path) {
+                        if let Some(s) = contents(&path) {
                             // Tolerate both `pid` and `pid:creation_filetime` bodies.
                             if let Some((pid, _)) = parse_pid_file_contents(&s) { tracked_pids.insert(pid); }
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(p) = claiming_port(&path, &mut contents) { tracked_ports.insert(p); }
+                }
             }
         }
     }
-    (tracked_ports, tracked_pids)
+    ((tracked_ports, tracked_pids), moved)
+}
+
+/// The port in a `<base>.claiming.<pid>` file while psmux client `<pid>` lives (#1217).
+///
+/// A client claims a standby by renaming its `.port` to this name (main.rs),
+/// so exactly one client wins, and only then asks it to take the new name: until
+/// the new `.port` exists, this file is the standby's only registry entry. A
+/// client that died mid-claim leaves no claim, and its standby is an orphan.
+fn claiming_port(path: &Path, contents: &mut impl FnMut(&Path) -> Option<String>) -> Option<u16> {
+    let name = path.file_name()?.to_str()?;
+    let (_, pid) = name.rsplit_once(".claiming.")?;
+    let pid: u32 = pid.parse().ok()?;
+    // Judged before the read: a client removes its claim before it exits, so
+    // a claim read after its client was found gone has either ended, a move
+    // the scan must see, or was left by a client that died. Another program
+    // with that pid is not the client: Windows reuses the pid of one that died.
+    let client_gone = crate::platform::process_has_exited(pid) || !pid_owns_live_server(pid);
+    let port = contents(path)?.trim().parse().ok()?;
+    (!client_gone).then_some(port)
 }
 
 // --- kill-server force-kill fallback: data-dir-scoped, identity-checked -------
@@ -1926,7 +1983,12 @@ fn reap_orphaned_servers_in(psmux_dir: &Path) {
         return;
     }
 
-    let (tracked_ports, tracked_pids) = read_tracked_registry(psmux_dir);
+    // A registry still moving after three scans: reap nothing now, and let the
+    // next command decide (#1217).
+    let Some((tracked_ports, tracked_pids)) = settled_tracked_registry(psmux_dir, |path| std::fs::read_to_string(path))
+    else {
+        return;
+    };
     let self_pid = std::process::id();
 
     // Capture the reuse-guard cutoff BEFORE enumerating: any process we see now
@@ -3185,6 +3247,106 @@ pub fn heal_registry_spelling(base: &str) {
     }
 }
 
+/// Move a server's registry entries from `old_base` to `new_base`, for
+/// `rename-session` and for a standby's claim (issue #1217).
+///
+/// Every psmux command first reaps a server older than `ORPHAN_REAP_MIN_AGE`
+/// that this data dir claims and no `.port` names (`reap_orphaned_servers`).
+/// The old base's `.port` used to go first and the new one last, and a command
+/// in between terminated the server being renamed. So the new base is written
+/// in full first, and the old base is removed after it: at every moment a
+/// `.port` names this server's port. `key` is the server's own in-memory key,
+/// never a copy of the old `.key` file: under standby replenish churn that file
+/// may belong to a later standby. Another spelling of the same name lands on
+/// its own files (#774), and then nothing is removed.
+pub fn move_session_registry(old_base: &str, new_base: &str, port: u16, key: &str, session_id: usize) {
+    move_session_registry_with(old_base, new_base, port, key, session_id, |_| {});
+}
+
+/// [`move_session_registry`], calling `step` after each change (for tests).
+pub(crate) fn move_session_registry_with(
+    old_base: &str,
+    new_base: &str,
+    port: u16,
+    key: &str,
+    session_id: usize,
+    mut step: impl FnMut(&str),
+) {
+    // As in `rename_blocker`: the new name's `.port`, looked up on the
+    // case-insensitive data dir, is the old base's own file.
+    let _ = std::fs::write(crate::paths::key_file(new_base), key);
+    // The activity stamp follows the session (issue #603), before
+    // `remove_session_id_file` below drops the old base's stamp.
+    carry_session_activity_file(old_base, new_base);
+    write_session_id_file(new_base, session_id);
+    // The PID sentinel is anchored to the new base (issue #448).
+    write_session_pid_file(new_base, std::process::id());
+    step("new key, sid and pid");
+    // The new .port goes last of the new base: it is the readiness beacon an
+    // attaching client polls for, so the .key/.sid/.pid it reads next must
+    // already exist when it appears (issue #496). Entries left under another
+    // spelling take this one (#774).
+    heal_registry_spelling(new_base);
+    // Without the new .port, the old one is the server's only entry.
+    if std::fs::write(crate::paths::port_file(new_base), port.to_string()).is_err() {
+        return;
+    }
+    step("new port");
+    if new_base != old_base && !same_registry_files(old_base, new_base) {
+        let _ = std::fs::remove_file(crate::paths::port_file(old_base));
+        step("old port removed");
+        let _ = std::fs::remove_file(crate::paths::key_file(old_base));
+        remove_session_id_file(old_base);
+        step("old key, sid and pid removed");
+    }
+}
+
+/// Whether `old_base`'s registry files are `new_base`'s own, as on a
+/// case-insensitive data dir (#774). Asked by file identity: the file system
+/// folds names by rules no comparison of them follows. An old file that can't
+/// be compared counts as the same, so nothing is removed at risk.
+fn same_registry_files(old_base: &str, new_base: &str) -> bool {
+    use crate::paths::{key_file, pid_file, port_file, sid_file};
+    let pairs = [
+        (port_file(old_base), port_file(new_base)),
+        (key_file(old_base), key_file(new_base)),
+        (sid_file(old_base), sid_file(new_base)),
+        (pid_file(old_base), pid_file(new_base)),
+    ];
+    for (old, new) in pairs {
+        match std::fs::File::open(&old) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
+            Ok(old) => {
+                return std::fs::File::open(&new)
+                    .ok()
+                    .and_then(|new| Some(file_identity(&old)? == file_identity(&new)?))
+                    .unwrap_or(true)
+            }
+        }
+    }
+    false
+}
+
+/// The volume and file index that identify an open file.
+#[cfg(windows)]
+fn file_identity(file: &std::fs::File) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return None;
+    }
+    Some((info.dwVolumeSerialNumber, u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+}
+
+#[cfg(not(windows))]
+fn file_identity(file: &std::fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
 pub fn remove_session_registry(base: &str) {
     let Some(port_path) = crate::paths::port_file_opt(base) else {
         return;
@@ -4347,6 +4509,10 @@ mod tests_issue510_reaper_attribution;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue530_registry_pruning.rs"]
 mod tests_issue530_registry_pruning;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue1217_rename_registry.rs"]
+mod tests_issue1217_rename_registry;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue603_bare_routing.rs"]
