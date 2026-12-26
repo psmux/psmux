@@ -4343,42 +4343,16 @@ fn dispatch_request(
                     // tmux cmd-rename-session.c fires session-renamed only
                     // for a new name (an unchanged one returns early).
                     let renamed = name != app.session_name;
-                    let old_path = crate::paths::port_file(&app.port_file_base());
-                    let old_keypath = crate::paths::key_file(&app.port_file_base());
                     // Compute new port file base with socket_name prefix
                     let new_base = if let Some(ref sn) = app.socket_name {
                         format!("{}__{}" , sn, name)
                     } else {
                         name.clone()
                     };
-                    let new_path = crate::paths::port_file(&new_base);
-                    let new_keypath = crate::paths::key_file(&new_base);
                     if let Some(port) = app.control_port {
-                        let _ = std::fs::remove_file(&old_path);
-                        // Write this server's OWN in-memory key, NOT a copy of the
-                        // old .key file. Under warm-server replenish churn the
-                        // __warm__.key file may have been overwritten by a LATER warm
-                        // server, so copying it would give the renamed/claimed session
-                        // a key that does not match this server (seen as "Invalid
-                        // session key" on a later command). app.session_key is correct.
-                        let _ = std::fs::remove_file(&old_keypath);
-                        let _ = std::fs::write(&new_keypath, &app.session_key);
-                        // The activity stamp follows the session across the rename
-                        // (issue #603); it must move BEFORE remove_session_id_file
-                        // drops the old base's stamp with its .sid/.pid.
-                        crate::session::carry_session_activity_file(&app.port_file_base(), &new_base);
-                        // Rename .sid file to match new session name
-                        crate::session::remove_session_id_file(&app.port_file_base());
-                        crate::session::write_session_id_file(&new_base, app.session_id);
-                        // Re-anchor the PID sentinel to the new base (issue #448):
-                        // remove_session_id_file above dropped the old .pid.
-                        crate::session::write_session_pid_file(&new_base, std::process::id());
-                        // The new .port file goes LAST: it is the readiness beacon an
-                        // attaching client polls for, so the .key/.sid/.pid it will
-                        // read next must already exist when it appears (issue #496).
-                        // Entries left under another spelling take this one (#774).
-                        crate::session::heal_registry_spelling(&new_base);
-                        let _ = std::fs::write(&new_path, port.to_string());
+                        // The new base is written before the old one goes, so no psmux
+                        // command can find this server unnamed and reap it (#1217).
+                        crate::session::move_session_registry(&app.port_file_base(), &new_base, port, &app.session_key, app.session_id);
                     }
                     app.session_name = name;
                     // shared: the loop moves the single name guard (#505) and
