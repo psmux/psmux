@@ -9,7 +9,7 @@ use ratatui::widgets::*;
 
 use crate::layout::LayoutJson;
 use crate::help;
-use crate::prompt::{command_prompt_key_completing, is_altgr_char, vi_prompt_key, PromptKeyAction, ViPromptKey};
+use crate::prompt::{is_altgr_char, vi_prompt_key, ViPromptKey};
 use crate::util::{WinTree, base64_encode, quote_arg};
 use crate::session::read_session_key;
 use crate::rendering::{
@@ -4003,27 +4003,19 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // `command-prompt -I'#W'` (and `-I'#S'`), a prompt of the `command` type,
     // so it completes with Tab and walks the command history.
     let mut rename_prompt = crate::prompt::Prompt::default();
-    // What C-w last cut, for C-y to insert again. One for the command prompt
-    // and the rename overlay, as tmux keeps one `prompt_saved` per client:
-    // only one of them is open at a time, and each opening clears it. The
-    // next prompt of a `-p a,b` keeps it, as tmux's status_prompt_update does.
-    let mut prompt_saved: Option<String> = None;
     // The server's `word-separators`, which C-w, M-f and M-b split words with
     // at the command prompt and the rename overlay. It arrives with every
     // frame; before the first one no prompt can be open.
     let mut word_separators = String::new();
     let mut command_input = false;
-    // `status-keys vi`: whether the command prompt is in vi command mode,
-    // tmux's PROMPT_COMMANDMODE (prompt.c:819 at tag 3.8). Every prompt
-    // opens in insert mode. The option arrives with every frame.
-    let mut prompt_vi_command = false;
+    // `status-keys vi`, which every prompt reads. The option arrives with
+    // every frame.
     let mut status_keys_vi = false;
-    let mut command_buf = String::new();
-    // Characters from the END of `command_buf`, the way the shared prompt
-    // editor and the rename overlay count (`copy_mode::prompt_edit`).
-    let mut command_back: usize = 0;
+    // The command prompt while `command_input`: its text and cursor, vi
+    // command mode, where Up and Down are in the history, what C-w cut and
+    // the matches a Tab showed. A `-p` label is the box's title.
+    let mut command_prompt = crate::prompt::Prompt::default();
     let mut command_history: Vec<String> = Vec::new();
-    let mut command_history_idx: usize = 0;
     // Template for command-prompt -I '#W' 'rename-window "%%"' style bindings.
     // When set, Enter substitutes %% with user input and executes the template.
     let mut command_template: Option<String> = None;
@@ -4036,16 +4028,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // `-T search`: this prompt walks `search_history`, not `command_history`.
     let mut command_search = false;
     let mut search_history: Vec<String> = Vec::new();
-    // A prompt of tmux's `command` type, where Tab completes a word
-    // (crate::prompt_complete). `:` is one, and so is any `command-prompt`
-    // without -T.
-    let mut command_completes = true;
-    // The matches a Tab found and could not narrow down, shown after the
-    // cursor (prompt_store_complete, prompt.c:1666 at tag 3.8a), with the line
-    // they were found for. Any key at the prompt drops them, as tmux's
-    // prompt_key does first (prompt.c:1224 to :1229); a paste reaches the
-    // line without a key, and the line it leaves no longer matches.
-    let mut prompt_matches: Option<(String, Vec<String>)> = None;
     // `-p a,b`: the prompts still to ask, and the answers given so far
     // (cmd_command_prompt_callback, cmd-command-prompt.c:180).
     let mut command_prompt_queue: Vec<(Option<String>, String)> = Vec::new();
@@ -4075,10 +4057,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             let key: bool = !single && !numeric && $key;
             let search: bool = $search;
             command_input = true;
-            prompt_vi_command = false;
-            command_buf = initial;
-            command_back = 0;
-            prompt_saved = None;
+            command_prompt = command_prompt_opening(&initial, complete);
             command_prompt_label = label;
             command_prompt_queue = prompts;
             command_answers = Vec::new();
@@ -4087,9 +4066,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             command_single = single;
             command_numeric = numeric;
             command_search = search;
-            command_completes = complete;
-            prompt_matches = None;
-            command_history_idx = if search { search_history.len() } else { command_history.len() };
         }};
     }
     // Track active window name from last dump-state for #W expansion
@@ -5432,6 +5408,116 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             }
         }};
     }
+    // The command prompt's surroundings: the history of its type (tmux
+    // keeps one per type, prompt-history.c), and the alias names its Tab
+    // completes from at the `command` type.
+    macro_rules! command_prompt_env {
+        () => {
+            crate::prompt::PromptEnv {
+                status_keys_vi,
+                separators: &word_separators,
+                history: Some(if command_search { &mut search_history } else { &mut command_history }),
+                top_buffer: &mut || top_paste_buffer(port, &session_key),
+                aliases: &mut || prompt_alias_names(port, &session_key),
+            }
+        };
+    }
+    // What a key or a paste at the command prompt did. With `-p a,b`, Enter
+    // answers this prompt and asks the next one (cmd_command_prompt_callback,
+    // cmd-command-prompt.c:180 to :205); the command runs after the last.
+    macro_rules! command_prompt_result {
+        ($result:expr) => {{
+            use crate::prompt::KeyResult;
+            match $result {
+                KeyResult::Handled => {}
+                KeyResult::Closed => {
+                    command_input = false;
+                    command_template = None;
+                    command_prompt_label = None;
+                }
+                KeyResult::Accepted(text) if !command_prompt_queue.is_empty() => {
+                    command_answers.push(text.trim().to_string());
+                    let (label, initial) = command_prompt_queue.remove(0);
+                    command_prompt_label = label;
+                    command_prompt.update(&initial);
+                }
+                KeyResult::Accepted(text) => {
+                    let trimmed = text.trim().to_string();
+                    if !trimmed.is_empty() || command_template.is_some() {
+                        // If we have a template (from command-prompt -I ... 'cmd "%%"'),
+                        // put every answer in, the way tmux does: %% and %1
+                        // for the first, %2 for the second, %%% and %1% the
+                        // double quoted spellings (cmd_template_replace).
+                        let final_cmd = if let Some(ref tmpl) = command_template {
+                            let mut answers = std::mem::take(&mut command_answers);
+                            answers.push(trimmed.clone());
+                            crate::copy_prompt::final_command_tmux(Some(tmpl), &answers)
+                        } else {
+                            trimmed.clone()
+                        };
+                        // Intercept client-side UI commands from command prompt
+                        let first_word = final_cmd.split_whitespace().next().unwrap_or("");
+                        if first_word == "choose-buffer" || first_word == "chooseb" {
+                            // Open interactive buffer chooser instead of sending to server
+                            open_buffer_chooser!();
+                        } else {
+                            // Split on \; or ; to support command chaining (issue #192)
+                            let sub_cmds = crate::config::split_chained_commands_pub(&final_cmd);
+                            // detach-client typed at the prompt must also quit
+                            // THIS client unless `-a` (detach others) or
+                            // `-t %<id>`/`-t <tty>` (target someone else) is
+                            // specified.  Mirrors how prefix+d quits at the
+                            // keybinding dispatch level (issue #275).
+                            let mut quit_on_detach = false;
+                            for sub in &sub_cmds {
+                                let parts: Vec<&str> = sub.split_whitespace().collect();
+                                if parts.first().map_or(false, |w| *w == "detach-client" || *w == "detach") {
+                                    let detach_others_only = parts.iter().any(|p| *p == "-a");
+                                    let has_target = parts.windows(2).any(|w| w[0] == "-t");
+                                    if !detach_others_only && !has_target {
+                                        quit_on_detach = true;
+                                    }
+                                }
+                            }
+                            cmd_batch.extend(binding_wire_lines(&sub_cmds));
+                            if quit_on_detach {
+                                quit = true;
+                            }
+                        }
+                    }
+                    command_input = false;
+                    command_template = None;
+                    command_prompt_label = None;
+                }
+            }
+            // On an idle pane no frame comes, and a closed prompt stayed
+            // drawn without this.
+            selection_changed = true;
+        }};
+    }
+    // A paste while the command prompt is open. A line end in it is Enter;
+    // what follows goes to the next prompt of `-p a,b`, and once the prompt
+    // is closed, to the pane, as the keys after a closed prompt do in tmux.
+    // False with the prompt closed.
+    macro_rules! command_takes_paste {
+        ($data:expr) => {{
+            if command_input {
+                let mut left: String = $data.to_string();
+                while command_input && !left.is_empty() {
+                    let (result, rest) = command_prompt.paste(&left, &mut command_prompt_env!());
+                    let rest = rest.to_string();
+                    command_prompt_result!(result);
+                    left = rest;
+                }
+                if !left.is_empty() {
+                    cmd_batch.push(format!("send-paste {}\n", base64_encode(&left)));
+                }
+                true
+            } else {
+                false
+            }
+        }};
+    }
     macro_rules! open_session_chooser {
         () => {{
             session_chooser = true;
@@ -6331,39 +6417,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 }
                             }
                         }
-                        // Any key at a prompt drops the matches a Tab showed,
-                        // as tmux's prompt_key does first (prompt.c:1224 to
-                        // :1229 at tag 3.8a); a Tab works them out again.
-                        if command_input {
-                            prompt_matches = None;
-                        }
-                        // `status-keys vi` at the command prompt: Escape enters
-                        // command mode instead of closing the prompt, and there
-                        // a key is a vi command, as tmux's prompt_translate_key
-                        // turns it into an editing key (prompt.c:784 to :930
-                        // at tag 3.8). What it becomes goes on through the
-                        // prompt's arms below like any key typed there.
-                        if command_input && status_keys_vi && !command_key_answer && !command_single && !command_numeric {
-                            let was = prompt_vi_command;
-                            match vi_prompt_key(&mut prompt_vi_command, key.code, key.modifiers) {
-                                ViPromptKey::Key(code, mods) => {
-                                    key.code = code;
-                                    key.modifiers = mods;
-                                }
-                                ViPromptKey::Edit(name) => {
-                                    let _ = crate::prompt::prompt_edit(&mut command_buf, &mut command_back, &mut prompt_saved, &word_separators, name, || None);
-                                    key.code = KeyCode::Null;
-                                    key.modifiers = KeyModifiers::NONE;
-                                }
-                                ViPromptKey::Done => {
-                                    key.code = KeyCode::Null;
-                                    key.modifiers = KeyModifiers::NONE;
-                                }
-                            }
-                            if was != prompt_vi_command {
-                                selection_changed = true;
-                            }
-                        }
                         // Dynamic prefix key check (default: Ctrl+B, configurable via .psmux.conf)
                         let is_prefix = prefix_key.map_or(false, |p| crate::config::key_is_prefix((key.code, key.modifiers), p))
                             || prefix_raw_char.map_or(false, |c| matches!(key.code, KeyCode::Char(ch) if ch == c))
@@ -6716,7 +6769,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         // A `-k` prompt is answered by Escape like any other
                         // key ("Escape", status.c:1438), so it is left to the
                         // prompt's own arm.
-                        else if matches!(key.code, KeyCode::Esc) && ((command_input && !command_key_answer && !command_numeric) || tree_chooser || buffer_chooser || session_chooser || confirm_cmd.is_some() || keys_viewer) {
+                        else if matches!(key.code, KeyCode::Esc) && (tree_chooser || buffer_chooser || session_chooser || confirm_cmd.is_some() || keys_viewer) {
                             if chooser_kill.is_some() {
                                 // Escape answers a chooser's kill question with
                                 // "no" and leaves the chooser open, which is
@@ -6737,7 +6790,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 session_num_buffer.clear();
                             } else {
                                 command_input = false;
-                                command_back = 0;
                                 command_template = None;
                                 command_prompt_label = None;
                                 renaming = false;
@@ -7100,7 +7152,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 // because the `.` fallback below sets one and
                                 // this table is read before the first state dump
                                 // has a chance to rebuild either prompt.
-                                KeyCode::Char(':') => { command_input = true; prompt_vi_command = false; command_buf.clear(); command_back = 0; prompt_saved = None; command_history_idx = command_history.len(); command_template = None; command_prompt_label = None; command_key_answer = false; command_single = false; command_completes = true; prompt_matches = None; }
+                                KeyCode::Char(':') => {
+                                    open_command_prompt!(Vec::new(), None, false, false, false, false, true);
+                                }
                                 // Same command as the PREFIX_DEFAULTS entry for
                                 // `'`, for the moment before the first state
                                 // sync arrives.
@@ -7112,18 +7166,11 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 // `.`, so the key is not dead for the moment
                                 // before the first state sync arrives.
                                 KeyCode::Char('.') => {
-                                    command_input = true;
-                                    prompt_vi_command = false;
-                                    command_buf.clear();
-                                    command_back = 0;
-                                    prompt_saved = None;
-                                    command_history_idx = command_history.len();
-                                    command_template = Some("move-window -t '%%'".into());
-                                    command_prompt_label = Some("(move-window)".into());
-                                    command_key_answer = false;
-                                    command_single = false;
-                                    command_completes = true;
-                                    prompt_matches = None;
+                                    open_command_prompt!(
+                                        vec![(Some("(move-window)".to_string()), String::new())],
+                                        Some("move-window -t '%%'".to_string()),
+                                        false, false, false, false, true
+                                    );
                                 }
                                 KeyCode::Char('w') => { do_choose_tree = true; }
                                 KeyCode::Char('s') => { do_choose_session = true; }
@@ -7870,8 +7917,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     && c.is_ascii_digit()
                                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                                     && !key.modifiers.contains(KeyModifiers::ALT) => {
-                                    command_buf.push(c);
-                                    command_back = 0;
+                                    command_prompt.key(KeyCode::Char(c), KeyModifiers::NONE, &mut command_prompt_env!());
                                 }
                                 _ if command_input && (command_key_answer || command_single || command_numeric) => {
                                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -7879,7 +7925,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         Some(prompt_key_answer_name(key.code, key.modifiers))
                                     } else if command_numeric {
                                         redispatch_evt = Some(Event::Key(key));
-                                        Some(command_buf.clone())
+                                        Some(command_prompt.text().to_string())
                                     } else {
                                         match key.code {
                                             KeyCode::Char(c) if !ctrl || is_altgr_char(c, key.modifiers) => Some(c.to_string()),
@@ -7904,7 +7950,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                     }
                                     if answer.is_some() || cancel {
                                         command_input = false;
-                                        command_back = 0;
                                         command_template = None;
                                         command_prompt_label = None;
                                         command_key_answer = false;
@@ -7915,170 +7960,27 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         selection_changed = true;
                                     }
                                 }
-                                // Alt with a character is not text either: it
-                                // goes on to the editor below, where M-f and M-b
-                                // move by word and the rest are dropped, as
-                                // tmux's prompt drops them (status.c:1710 to
-                                // :1718).
-                                KeyCode::Char(c) if command_input
-                                    && (!key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                                        || is_altgr_char(c, key.modifiers))
-                                    && !paste_burst_active => {
-                                    let mut buf = [0u8; 4];
-                                    crate::prompt::prompt_insert(&mut command_buf, command_back, c.encode_utf8(&mut buf));
-                                    paste_gesture.record_char(c);
-                                }
+                                // Every other key at the command prompt goes to
+                                // its Prompt, and stops there whether the prompt
+                                // had a use for it or not: typing, the editing
+                                // keys, `status-keys vi`, Tab and the history.
+                                // tmux's prompt does the same, so no key pressed
+                                // at a prompt reaches a pane (discussion #782).
                                 // A character inside the paste suppress window is
                                 // the host's duplicate of a paste the prompt has
-                                // already taken (#290), so it is dropped here. The
-                                // catch all arm below would hand it to the prompt
-                                // editor, which types a Space as a space: pasting
-                                // "a b c d" left "a b c d   " in the line.
-                                KeyCode::Char(c) if command_input
-                                    && paste_burst_active
-                                    && (!key.modifiers.contains(KeyModifiers::CONTROL)
-                                        || is_altgr_char(c, key.modifiers)) => {}
-                                // `-p a,b`: Enter answers this prompt and asks
-                                // the next one (cmd_command_prompt_callback,
-                                // cmd-command-prompt.c:180 to :205); the
-                                // command runs after the last.
-                                KeyCode::Enter if command_input && !command_prompt_queue.is_empty() => {
-                                    let typed = command_buf.trim().to_string();
-                                    if !typed.is_empty() {
-                                        let hist = if command_search { &mut search_history } else { &mut command_history };
-                                        hist.push(typed.clone());
-                                    }
-                                    command_answers.push(typed);
-                                    let (label, initial) = command_prompt_queue.remove(0);
-                                    command_prompt_label = label;
-                                    command_buf = initial;
-                                    command_back = 0;
-                                    command_history_idx = if command_search { search_history.len() } else { command_history.len() };
-                                    selection_changed = true;
-                                }
-                                KeyCode::Enter if command_input => {
-                                    let trimmed = command_buf.trim().to_string();
-                                    if !trimmed.is_empty() || command_template.is_some() {
-                                        if !trimmed.is_empty() {
-                                            // tmux keeps one history per prompt
-                                            // type (status.c:1666).
-                                            let hist = if command_search { &mut search_history } else { &mut command_history };
-                                            hist.push(trimmed.clone());
-                                            command_history_idx = hist.len();
-                                        }
-                                        // If we have a template (from command-prompt -I ... 'cmd "%%"'),
-                                        // put every answer in, the way tmux does: %% and %1
-                                        // for the first, %2 for the second, %%% and %1% the
-                                        // double quoted spellings (cmd_template_replace).
-                                        let final_cmd = if let Some(ref tmpl) = command_template {
-                                            let mut answers = std::mem::take(&mut command_answers);
-                                            answers.push(trimmed.clone());
-                                            crate::copy_prompt::final_command_tmux(Some(tmpl), &answers)
-                                        } else {
-                                            trimmed.clone()
-                                        };
-                                        // Intercept client-side UI commands from command prompt
-                                        let first_word = final_cmd.split_whitespace().next().unwrap_or("");
-                                        if first_word == "choose-buffer" || first_word == "chooseb" {
-                                            // Open interactive buffer chooser instead of sending to server
-                                            open_buffer_chooser!();
-                                        } else {
-                                            // Split on \; or ; to support command chaining (issue #192)
-                                            let sub_cmds = crate::config::split_chained_commands_pub(&final_cmd);
-                                            // detach-client typed at the prompt must also quit
-                                            // THIS client unless `-a` (detach others) or
-                                            // `-t %<id>`/`-t <tty>` (target someone else) is
-                                            // specified.  Mirrors how prefix+d quits at the
-                                            // keybinding dispatch level (issue #275).
-                                            let mut quit_on_detach = false;
-                                            for sub in &sub_cmds {
-                                                let parts: Vec<&str> = sub.split_whitespace().collect();
-                                                if parts.first().map_or(false, |w| *w == "detach-client" || *w == "detach") {
-                                                    let detach_others_only = parts.iter().any(|p| *p == "-a");
-                                                    let has_target = parts.windows(2).any(|w| w[0] == "-t");
-                                                    if !detach_others_only && !has_target {
-                                                        quit_on_detach = true;
-                                                    }
-                                                }
-                                            }
-                                            cmd_batch.extend(binding_wire_lines(&sub_cmds));
-                                            if quit_on_detach {
-                                                quit = true;
-                                            }
-                                        }
-                                    }
-                                    command_input = false;
-                                    command_back = 0;
-                                    command_template = None;
-                                    command_prompt_label = None;
-                                }
-                                KeyCode::Esc if command_input => { command_input = false; command_back = 0; command_template = None; command_prompt_label = None; }
-
-
-                                // Every other key at the command prompt goes to
-                                // the shared prompt editor, the one the rename
-                                // overlay and the copy mode prompts already use,
-                                // and stops here whether the editor had a use for
-                                // it or not. tmux's prompt does the same: its own
-                                // `default` case appends the key to the buffer
-                                // (`status.c:1704`), so no key pressed at a prompt
-                                // reaches a pane. These used to fall through to
-                                // the arms below, where a Ctrl plus letter becomes
-                                // `send-key C-<letter>` for the focused pane:
-                                // `C-l` cleared the shell's screen behind the
-                                // prompt and `C-p` recalled the shell's own
-                                // history (discussion #782).
-                                // Tab completes a word at a prompt of the
-                                // `command` type (prompt.c:1311 at tag 3.8a);
-                                // at any other the editor has no use for it.
+                                // already taken (#290), so it is dropped.
                                 _ if command_input => {
-                                    match command_prompt_key_completing(
-                                        &mut command_buf,
-                                        &mut command_back,
-                                        &mut prompt_saved,
-                                        &word_separators,
-                                        effective_code,
-                                        key.modifiers,
-                                        || top_paste_buffer(port, &session_key),
-                                        command_completes.then_some(|| prompt_alias_names(port, &session_key)),
-                                    ) {
-                                        PromptKeyAction::Close => {
-                                            command_input = false;
-                                            command_back = 0;
-                                            command_template = None;
-                                            command_prompt_label = None;
-                                            // Nothing else asks for a repaint
-                                            // here: on an idle pane no frame
-                                            // comes, and the closed overlay
-                                            // stayed drawn. Escape's branch and
-                                            // the rename overlay's cancel do the
-                                            // same.
-                                            selection_changed = true;
+                                    let typed = match key.code {
+                                        KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                                            || is_altgr_char(c, key.modifiers) => Some(c),
+                                        _ => None,
+                                    };
+                                    if typed.is_none() || !paste_burst_active {
+                                        if let Some(c) = typed {
+                                            paste_gesture.record_char(c);
                                         }
-                                        PromptKeyAction::HistoryUp => {
-                                            let hist = if command_search { &search_history } else { &command_history };
-                                            if command_history_idx > 0 {
-                                                command_history_idx -= 1;
-                                                command_buf = hist[command_history_idx].clone();
-                                                command_back = 0;
-                                            }
-                                        }
-                                        PromptKeyAction::HistoryDown => {
-                                            let hist = if command_search { &search_history } else { &command_history };
-                                            if command_history_idx < hist.len() {
-                                                command_history_idx += 1;
-                                                command_buf = if command_history_idx < hist.len() {
-                                                    hist[command_history_idx].clone()
-                                                } else {
-                                                    String::new()
-                                                };
-                                                command_back = 0;
-                                            }
-                                        }
-                                        PromptKeyAction::Matches(list) => {
-                                            prompt_matches = Some((command_buf.clone(), list));
-                                        }
-                                        PromptKeyAction::Edited => {}
+                                        let result = command_prompt.key(effective_code, key.modifiers, &mut command_prompt_env!());
+                                        command_prompt_result!(result);
                                     }
                                 }
 
@@ -8386,10 +8288,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             cmd_batch.extend(customize_paste_line(&data, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
                             true
                         } else {
-                            route_paste_to_overlay(
-                                &data,
-                                command_input, &mut command_buf, command_back,
-                            ) || rename_takes_paste!(&data) || chooser_takes_paste!(&data)
+                            command_takes_paste!(&data) || rename_takes_paste!(&data) || chooser_takes_paste!(&data)
                         };
                         let duplicate = !consumed && paste_event_is_duplicate(&paste_gesture, &data);
                         if duplicate {
@@ -9776,10 +9675,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     cmd_batch.extend(customize_paste_line(&paste_pend, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
                     true
                 } else {
-                    route_paste_to_overlay(
-                        &paste_pend,
-                        command_input, &mut command_buf, command_back,
-                    ) || rename_takes_paste!(&paste_pend) || chooser_takes_paste!(&paste_pend)
+                    command_takes_paste!(&paste_pend) || rename_takes_paste!(&paste_pend) || chooser_takes_paste!(&paste_pend)
                 };
                 if !consumed {
                     let encoded = base64_encode(&paste_pend);
@@ -9830,10 +9726,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 cmd_batch.extend(customize_paste_line(&text, customize_prompt_now(srv_customize_prompt, customize_prompt_asked)));
                                 true
                             } else {
-                                route_paste_to_overlay(
-                                    &text,
-                                    command_input, &mut command_buf, command_back,
-                                ) || rename_takes_paste!(&text) || chooser_takes_paste!(&text)
+                                command_takes_paste!(&text) || rename_takes_paste!(&text) || chooser_takes_paste!(&text)
                             };
                             if !consumed {
                                 let encoded = base64_encode(&text);
@@ -11596,7 +11489,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 // (prompt_effective_style, prompt.c:438 to :450 at tag 3.8;
                 // status_prompt_redraw at 3.5a, status.c:742 to :745).
                 let command_style = crate::style::parse_tmux_style(prompt_style(
-                    prompt_vi_command,
+                    command_prompt.vi_command(),
                     state.message_style.as_deref(),
                     state.message_command_style.as_deref(),
                 ));
@@ -11609,36 +11502,15 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 f.render_widget(Clear, oa);
                 f.render_widget(&overlay, oa);
                 let inner = overlay.inner(oa);
-                // `command_back` counts characters from the end, the way the
-                // shared prompt editor does; the window wants a byte offset, and
-                // the same walk the rename overlay does turns one into the other.
-                let mut at = command_buf.len();
-                for ch in command_buf.chars().rev().take(command_back.min(command_buf.chars().count())) {
-                    at -= ch.len_utf8();
-                }
                 // The cursor column is the display WIDTH of the text before
-                // it, not its byte offset: eight box drawing characters are
-                // 24 bytes over 8 columns, so adding the offset to a column
-                // drew the cursor 16 past the text and eventually outside the
-                // border (#741). The window scrolls with the cursor as tmux's
-                // does (status.c:937 to :944), so a long input keeps what is
-                // being typed on screen instead of clipping it.
-                let avail = inner.width.saturating_sub(2) as usize; // after ": "
-                let (shown, cur_col) =
-                    crate::util::prompt_window(&command_buf, at, avail);
-                let para = Paragraph::new(format!(": {}", shown)).style(command_style);
+                // it, not its byte offset (#741). The window scrolls with the
+                // cursor as tmux's does (status.c:937 to :944), so a long input
+                // keeps what is being typed on screen instead of clipping it.
+                let (shown, cur_col) = command_prompt.window(inner.width as usize);
+                let para = Paragraph::new(shown).style(command_style);
                 f.render_widget(para, inner);
-                let cx = inner.x + 2 + cur_col as u16;
-                render_prompt_matches(
-                    f,
-                    inner,
-                    cx,
-                    command_style,
-                    prompt_matches
-                        .as_ref()
-                        .filter(|(found_for, _)| command_back == 0 && found_for == &command_buf)
-                        .map(|(_, list)| list.as_slice()),
-                );
+                let cx = inner.x + cur_col as u16;
+                render_prompt_matches(f, inner, cx, command_style, command_prompt.matches());
                 f.set_cursor_position((cx, inner.y));
                 prompt_cursor_pos = Some((cx, inner.y));
             }
@@ -12324,6 +12196,18 @@ fn rename_prompt_opening(name: &str) -> crate::prompt::Prompt {
         initial: name,
         limit: None,
         completes: true,
+    })
+}
+
+/// A command prompt opening on `initial`. Its text is drawn after `: `, and
+/// Tab completes at a prompt of tmux's `command` type (prompt.c:1695 at tag
+/// 3.8a): `:`, and any `command-prompt` without `-T`.
+fn command_prompt_opening(initial: &str, completes: bool) -> crate::prompt::Prompt {
+    crate::prompt::Prompt::new(crate::prompt::PromptSpec {
+        label: ": ",
+        initial,
+        limit: None,
+        completes,
     })
 }
 
@@ -13381,25 +13265,6 @@ pub(crate) fn customize_prompt_now(
 /// keeps it from the pane (tmux window_pane_paste).
 pub(crate) fn customize_paste_line(data: &str, prompt: Option<crate::types::CustomizePrompt>) -> Option<String> {
     prompt.map(|_| format!("customize-edit-text {}\n", base64_encode(data)))
-}
-
-/// Route a clipboard paste into the command prompt. The rename overlay and
-/// the choosers' prompts take theirs through Prompt::paste.
-/// Returns `true` when an overlay consumed the paste — callers must skip
-/// the `send-paste` forwarding in that case so the text does not also leak
-/// into the underlying pane (fixes issue #290).
-fn route_paste_to_overlay(
-    data: &str,
-    command_input: bool,
-    command_buf: &mut String,
-    command_back: usize,
-) -> bool {
-    if command_input {
-        crate::prompt::prompt_insert(command_buf, command_back, data);
-        true
-    } else {
-        false
-    }
 }
 
 #[cfg(test)]
