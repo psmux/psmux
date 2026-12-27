@@ -26,7 +26,7 @@ pub enum HookClass {
 
 use HookClass::{Pane as P, Session as S, Window as W};
 
-/// tmux 3.8's hooks in options table order, which is the order show-hooks
+/// tmux 3.8a's hooks in options table order, which is the order show-hooks
 /// prints them in.
 pub static HOOK_TABLE: &[(&str, HookClass)] = &[
     ("after-bind-key", S), ("after-capture-pane", S), ("after-copy-mode", S),
@@ -41,7 +41,7 @@ pub static HOOK_TABLE: &[(&str, HookClass)] = &[
     ("after-send-keys", S), ("after-set-buffer", S), ("after-set-environment", S),
     ("after-set-hook", S), ("after-set-option", S), ("after-show-environment", S),
     ("after-show-messages", S), ("after-show-options", S), ("after-split-window", S),
-    ("after-unbind-key", S),
+    ("after-swap-window", S), ("after-unbind-key", S),
     ("alert-activity", S), ("alert-bell", S), ("alert-silence", S),
     ("client-active", S), ("client-attached", S), ("client-created", S),
     ("client-closed", S), ("client-detached", S), ("client-focus-in", S),

@@ -98,7 +98,7 @@ fn psmux_only_hooks_are_listed_after_the_table() {
 
 #[test]
 fn table_matches_tmux_counts() {
-    assert_eq!(HOOK_TABLE.len(), 88);
+    assert_eq!(HOOK_TABLE.len(), 89);
     assert_eq!(HOOK_TABLE.iter().filter(|(_, c)| *c == HookClass::Pane).count(), 19);
     assert_eq!(HOOK_TABLE.iter().filter(|(_, c)| *c == HookClass::Window).count(), 8);
     // Every table hook is a name set-hook accepts.

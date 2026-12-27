@@ -523,8 +523,10 @@ pub static VALIDATION_ONLY_OPTIONS: &[ValidationOnlyOptionDef] = &[
 ];
 
 /// Every option name tmux's options table knows, hooks included
-/// (options-table.c in the local tmux tree, `next-3.8`: the `.name` entries,
-/// the OPTIONS_TABLE_*HOOK entries and the `options_other_names` aliases).
+/// (options-table.c at tag 3.8a: the `.name` entries, the
+/// OPTIONS_TABLE_*HOOK and OPTIONS_TABLE_AFTER_HOOK entries and the
+/// `options_other_names` aliases), and `pane-border-type`, which tmux added
+/// after 3.8a (13f9aa0d2) and psmux implements.
 ///
 /// tmux refuses any other name that does not start with `@`: `options_match`
 /// finds no table entry and cmd-set-option.c:269 and cmd-show-options.c:117
@@ -545,11 +547,13 @@ pub static TMUX_OPTION_NAMES: &[&str] = &[
     "after-select-window", "after-send-keys", "after-set-buffer",
     "after-set-environment", "after-set-hook", "after-set-option",
     "after-show-environment", "after-show-messages", "after-show-options",
-    "after-split-window", "after-unbind-key", "aggressive-resize", "alert-activity",
+    "after-split-window", "after-swap-window", "after-unbind-key", "aggressive-resize",
+    "alert-activity",
     "alert-bell", "alert-silence", "allow-passthrough", "allow-rename",
     "allow-set-title", "alternate-screen", "assume-paste-time", "automatic-rename",
     "automatic-rename-format", "backspace", "base-index", "bell-action", "buffer-limit",
-    "client-active", "client-attached", "client-closed", "client-created",
+    "clear-on-attach", "client-active", "client-attached", "client-closed",
+    "client-created",
     "client-dark-theme", "client-detached", "client-focus-in", "client-focus-out",
     "client-light-theme", "client-resized", "client-session-changed",
     "clock-mode-color", "clock-mode-colour", "clock-mode-style", "codepoint-widths",
@@ -859,3 +863,7 @@ mod tests_issue846_option_probe;
 #[cfg(test)]
 #[path = "../../tests-rs/test_not_an_array.rs"]
 mod tests_not_an_array;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_tmux_38a_option_names.rs"]
+mod tests_tmux_38a_option_names;

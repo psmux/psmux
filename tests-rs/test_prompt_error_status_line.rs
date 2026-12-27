@@ -143,7 +143,7 @@ fn hook_names_are_tmux_options_or_psmux_hooks() {
     // Every hook psmux fires that its tmux option list does not carry.
     for name in [
         "after-break-pane", "after-join-pane", "after-respawn-pane", "after-rotate-window",
-        "after-swap-pane", "after-swap-window", "before-kill-pane", "before-new-window",
+        "after-swap-pane", "before-kill-pane", "before-new-window",
         "before-rename-session", "before-rename-window", "before-select-pane",
         "before-select-window", "before-split-window",
     ] {
