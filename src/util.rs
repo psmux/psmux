@@ -1274,7 +1274,7 @@ fn grid_cells(s: &str) -> Vec<(usize, usize)> {
 }
 
 /// Columns `s` takes in the grid's reckoning.
-fn grid_width(s: &str) -> usize {
+pub fn grid_width(s: &str) -> usize {
     grid_cells(s).iter().map(|(_, w)| w).sum()
 }
 

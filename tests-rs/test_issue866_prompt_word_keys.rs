@@ -13,6 +13,7 @@
 // Registered from src/copy_mode.rs.
 
 use super::*;
+use crate::prompt::{prompt_edit, PromptEdit};
 use super::test_copy_mode_snapshot::app_with_pane;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -149,7 +150,7 @@ fn the_lowercase_names_send_keys_uses_are_the_same_keys() {
 
 #[test]
 fn the_client_command_prompt_moves_by_word() {
-    use crate::client::{command_prompt_key, PromptKeyAction};
+    use crate::prompt::{command_prompt_key, PromptKeyAction};
     let mut buf = LS.to_string();
     let mut back = 0usize;
     let act = command_prompt_key(&mut buf, &mut back, &mut None, TMUX_SEPS, KeyCode::Char('b'),
@@ -166,7 +167,7 @@ fn the_client_command_prompt_moves_by_word() {
 
 #[test]
 fn the_client_command_prompt_cuts_a_path_component_on_ctrl_w() {
-    use crate::client::command_prompt_key;
+    use crate::prompt::command_prompt_key;
     let mut buf = LS.to_string();
     let mut back = 0usize;
     command_prompt_key(&mut buf, &mut back, &mut None, TMUX_SEPS, KeyCode::Char('w'), KeyModifiers::CONTROL, || None);
@@ -175,7 +176,7 @@ fn the_client_command_prompt_cuts_a_path_component_on_ctrl_w() {
 
 #[test]
 fn the_client_command_prompt_drops_an_alt_key_it_has_no_use_for() {
-    use crate::client::{command_prompt_key, PromptKeyAction};
+    use crate::prompt::{command_prompt_key, PromptKeyAction};
     let mut buf = "ab".to_string();
     let mut back = 1usize;
     let act = command_prompt_key(&mut buf, &mut back, &mut None, TMUX_SEPS, KeyCode::Char('x'),
@@ -186,11 +187,11 @@ fn the_client_command_prompt_drops_an_alt_key_it_has_no_use_for() {
 
 #[test]
 fn the_rename_overlay_cuts_a_path_component_on_ctrl_w() {
-    let mut buf = LS.to_string();
-    let mut back = 0usize;
-    let closes = crate::client::rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, TMUX_SEPS, 'w', || None);
-    assert!(!closes);
-    assert_eq!(buf, "ls /usr/");
+    use crate::prompt::{KeyResult, Prompt, PromptEnv, PromptSpec};
+    let mut p = Prompt::new(PromptSpec { label: "name: ", initial: LS, limit: None, completes: true });
+    let mut env = PromptEnv { status_keys_vi: false, separators: TMUX_SEPS, history: None, top_buffer: &mut || None, aliases: &mut || Vec::new() };
+    assert_eq!(p.key(KeyCode::Char('w'), KeyModifiers::CONTROL, &mut env), KeyResult::Handled);
+    assert_eq!(p.text(), "ls /usr/");
 }
 
 fn search_state(app: &AppState) -> (String, usize) {

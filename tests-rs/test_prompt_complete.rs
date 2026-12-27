@@ -185,11 +185,11 @@ fn every_command_in_the_table_completes_to_itself() {
 // Tab goes through the shared prompt editor, which completes only when the
 // prompt says it is of the `command` type.
 
-fn edit_tab(line: &str, aliases: Option<&[&str]>) -> (crate::copy_mode::PromptEdit, String) {
+fn edit_tab(line: &str, aliases: Option<&[&str]>) -> (crate::prompt::PromptEdit, String) {
     let mut input = line.to_string();
     let mut back = 0;
     let aliases = aliases.map(|list| move || strings(list));
-    let result = crate::copy_mode::prompt_edit_completing(
+    let result = crate::prompt::prompt_edit_completing(
         &mut input, &mut back, &mut None, "", "Tab", || None, aliases,
     );
     (result, input)
@@ -197,7 +197,7 @@ fn edit_tab(line: &str, aliases: Option<&[&str]>) -> (crate::copy_mode::PromptEd
 
 #[test]
 fn the_shared_editor_completes_at_a_command_prompt() {
-    use crate::copy_mode::PromptEdit;
+    use crate::prompt::PromptEdit;
     assert_eq!(edit_tab("new-w", Some(&[])), (PromptEdit::Edited, "new-window ".to_string()));
     assert_eq!(edit_tab("zz", Some(&["zzfoo", "zzbar"])), (PromptEdit::Matches(strings(&["zzbar", "zzfoo"])), "zz".to_string()));
     // Nothing to complete still takes the key.
@@ -206,7 +206,7 @@ fn the_shared_editor_completes_at_a_command_prompt() {
 
 #[test]
 fn the_shared_editor_leaves_tab_alone_at_any_other_prompt() {
-    use crate::copy_mode::{prompt_edit, PromptEdit};
+    use crate::prompt::{prompt_edit, PromptEdit};
     assert_eq!(edit_tab("new-w", None), (PromptEdit::Other, "new-w".to_string()));
     let mut input = "new-w".to_string();
     let mut back = 0;
@@ -216,7 +216,7 @@ fn the_shared_editor_leaves_tab_alone_at_any_other_prompt() {
 
 #[test]
 fn the_client_prompt_keys_hand_the_matches_on() {
-    use crate::client::{command_prompt_key, command_prompt_key_completing, PromptKeyAction};
+    use crate::prompt::{command_prompt_key, command_prompt_key_completing, PromptKeyAction};
     use crossterm::event::{KeyCode, KeyModifiers};
     // split-pane and splitp are default command-alias names, not commands.
     let mut input = "split".to_string();
@@ -240,15 +240,15 @@ fn the_client_prompt_keys_hand_the_matches_on() {
 }
 
 /// The columns of a 30 column row that hold an underlined cell, and the row's
-/// text, after the matches for `line` are drawn with the cursor at column 8.
-fn drawn(line: &str, back: usize, list: &[&str]) -> (Vec<u16>, String) {
+/// text, after `list` is drawn with the cursor at column 8.
+fn drawn(list: &[&str]) -> (Vec<u16>, String) {
     use ratatui::{backend::TestBackend, layout::Rect, style::{Modifier, Style}, Terminal};
     let mut terminal = Terminal::new(TestBackend::new(30, 1)).unwrap();
-    let matches = ("split".to_string(), strings(list));
+    let matches = strings(list);
     terminal
         .draw(|f| {
             let inner = Rect { x: 1, y: 0, width: 28, height: 1 };
-            crate::client::render_prompt_matches(f, inner, 8, Style::default(), Some(&matches), line, back);
+            crate::client::render_prompt_matches(f, inner, 8, Style::default(), Some(&matches));
         })
         .unwrap();
     let buffer = terminal.backend().buffer();
@@ -262,14 +262,13 @@ fn only_the_matches_are_underlined() {
     // tmux 3.8a measured: `split` Tab draws
     // `:split\e[4m split-pane split-window splitp\e[0m`, so the underline stops
     // with the last name and does not run on to the edge.
-    let (underlined, text) = drawn("split", 0, &["splitp"]);
+    let (underlined, text) = drawn(&["splitp"]);
     assert_eq!(text, "         splitp");
     assert_eq!(underlined, (8..15).collect::<Vec<u16>>());
     // A list that does not fit is cut at the edge of the box.
-    let (underlined, text) = drawn("split", 0, &["split-pane", "split-window", "splitp"]);
+    let (underlined, text) = drawn(&["split-pane", "split-window", "splitp"]);
     assert_eq!(text, "         split-pane split-win");
     assert_eq!(underlined, (8..29).collect::<Vec<u16>>());
-    // Another line, or a cursor that is not at the end: no list.
-    assert!(drawn("splitX", 0, &["splitp"]).0.is_empty());
-    assert!(drawn("split", 1, &["splitp"]).0.is_empty());
+    // Another line, or a cursor that is not at the end, gives no list to
+    // draw: Prompt::matches (tests-rs/test_prompt.rs).
 }

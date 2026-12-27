@@ -20,17 +20,16 @@ use super::{route_paste_to_overlay, PasteGesture};
 /// Nothing is open, so a paste has nowhere to go but the pane. The second
 /// field is the command prompt's cursor, counted in characters from the END of
 /// its line, the way the shared prompt editor counts.
-fn no_overlay() -> (String, usize, String) {
-    (String::new(), 0, String::new())
+fn no_overlay() -> (String, usize) {
+    (String::new(), 0)
 }
 
 #[test]
 fn with_no_overlay_open_nothing_is_consumed() {
-    let (mut cmd, cur, mut rename) = no_overlay();
+    let (mut cmd, cur) = no_overlay();
     let consumed = route_paste_to_overlay(
         "ls -la",
         false, &mut cmd, cur,
-        false, &mut rename,
     );
     assert!(!consumed, "the caller has to fall back to send-paste");
     assert_eq!(cmd, "");
@@ -38,13 +37,12 @@ fn with_no_overlay_open_nothing_is_consumed() {
 
 #[test]
 fn the_command_prompt_takes_it_at_the_cursor() {
-    let (mut cmd, _, mut rename) = no_overlay();
+    let (mut cmd, _) = no_overlay();
     cmd.push_str("kill-session");
     let cur = 7usize; // "session" follows the cursor, so it sits after "kill-"
     let consumed = route_paste_to_overlay(
         "XX",
         true, &mut cmd, cur,
-        false, &mut rename,
     );
     assert!(consumed, "an open prompt keeps the paste");
     assert_eq!(cmd, "kill-XXsession");
@@ -52,15 +50,9 @@ fn the_command_prompt_takes_it_at_the_cursor() {
     // text it inserted: the tail it counts from did not change.
 }
 
-#[test]
-fn the_rename_prompt_takes_it_too() {
-    // The window index prompt is the command prompt since #821, so the test
-    // above covers it.
-    let (mut cmd, cur, mut rename) = no_overlay();
-    assert!(route_paste_to_overlay("win", false, &mut cmd, cur,
-        true, &mut rename));
-    assert_eq!(rename, "win");
-}
+// The window index prompt is the command prompt since #821, so the test
+// above covers it. The rename overlay takes a paste through Prompt::paste
+// (tests-rs/test_prompt.rs).
 
 #[test]
 fn a_gesture_that_delivered_nothing_blocks_nothing() {

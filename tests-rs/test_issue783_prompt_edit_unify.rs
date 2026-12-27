@@ -25,7 +25,7 @@
 
 use super::*;
 
-use crate::client::{command_prompt_key, PromptKeyAction};
+use crate::prompt::{command_prompt_key, PromptKeyAction};
 
 // --------------------------------------------------------------------------
 // The client's command prompt overlay
@@ -47,7 +47,7 @@ fn named(buf: &mut String, back: &mut usize, code: KeyCode) -> PromptKeyAction {
 
 /// Type text at the cursor the way the overlay's text arm does.
 fn ctype(buf: &mut String, back: usize, text: &str) {
-    crate::copy_mode::prompt_insert(buf, back, text);
+    crate::prompt::prompt_insert(buf, back, text);
 }
 
 #[test]

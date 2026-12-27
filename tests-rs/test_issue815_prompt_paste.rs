@@ -26,6 +26,7 @@
 // Registered from src/copy_mode.rs.
 
 use super::*;
+use crate::prompt::{prompt_edit, prompt_insert, prompt_paste_line, PromptEdit};
 use super::test_copy_mode_snapshot::app_with_pane;
 
 /// Type `text` into a fresh prompt, press the named keys in order with `top`
@@ -139,7 +140,7 @@ fn prompt_paste_line_stops_at_the_first_control_character() {
 
 #[test]
 fn the_client_command_prompt_pastes_on_ctrl_y() {
-    use crate::client::{command_prompt_key, PromptKeyAction};
+    use crate::prompt::{command_prompt_key, PromptKeyAction};
     use crossterm::event::{KeyCode, KeyModifiers};
     let mut buf = "abc".to_string();
     let mut back = 0usize;
@@ -153,7 +154,7 @@ fn the_client_command_prompt_pastes_on_ctrl_y() {
 
 #[test]
 fn the_client_command_prompt_keeps_its_c_w_cut_for_c_y() {
-    use crate::client::command_prompt_key;
+    use crate::prompt::command_prompt_key;
     use crossterm::event::{KeyCode, KeyModifiers};
     let mut buf = "one two".to_string();
     let mut back = 0usize;
@@ -166,14 +167,21 @@ fn the_client_command_prompt_keeps_its_c_w_cut_for_c_y() {
 
 #[test]
 fn the_rename_overlay_pastes_on_ctrl_y() {
-    let mut buf = "ab".to_string();
-    let mut back = 1usize;
-    let mut saved = None;
-    let closes = crate::client::rename_overlay_ctrl_key(&mut buf, &mut back, &mut saved, "", 'y',
-        || Some("NAME".to_string()));
-    assert!(!closes, "C-y edits the name, it does not close the overlay");
-    assert_eq!(buf, "aNAMEb");
-    assert_eq!(back, 1);
+    use crate::prompt::{KeyResult, Prompt, PromptEnv, PromptSpec};
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let mut p = Prompt::new(PromptSpec { label: "name: ", initial: "ab", limit: None, completes: true });
+    let mut env = PromptEnv {
+        status_keys_vi: false,
+        separators: "",
+        history: None,
+        top_buffer: &mut || Some("NAME".to_string()),
+        aliases: &mut || Vec::new(),
+    };
+    p.key(KeyCode::Left, KeyModifiers::NONE, &mut env);
+    let result = p.key(KeyCode::Char('y'), KeyModifiers::CONTROL, &mut env);
+    assert_eq!(result, KeyResult::Handled, "C-y edits the name, it does not close the overlay");
+    assert_eq!(p.text(), "aNAMEb");
+    assert_eq!(p.back(), 1);
 }
 
 fn search_input(app: &AppState) -> String {

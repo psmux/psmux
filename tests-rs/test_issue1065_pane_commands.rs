@@ -29,8 +29,11 @@ fn lines_that_are_not_pane_rows_are_skipped() {
 
 #[test]
 fn the_prompt_line_reads_like_tmux() {
-    let mut prompt = crate::chooser_prompt::SearchPrompt::default();
-    prompt.paste("logs");
+    let prompt = crate::prompt::Prompt::new(crate::prompt::PromptSpec {
+        label: "(search) ",
+        initial: "logs",
+        ..Default::default()
+    });
     let (line, col) = chooser_search_prompt_line(&prompt, Style::default(), 40);
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!((text.as_str(), col), ("(search) logs", 13));

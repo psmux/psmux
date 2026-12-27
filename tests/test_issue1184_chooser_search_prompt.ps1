@@ -237,7 +237,7 @@ function Test-Mode([string]$mode) {
             Keys 'f'
             & "$root\paste_host_injector.exe" $script:client.Id $shape 150 $text | Out-Null
             Start-Sleep -Milliseconds 1200
-            $filter = foreach ($l in Screen) { if ($l -match 'Filter: (.*?)\s*(?:\u2502|$)') { $Matches[1] } }
+            $filter = foreach ($l in Screen) { if ($l -match '\(filter\) (.*?)\s*(?:\u2502|$)') { $Matches[1] } }
             Is "$shape`: the session filter takes the paste, once" $filter $text
             Keys '{ESC}'
             if ($shape -ne 'release') { continue }

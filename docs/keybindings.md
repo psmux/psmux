@@ -240,18 +240,23 @@ so muscle memory carries over.
 | `1`..`9`, `0` | choose-session: append digit to the jump buffer (Enter consumes it) |
 | `Backspace` | Edit the jump buffer |
 | `Enter` | Switch to the selected entry (or to the jump buffer index if non-empty). A window or pane of another session switches to that session on that window or pane |
-| `f` | Enter session-name filter mode (choose-session only) |
+| `f` | choose-session: open the `(filter) ` prompt on the filter there is. `Enter` sets it, `Esc`, `C-c` or `C-g` closes the prompt and keeps the filter it had |
+| `c` | choose-session: clear the filter |
 | `p` | Toggle live preview |
-| `/`, `?` or `C-s` | Search: type at the `(search) ` prompt and press `Enter` to move to the next row it matches (choose-tree: a session or window name, or the command running in a pane; choose-session: a session name; choose-buffer: a buffer name or its content). All lower case ignores case. The prompt has the editing keys of the command prompt, with `status-keys vi` too. `Esc`, `C-c` or `C-g` closes it |
+| `/`, `?` or `C-s` | Search: type at the `(search) ` prompt and press `Enter` to move to the next row it matches (choose-tree: a session or window name, or the command running in a pane; choose-session: a session name; choose-buffer: a buffer name or its content). All lower case ignores case. The prompt has the editing keys of the command prompt, with `status-keys vi` too, and `Up` / `Down` walk the search history. `Esc`, `C-c` or `C-g` closes it |
 | `n` / `N` | Repeat the last search forward / backward, wrapping around the list |
 | `x` | Kill the highlighted entry (session in choose-session, window in choose-tree), with confirmation |
 | `Esc` | Answer a pending kill question with no; otherwise clear an active session filter; otherwise close the chooser |
-| `q` / `C-g` | Close the chooser (`q` types into an active session filter instead) |
+| `q` / `C-g` | Close the chooser (at an open `(search) ` or `(filter) ` prompt, `q` is typed and `C-g` closes the prompt) |
 
-In the session picker, `f` starts filter mode, which matches session names
-case-insensitively as you type. `Backspace` edits the filter. `Esc` with filter
-text entered clears the filter and shows every session again; `Esc` with no
-filter text closes the picker.
+In the session picker, `f` opens a `(filter) ` prompt holding the filter there
+is, as tmux's tree mode does. It has the editing keys of the command prompt and
+`status-keys vi`, and `Up` / `Down` walk the search history. `Enter` sets the
+filter, which matches session names case-insensitively, and an empty one shows
+every session again. `Esc`, `C-c` or `C-g` closes the prompt and keeps the
+filter it had. `c` clears the filter, and so does `Esc` in the list; `Esc` with
+no filter closes the picker. A paste goes in at the cursor, and a line end in
+it is `Enter`.
 
 `x` puts up a `y/n` question before it kills, as `Prefix + x` and
 `Prefix + &` do, and as tmux's chooser does. Only `y` kills; every other key
@@ -425,7 +430,10 @@ The command prompt remembers your history across the session. Use Up/Down arrows
 commands. Inspect it with `show-prompt-history` and wipe it with `clear-prompt-history`.
 
 The rename prompts (`Prefix + ,` and `Prefix + $`) are command prompts in tmux
-(`command-prompt -I'#W'`), so `Tab` completes there as well.
+(`command-prompt -I'#W'`), so they have the keys above: `Tab` completes, `Up`
+and `Down` walk the command history and `Enter` adds the name to it, and
+`status-keys vi` works. A paste goes in at the cursor; a line end in it is
+`Enter`, and what follows goes to the pane.
 `Prefix + '` and `Prefix + .` keep the `-T window-target` and `-T target` of tmux 3.7c and older,
 so `Tab` completes nothing at those two prompts. tmux 3.8a binds them without `-T`, and completes there.
 

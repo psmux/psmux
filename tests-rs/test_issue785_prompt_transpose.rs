@@ -15,6 +15,7 @@
 //   search prompt, abc, C-t        (search up) acb
 
 use super::*;
+use crate::prompt::{prompt_edit, prompt_insert, PromptEdit};
 use super::test_copy_mode_snapshot::app_with_pane;
 
 /// Type `text`, press the named keys in order, then type `X` so the cursor
@@ -81,7 +82,7 @@ fn c_t_is_an_editing_key_not_one_the_editor_ignores() {
 
 #[test]
 fn the_client_command_prompt_transposes_on_ctrl_t() {
-    use crate::client::{command_prompt_key, PromptKeyAction};
+    use crate::prompt::{command_prompt_key, PromptKeyAction};
     use crossterm::event::{KeyCode, KeyModifiers};
     let mut buf = "abc".to_string();
     let mut back = 0usize;
@@ -93,12 +94,16 @@ fn the_client_command_prompt_transposes_on_ctrl_t() {
 
 #[test]
 fn the_rename_overlay_transposes_on_ctrl_t() {
-    let mut buf = "abcd".to_string();
-    let mut back = 2usize;
-    let closes = crate::client::rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 't', || None);
-    assert!(!closes, "C-t edits the name, it does not close the overlay");
-    assert_eq!(buf, "acbd");
-    assert_eq!(back, 1);
+    use crate::prompt::{KeyResult, Prompt, PromptEnv, PromptSpec};
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let mut p = Prompt::new(PromptSpec { label: "name: ", initial: "abcd", limit: None, completes: true });
+    let mut env = PromptEnv { status_keys_vi: false, separators: "", history: None, top_buffer: &mut || None, aliases: &mut || Vec::new() };
+    p.key(KeyCode::Left, KeyModifiers::NONE, &mut env);
+    p.key(KeyCode::Left, KeyModifiers::NONE, &mut env);
+    let result = p.key(KeyCode::Char('t'), KeyModifiers::CONTROL, &mut env);
+    assert_eq!(result, KeyResult::Handled, "C-t edits the name, it does not close the overlay");
+    assert_eq!(p.text(), "acbd");
+    assert_eq!(p.back(), 1);
 }
 
 #[test]

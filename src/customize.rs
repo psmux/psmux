@@ -133,7 +133,7 @@ pub fn edit_key(app: &mut AppState, key: &str) -> bool {
         return false;
     };
     let buffers = &app.paste_buffers;
-    let _ = crate::copy_mode::prompt_edit(
+    let _ = crate::prompt::prompt_edit(
         edit_buffer,
         edit_back,
         &mut app.prompt_saved,
@@ -150,7 +150,7 @@ pub fn edit_text(app: &mut AppState, text: &str) -> bool {
     let Mode::CustomizeMode { prompt: Some(_), edit_buffer, edit_back, .. } = &mut app.mode else {
         return false;
     };
-    crate::copy_mode::prompt_insert(edit_buffer, *edit_back, crate::copy_mode::prompt_paste_line(text));
+    crate::prompt::prompt_insert(edit_buffer, *edit_back, crate::prompt::prompt_paste_line(text));
     true
 }
 

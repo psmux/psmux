@@ -112,7 +112,7 @@ fn turkish_capital_dotted_i_is_left_as_it_is_today() {
     let (ev, left) = run(&mut tap, &[k]);
     assert!(ev.is_empty());
     assert_eq!(left, vec![k]);
-    assert!(crate::client::is_altgr_char('\u{130}', KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT));
+    assert!(crate::prompt::is_altgr_char('\u{130}', KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT));
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn altgr_at_sign_is_left_as_it_is_today() {
     let (ev, left) = run(&mut tap, &[k]);
     assert!(ev.is_empty());
     assert_eq!(left, vec![k]);
-    assert!(crate::client::is_altgr_char('@', KeyModifiers::CONTROL | KeyModifiers::ALT));
+    assert!(crate::prompt::is_altgr_char('@', KeyModifiers::CONTROL | KeyModifiers::ALT));
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn ctrl_alt_records_without_a_lowercase_letter_are_not_taken_by_the_tap() {
         assert!(ev.is_empty(), "{:?} must not become text", k);
         assert_eq!(left, vec![k]);
     }
-    assert!(!crate::client::is_altgr_char('i', KeyModifiers::CONTROL | KeyModifiers::ALT));
+    assert!(!crate::prompt::is_altgr_char('i', KeyModifiers::CONTROL | KeyModifiers::ALT));
 }
 
 #[test]
