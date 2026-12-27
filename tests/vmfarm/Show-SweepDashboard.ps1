@@ -237,6 +237,8 @@ function Gauge([double]$frac, [int]$w, [string]$color = $C.gfull) {
     return $color + ($blk * $full) + $C.gempty + ($blk * ($w - $full)) + $R
 }
 function Box([string]$title, [string[]]$body, [int]$w, [int]$h) {
+    # A minimized or tiny window leaves a panel no columns at all.
+    $w = [math]::Max(4, $w)
     $hz = [string][char]0x2500; $vt = $C.frame + [char]0x2502 + $R
     $t = if ($title) { "$hz $($C.title)$title$R$($C.frame) " } else { '' }
     $out = [System.Collections.Generic.List[string]]::new()
@@ -557,6 +559,7 @@ if (-not $Once) {
 }
 $errLog = Join-Path $StatusDir 'tui-error.log'
 $script:QuitAsked = $false
+$script:LastError = ''
 try {
     while (-not $script:QuitAsked) {
       # One frame and its input. An error in it is logged and the next frame
@@ -629,7 +632,13 @@ try {
             if (-not $acted) { Start-Sleep -Milliseconds 30 }
         }
       } catch {
-        try { Add-Content -Path $errLog -Value ("[{0}] {1} at {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $_.Exception.Message, $_.InvocationInfo.PositionMessage) } catch { }
+        # The same error on every frame is logged once, or the log grows by
+        # megabytes a day.
+        $what = '{0} at {1}' -f $_.Exception.Message, $_.InvocationInfo.PositionMessage
+        if ($what -ne $script:LastError) {
+            $script:LastError = $what
+            try { Add-Content -Path $errLog -Value ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $what) } catch { }
+        }
         if ($Once) { throw }
         Start-Sleep -Milliseconds 500
       }
