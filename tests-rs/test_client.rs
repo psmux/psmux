@@ -752,14 +752,12 @@ fn pwsh_mouse_selection_option_default_off() {
 #[test]
 fn paste_into_command_prompt_inserts_at_the_cursor() {
     let mut command_buf = String::new();
-    let mut rename_buf = String::new();
     // The prompt counts its cursor in characters from the END of the line, as
     // the shared prompt editor does, so a cursor at the end is zero and stays
     // zero across an insert: the text went in before whatever follows it.
     let consumed = super::route_paste_to_overlay(
         "hello",
         true, &mut command_buf, 0,
-        false, &mut rename_buf,
     );
     assert!(consumed, "command_input overlay must consume paste");
     assert_eq!(command_buf, "hello");
@@ -770,11 +768,9 @@ fn paste_into_command_prompt_inserts_at_cursor_position() {
     // User typed "abdef", moved cursor between b and d, then pastes "c".
     // Three characters follow the cursor, so `command_back` is 3.
     let mut command_buf = String::from("abdef");
-    let mut rename_buf = String::new();
     let consumed = super::route_paste_to_overlay(
         "c",
         true, &mut command_buf, 3,
-        false, &mut rename_buf,
     );
     assert!(consumed);
     assert_eq!(command_buf, "abcdef");
@@ -784,45 +780,16 @@ fn paste_into_command_prompt_inserts_at_cursor_position() {
 fn paste_with_no_overlay_active_is_not_consumed() {
     // Caller must forward via send-paste when this returns false.
     let mut command_buf = String::new();
-    let mut rename_buf = String::new();
     let consumed = super::route_paste_to_overlay(
         "hello",
         false, &mut command_buf, 0,
-        false, &mut rename_buf,
     );
     assert!(!consumed);
     assert!(command_buf.is_empty());
-    assert!(rename_buf.is_empty());
 }
 
-#[test]
-fn paste_into_rename_prompt_appends() {
-    let mut command_buf = String::new();
-    let mut rename_buf = String::from("foo");
-    let consumed = super::route_paste_to_overlay(
-        "bar",
-        false, &mut command_buf, 0,
-        true, &mut rename_buf,
-    );
-    assert!(consumed);
-    assert_eq!(rename_buf, "foobar");
-}
-
-#[test]
-fn paste_command_prompt_takes_precedence_over_other_overlays() {
-    // If multiple overlay flags are accidentally true, command_input wins
-    // (matches the if/else-if order in the helper).
-    let mut command_buf = String::new();
-    let mut rename_buf = String::new();
-    let consumed = super::route_paste_to_overlay(
-        "x",
-        true, &mut command_buf, 0,
-        true, &mut rename_buf,
-    );
-    assert!(consumed);
-    assert_eq!(command_buf, "x");
-    assert!(rename_buf.is_empty());
-}
+// The rename overlay takes a paste through Prompt::paste
+// (tests-rs/test_prompt.rs and tests/test_issue1223_prompt_rename_filter.ps1).
 
 // ─── Duplicate paste read-back guard ───────────────────────────────────────
 //
@@ -1210,38 +1177,51 @@ fn stage2_quiet_is_measured_from_the_last_character_not_from_the_hold() {
 // Escape), AltGr characters are text rather than Ctrl chords, and a Ctrl key it
 // has no use for stays in the overlay instead of reaching the pane.
 
+/// One key at a rename overlay opened on `name`'s prompt, with no history.
+fn rename_key(p: &mut crate::prompt::Prompt, code: KeyCode, mods: KeyModifiers) -> crate::prompt::KeyResult {
+    p.key(code, mods, &mut crate::prompt::PromptEnv {
+        status_keys_vi: false,
+        separators: "",
+        history: None,
+        top_buffer: &mut || None,
+        aliases: &mut || Vec::new(),
+    })
+}
+
 #[cfg(windows)]
 #[test]
 fn rename_overlay_ctrl_c_g_and_bracket_cancel() {
+    use crate::prompt::KeyResult;
     for c in ['c', 'g', '[', 'C', 'G'] {
-        let mut buf = String::from("alpha");
-        let mut back = 2usize;
-        assert!(rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", c, || None), "C-{} must cancel", c);
-        assert_eq!(buf, "alpha", "cancelling leaves the text alone");
-        assert_eq!(back, 2);
+        let mut p = rename_prompt_opening("alpha");
+        rename_key(&mut p, KeyCode::Left, KeyModifiers::NONE);
+        rename_key(&mut p, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(rename_key(&mut p, KeyCode::Char(c), KeyModifiers::CONTROL), KeyResult::Closed, "C-{} must cancel", c);
+        assert_eq!(p.text(), "alpha", "cancelling leaves the text alone");
+        assert_eq!(p.back(), 2);
     }
 }
 
 #[cfg(windows)]
 #[test]
 fn rename_overlay_ctrl_keys_edit_like_tmux_emacs_prompt() {
-    let mut buf = String::from("alpha");
-    let mut back = 0usize;
-    assert!(!rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 'a', || None));
-    assert_eq!(back, 5, "C-a goes to the start");
-    assert!(!rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 'f', || None));
-    assert_eq!(back, 4, "C-f moves one right");
-    assert!(!rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 'd', || None));
-    assert_eq!(buf, "apha", "C-d deletes under the cursor");
-    assert!(!rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 'k', || None));
-    assert_eq!(buf, "a", "C-k kills to the end");
-    assert!(!rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 'u', || None));
-    assert_eq!(buf, "", "C-u clears the line");
+    use crate::prompt::KeyResult::Handled;
+    let ctrl = |p: &mut crate::prompt::Prompt, c| rename_key(p, KeyCode::Char(c), KeyModifiers::CONTROL);
+    let mut p = rename_prompt_opening("alpha");
+    assert_eq!(ctrl(&mut p, 'a'), Handled);
+    assert_eq!(p.back(), 5, "C-a goes to the start");
+    assert_eq!(ctrl(&mut p, 'f'), Handled);
+    assert_eq!(p.back(), 4, "C-f moves one right");
+    assert_eq!(ctrl(&mut p, 'd'), Handled);
+    assert_eq!(p.text(), "apha", "C-d deletes under the cursor");
+    assert_eq!(ctrl(&mut p, 'k'), Handled);
+    assert_eq!(p.text(), "a", "C-k kills to the end");
+    assert_eq!(ctrl(&mut p, 'u'), Handled);
+    assert_eq!(p.text(), "", "C-u clears the line");
     // A Ctrl key the editor has no meaning for is swallowed, not an error.
-    let mut buf = String::from("x");
-    let mut back = 0usize;
-    assert!(!rename_overlay_ctrl_key(&mut buf, &mut back, &mut None, "", 'z', || None));
-    assert_eq!(buf, "x");
+    let mut p = rename_prompt_opening("x");
+    assert_eq!(ctrl(&mut p, 'z'), Handled);
+    assert_eq!(p.text(), "x");
 }
 
 #[cfg(windows)]

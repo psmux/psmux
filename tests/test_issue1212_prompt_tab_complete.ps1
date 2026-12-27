@@ -289,9 +289,9 @@ Check ($v -ceq "split") "rename window, a key drops the list: [$v]" "rename wind
 $v = Rename-After '$' "rename session" "new-w" "${TAB}X"
 Check ($v -ceq "new-window X") "rename session, one match: [$v]" "rename session, one match: wanted [new-window X], the box reads [$v]"
 # Keys the box has no use for go to the shared editor and stop there: the
-# text stays, and section 7 checks the pane. tmux 3.8a does the same, except
-# for Down, which there walks its history to an empty line.
-$v = Rename-After "," "rename window" "abc" "{UP}{DOWN}{PGUP}{PGDN}{F1}{F5}{F12}{MOD:09:0009:0010}X"
+# text stays, and section 7 checks the pane. Up and Down are not among them:
+# they walk the command history, as in tmux 3.8a (prompt.c:1411).
+$v = Rename-After "," "rename window" "abc" "{PGUP}{PGDN}{F1}{F5}{F12}{MOD:09:0009:0010}X"
 Check ($v -ceq "abcX") "rename window, keys with no use there: [$v]" "rename window, keys with no use there: wanted [abcX], the box reads [$v]"
 $after = (P display-message -t $SESS -p '#{window_name}') -join ''
 Check ($after -ceq $name) "Escape left the window name [$after]" "the window name went from [$name] to [$after]"

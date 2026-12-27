@@ -275,7 +275,7 @@ fn search_prompt_recalls_earlier_searches() {
 
 #[test]
 fn prompt_edit_word_and_clear() {
-    use crate::copy_mode::{prompt_edit, PromptEdit};
+    use crate::prompt::{prompt_edit, PromptEdit};
     let mut s = "foo bar baz".to_string();
     let mut back = 0;
     assert_eq!(prompt_edit(&mut s, &mut back, &mut None, "", "C-w", || None), PromptEdit::Edited);

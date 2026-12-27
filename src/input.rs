@@ -252,11 +252,11 @@ fn command_prompt_edit(
     separators: &str,
     key: &str,
     top_buffer: impl FnOnce() -> Option<String>,
-) -> crate::copy_mode::PromptEdit {
+) -> crate::prompt::PromptEdit {
     // Counted without slicing, because an index left inside a character by the
     // old arms would panic on a slice.
     let mut back = input.char_indices().filter(|(i, _)| *i >= *cursor).count();
-    let result = crate::copy_mode::prompt_edit(input, &mut back, saved, separators, key, top_buffer);
+    let result = crate::prompt::prompt_edit(input, &mut back, saved, separators, key, top_buffer);
     let total = input.chars().count();
     let idx = total - back.min(total);
     *cursor = input
@@ -734,7 +734,7 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                 // below carried no Ctrl guard.
                 KeyCode::Char(c)
                     if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !crate::client::is_altgr_char(c, key.modifiers)
+                        && !crate::prompt::is_altgr_char(c, key.modifiers)
                         && matches!(c.to_ascii_lowercase(), 'c' | 'g' | '[') =>
                 {
                     app.command_vi_normal = false;
@@ -750,7 +750,7 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                 // M-b move by word (status.c:1599, :1621).
                 KeyCode::Char(c)
                     if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        || crate::client::is_altgr_char(c, key.modifiers) =>
+                        || crate::prompt::is_altgr_char(c, key.modifiers) =>
                 {
                     if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
                         input.insert(*cursor, c);
@@ -769,8 +769,8 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                         let buffers = &app.paste_buffers;
                         match command_prompt_edit(input, cursor, &mut app.prompt_saved, &app.word_separators, &name,
                             || buffers.first().map(|b| b.data.clone())) {
-                            crate::copy_mode::PromptEdit::HistoryUp => recall = Some(true),
-                            crate::copy_mode::PromptEdit::HistoryDown => recall = Some(false),
+                            crate::prompt::PromptEdit::HistoryUp => recall = Some(true),
+                            crate::prompt::PromptEdit::HistoryDown => recall = Some(false),
                             _ => {}
                         }
                     }
@@ -4119,7 +4119,7 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     if matches!(app.mode, Mode::CopySearch { .. }) {
         let back = app.copy_prompt_back;
         if let Mode::CopySearch { ref mut input, .. } = app.mode {
-            crate::copy_mode::prompt_insert(input, back, text);
+            crate::prompt::prompt_insert(input, back, text);
         }
         refresh_search_prompt(app);
         return Ok(());
@@ -4129,7 +4129,7 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     if matches!(app.mode, Mode::CopyGoto { .. }) {
         let back = app.copy_prompt_back;
         if let Mode::CopyGoto { ref mut input } = app.mode {
-            crate::copy_mode::prompt_insert(input, back, text);
+            crate::prompt::prompt_insert(input, back, text);
         }
         refresh_goto_prompt(app);
         return Ok(());
@@ -4522,17 +4522,17 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                 let mut recall = None;
                 if let Mode::CopySearch { ref mut input, .. } = app.mode {
                     let buffers = &app.paste_buffers;
-                    match crate::copy_mode::prompt_edit(input, &mut back, &mut app.prompt_saved, &app.word_separators, k,
+                    match crate::prompt::prompt_edit(input, &mut back, &mut app.prompt_saved, &app.word_separators, k,
                         || buffers.first().map(|b| b.data.clone())) {
-                        crate::copy_mode::PromptEdit::HistoryUp => recall = Some(true),
-                        crate::copy_mode::PromptEdit::HistoryDown => recall = Some(false),
+                        crate::prompt::PromptEdit::HistoryUp => recall = Some(true),
+                        crate::prompt::PromptEdit::HistoryDown => recall = Some(false),
                         _ => {}
                     }
                 }
                 app.copy_prompt_back = back;
                 if let Some(up) = recall {
                     let mut pos = app.copy_search_history_pos;
-                    if let Some(text) = crate::copy_mode::search_history_step(&app.copy_search_history, &mut pos, up) {
+                    if let Some(text) = crate::prompt::search_history_step(&app.copy_search_history, &mut pos, up) {
                         if let Mode::CopySearch { ref mut input, .. } = app.mode { *input = text; }
                         app.copy_prompt_back = 0;
                     }
@@ -4580,7 +4580,7 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                 let mut back = app.copy_prompt_back;
                 if let Mode::CopyGoto { ref mut input } = app.mode {
                     let buffers = &app.paste_buffers;
-                    crate::copy_mode::prompt_edit(input, &mut back, &mut app.prompt_saved, &app.word_separators, k,
+                    crate::prompt::prompt_edit(input, &mut back, &mut app.prompt_saved, &app.word_separators, k,
                         || buffers.first().map(|b| b.data.clone()));
                 }
                 app.copy_prompt_back = back;

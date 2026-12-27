@@ -96,7 +96,7 @@ fn motion(text: &str, at: usize, key: &str) -> usize {
     let len = text.chars().count();
     let mut back = len - at;
     let mut saved = None;
-    crate::copy_mode::prompt_edit(&mut buf, &mut back, &mut saved, "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~", key, || None);
+    crate::prompt::prompt_edit(&mut buf, &mut back, &mut saved, "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~", key, || None);
     assert_eq!(buf, text, "a motion does not edit");
     len - back
 }

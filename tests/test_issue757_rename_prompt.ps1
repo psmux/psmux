@@ -333,15 +333,19 @@ Check ($w -eq "ZaphaX") "the window kept its name" "the window reads [$w]"
 # ── 11. keys the overlay has no use for stay in it ──
 #
 # Tab, Up and F5 used to fall through to the pane while the overlay was up:
-# PSReadLine recalled a history line into the shell behind it.
+# PSReadLine recalled a history line into the shell behind it. Up is the
+# prompt's own key now: it walks the command history, as in tmux 3.8a, whose
+# rename prompt is a command prompt (prompt.c:1411, tag 3.8a). Its newest line
+# is beta, the name test 8 entered.
 
 Write-Head "11. Tab, Up and F5 do not reach the pane"
 $before = ((P capture-pane -p) -join "`n").TrimEnd()
 Inj "^b{SLEEP:300},"
 Inj "{MOD:09:09:0000}"
-Inj "{UP}"
 Inj "{F5}"
 Check ((Name-Value (Find-Name (Screen))) -eq 'ZaphaX') "the overlay still holds ZaphaX" "it reads [$(Name-Value (Find-Name (Screen)))]"
+Inj "{UP}"
+Check ((Name-Value (Find-Name (Screen))) -eq 'beta') "Up recalls the newest name entered, beta" "it reads [$(Name-Value (Find-Name (Screen)))]"
 Inj "{ESC}"
 Start-Sleep -Milliseconds 600
 $after = ((P capture-pane -p) -join "`n").TrimEnd()

@@ -471,7 +471,7 @@ pub fn feed(app: &mut AppState, key: PromptKey) -> Fed {
                 p.input.push(c);
                 accept(app);
             } else {
-                crate::copy_mode::prompt_insert(&mut p.input, app.copy_prompt_back, c.encode_utf8(&mut [0; 4]));
+                crate::prompt::prompt_insert(&mut p.input, app.copy_prompt_back, c.encode_utf8(&mut [0; 4]));
                 refresh(app);
             }
         }
@@ -491,7 +491,7 @@ pub fn feed(app: &mut AppState, key: PromptKey) -> Fed {
             if p.input.is_empty() && p.bspace_exit {
                 close(app);
             } else {
-                crate::copy_mode::prompt_edit(&mut p.input, &mut app.copy_prompt_back,
+                crate::prompt::prompt_edit(&mut p.input, &mut app.copy_prompt_back,
                     &mut app.prompt_saved, &app.word_separators, "bspace", || None);
                 refresh(app);
             }
@@ -506,15 +506,15 @@ pub fn feed(app: &mut AppState, key: PromptKey) -> Fed {
         // here redraws the prompt, for the same reason as above.
         PromptKey::Named(name) => {
             let buffers = &app.paste_buffers;
-            let up = match crate::copy_mode::prompt_edit(&mut p.input, &mut app.copy_prompt_back,
+            let up = match crate::prompt::prompt_edit(&mut p.input, &mut app.copy_prompt_back,
                 &mut app.prompt_saved, &app.word_separators, name, || buffers.first().map(|b| b.data.clone())) {
-                crate::copy_mode::PromptEdit::HistoryUp => Some(true),
-                crate::copy_mode::PromptEdit::HistoryDown => Some(false),
+                crate::prompt::PromptEdit::HistoryUp => Some(true),
+                crate::prompt::PromptEdit::HistoryDown => Some(false),
                 _ => None,
             };
             if let (Some(up), true) = (up, p.search_history) {
                 let mut pos = app.copy_search_history_pos;
-                if let Some(text) = crate::copy_mode::search_history_step(&app.copy_search_history, &mut pos, up) {
+                if let Some(text) = crate::prompt::search_history_step(&app.copy_search_history, &mut pos, up) {
                     // A recalled line puts the cursor at its end (status.c:1633).
                     p.input = text;
                     app.copy_prompt_back = 0;
