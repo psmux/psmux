@@ -2973,6 +2973,8 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     .map(|target| crate::session_group::resolve(l_socket_name.as_deref(), target, None));
 
                 // If -A attached to an existing session, skip server creation
+                // A committed warm claim's handoff file, removed once the wait below ends.
+                let mut claim_left: Option<String> = None;
                 if remote_attach {
                     // Already set up for attach — skip server spawn
                 } else {
@@ -3161,10 +3163,18 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                                 false
                             };
                             // The server writes <session>.port on a successful
-                            // claim; our renamed handoff file is now orphaned
-                            // either way, so remove it. On failure this also
-                            // ensures the dead/stale warm entry does not linger.
-                            let _ = std::fs::remove_file(&claim_path);
+                            // claim; our renamed handoff file is then orphaned,
+                            // so remove it. On failure this also ensures the
+                            // dead/stale warm entry does not linger. A committed
+                            // claim keeps it until the wait for <session>.port
+                            // below ends: a claim committed on a timeout may
+                            // not have that file yet, and until it does the
+                            // claim is the standby's only registry entry (#1217).
+                            if result {
+                                claim_left = Some(claim_path.clone());
+                            } else {
+                                let _ = std::fs::remove_file(&claim_path);
+                            }
                             // Same for the environment handoff (#659): the
                             // server deletes it as it reads it, so this only
                             // catches a claim that never got that far.
@@ -3373,6 +3383,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                     poll_step_ms = next_ready_poll_step_ms(poll_step_ms);
                 }
                 crate::timer_res::set_high(false);
+                if let Some(claim) = claim_left.take() {
+                    let _ = std::fs::remove_file(claim);
+                }
                 crate::startup_trace::mark(if ready { "cli.ready" } else { "cli.ready.failed" });
                 if !ready {
                     eprintln!("psmux: failed to create session '{}'", name);
@@ -7010,6 +7023,7 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
         };
         let warm_port_path = crate::paths::port_file(&warm_base);
         let mut warm_claimed = false;
+        let mut claim_left: Option<String> = None;
         // Atomically CLAIM the warm server before connecting (see the detached
         // path above for the full rationale): renaming the shared __warm__.port
         // file is atomic, so exactly one concurrent new-session wins a given warm
@@ -7103,8 +7117,14 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 }
             }
             }
-            // Orphaned handoff file: server wrote <session>.port on success.
-            let _ = std::fs::remove_file(&warm_claim_path);
+            // Orphaned handoff file: server wrote <session>.port on success. A
+            // committed claim keeps it until the wait for that file below ends,
+            // as until then it may be the standby's only registry entry (#1217).
+            if warm_claimed {
+                claim_left = Some(warm_claim_path.clone());
+            } else {
+                let _ = std::fs::remove_file(&warm_claim_path);
+            }
             // Same for the environment handoff (#659): the server deletes it as
             // it reads it, so this only catches a claim that never got there.
             let _ = std::fs::remove_file(crate::client_env::claim_env_file(&warm_base));
@@ -7147,6 +7167,9 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(claim) = claim_left.take() {
+            let _ = std::fs::remove_file(claim);
         }
 
         // A bare `psmux` reaches the same TUI as `new-session` but through this
