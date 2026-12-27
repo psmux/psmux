@@ -4654,15 +4654,13 @@ pub enum CtrlReq {
     /// kill-window with an explicit window target. The server resolves the
     /// target itself and reports an unresolvable one as an error instead of
     /// killing whatever window happens to be active (tmux parity: tmux says
-    /// "can't find window: X" and kills nothing). `win` carries an index or,
-    /// when `win_is_id` is set, an @id; `name` carries a window-name target.
+    /// "can't find window: X" and kills nothing). A pane in it names the
+    /// window that holds it (#1218).
     KillWindowTarget {
-        win: Option<usize>,
-        win_is_id: bool,
-        name: Option<String>,
+        target: TempTarget,
         /// `-a`: kill every OTHER window and keep the target (tmux
-        /// cmd-kill-window.c:85, cmd_kill_window_all). With no window in
-        /// `win` or `name` the target is the active window.
+        /// cmd-kill-window.c:85, cmd_kill_window_all). An empty target is
+        /// the active window.
         all: bool,
         resp: mpsc::Sender<Result<(), String>>,
     },

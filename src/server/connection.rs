@@ -5036,12 +5036,19 @@ match cmd {
         // `-a` kills the other windows and keeps the target (#938); it was
         // never read, so `kill-window -a -t :1` killed window 1 itself.
         let all = args.iter().any(|a| *a == "-a");
-        if target_win.is_some() || target_win_name.is_some() || all {
+        // A pane names its window; it was dropped, and `-t %5` killed the
+        // active window (#1218).
+        if target_win.is_some() || target_win_name.is_some() || target_pane.is_some() || all {
             let (resp_s, resp_r) = mpsc::channel();
             let _ = tx.send(CtrlReq::KillWindowTarget {
-                win: target_win,
-                win_is_id: target_win_is_id,
-                name: target_win_name.clone(),
+                target: crate::types::TempTarget {
+                    win: target_win,
+                    win_is_id: target_win_is_id,
+                    win_name: target_win_name.clone(),
+                    pane: target_pane,
+                    pane_is_id,
+                    ..Default::default()
+                },
                 all,
                 resp: resp_s,
             });
@@ -8522,17 +8529,19 @@ fn dispatch_control_command(
             // Resolve any -t target server-side and error on a miss instead
             // of killing the active window (same fix as the one-shot path).
             let parsed = raw_target.map(parse_target);
-            let (t_win, t_win_is_id, t_name) = match parsed {
-                Some(pt) => (pt.window, pt.window_is_id, pt.window_name),
-                None => (None, false, None),
-            };
+            let target = parsed.map(|pt| crate::types::TempTarget {
+                win: pt.window,
+                win_is_id: pt.window_is_id,
+                win_name: pt.window_name,
+                pane: pt.pane,
+                pane_is_id: pt.pane_is_id,
+                ..Default::default()
+            }).unwrap_or_default();
             let all = args.iter().any(|a| *a == "-a");
-            if t_win.is_some() || t_name.is_some() || all {
+            if target != crate::types::TempTarget::default() || all {
                 let (resp_s, resp_r) = mpsc::channel();
                 let _ = tx.send(CtrlReq::KillWindowTarget {
-                    win: t_win,
-                    win_is_id: t_win_is_id,
-                    name: t_name,
+                    target,
                     all,
                     resp: resp_s,
                 });

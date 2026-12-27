@@ -1614,7 +1614,7 @@ fn dispatch_request(
                     hook_event = Some("window-closed");
                 }
                 // copied from server/mod.rs run_server (line 5123 at 86a78100)
-                CtrlReq::KillWindowTarget { win, win_is_id, name, all, resp } => {
+                CtrlReq::KillWindowTarget { target, all, resp } => {
                     // Resolve the target here, on live state. An unresolvable
                     // target must be an error, never a fallback to the active
                     // window: the old temp-focus-then-kill dance silently
@@ -1622,19 +1622,8 @@ fn dispatch_request(
                     // killed whatever was focused (session death when it was
                     // the last window). tmux: "can't find window: X", kills
                     // nothing, exit 1.
-                    let resolved = if let Some(w) = win {
-                        if win_is_id {
-                            app.windows.iter().position(|x| x.id == w)
-                        } else {
-                            app.win_pos(w)
-                        }
-                    } else if let Some(ref n) = name {
-                        app.windows.iter().position(|x| x.name == *n)
-                    } else {
-                        Some(app.active_idx)
-                    };
-                    match resolved {
-                        Some(pos) if all => {
+                    match crate::commands::resolve_kill_window(&app, &target) {
+                        Ok(pos) if all => {
                             // tmux cmd_kill_window_all (#938), as in run_server.
                             let killed = crate::commands::kill_windows_except(&mut app, pos);
                             if killed > 0 {
@@ -1646,7 +1635,7 @@ fn dispatch_request(
                             }
                             let _ = resp.send(Ok(()));
                         }
-                        Some(pos) => {
+                        Ok(pos) => {
                             kill_window_at(&mut app, pos);
                             resize_all_panes(&mut app);
                             meta_dirty = true;
@@ -1655,13 +1644,7 @@ fn dispatch_request(
                             hook_event = Some("window-closed");
                             let _ = resp.send(Ok(()));
                         }
-                        None => {
-                            let spec = if let Some(w) = win {
-                                if win_is_id { format!("@{}", w) } else { w.to_string() }
-                            } else {
-                                name.clone().unwrap_or_default()
-                            };
-                            let msg = format!("can't find window: {}", spec);
+                        Err(msg) => {
                             // Surface in the status bar for attached clients,
                             // same convention as join-pane (#437).
                             app.status_message = Some((msg.clone(), Instant::now(), None));

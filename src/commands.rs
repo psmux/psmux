@@ -967,6 +967,26 @@ pub(crate) fn resolve_join_end(app: &AppState, t: &crate::types::TempTarget) -> 
     Ok((pos, Some(pane_pos)))
 }
 
+/// The window a kill-window target names. A pane names the window that holds
+/// it, floating or tiled, as in tmux; a pane or window that does not exist is
+/// an error, never the active window (#1218).
+pub(crate) fn resolve_kill_window(app: &AppState, target: &crate::types::TempTarget) -> Result<usize, String> {
+    if let (Some(id), true) = (target.pane, target.pane_is_id) {
+        return crate::tree::find_window_pos_of_pane_id(app, id)
+            .or_else(|| crate::tree::find_floating_by_id(app, id).map(|(w, _)| w))
+            .ok_or_else(|| format!("can't find pane: %{}", id));
+    }
+    let mut target = target.clone();
+    // A name, or an offset such as `+`, that this session resolves.
+    if let Some(name) = target.win_name.take() {
+        if let crate::types::WindowTarget::Pos(pos) = app.resolve_window_spec(&format!(":{}", name), false)? {
+            target.win = Some(app.windows[pos].id);
+            target.win_is_id = true;
+        }
+    }
+    resolve_join_end(app, &target).map(|(pos, _)| pos)
+}
+
 /// join-pane / move-pane `-l size` (cells, or `N%` of the target pane) and the
 /// older `-p percentage`, read the way split-window reads them.
 pub(crate) fn join_size_arg(args: &[&str]) -> Option<(u16, bool)> {
@@ -3485,7 +3505,15 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                     // cmd_find_get_window: a bare word is a window of this
                     // session before it is this session's name, and one
                     // naming neither is an error, never the current window.
-                    removed_pos = match app.resolve_window_target(t) {
+                    let pane_id = crate::cli::strip_exact_match_prefix(t)
+                        .strip_prefix('%').and_then(|n| n.parse::<usize>().ok());
+                    let resolved = match pane_id {
+                        Some(id) => resolve_kill_window(app, &crate::types::TempTarget {
+                            pane: Some(id), pane_is_id: true, ..Default::default()
+                        }),
+                        None => app.resolve_window_target(t),
+                    };
+                    removed_pos = match resolved {
                         Ok(pos) => Some(pos),
                         Err(e) => {
                             app.status_message = Some((e, std::time::Instant::now(), None));
