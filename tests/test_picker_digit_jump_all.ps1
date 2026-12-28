@@ -188,7 +188,7 @@ Add-Result "customize 'go to N' indicator rendered" `
 # ── Renderer: title hints advertise the workflow ───────────────
 Write-Test "Renderer: tree picker title advertises the bare digit jump"
 Add-Result "tree title hint" `
-    ($src -match 'choose-tree\s*\(0-9=jump') ""
+    ($src -match 'choose-tree\s*(\{filter\})?\(0-9=jump') ""
 
 Write-Test "Renderer: buffer picker title advertises digits+enter"
 Add-Result "buffer title hint" `
