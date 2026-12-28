@@ -124,7 +124,7 @@ fn app() -> AppState {
 }
 
 fn rows(app: &AppState, fmt: &str) -> TreeRows {
-    serde_json::from_str(&list_tree_rows_json(app, fmt).expect("json")).expect("TreeRows")
+    serde_json::from_str(&list_tree_rows_json(app, fmt, None).expect("json")).expect("TreeRows")
 }
 
 fn pane_cmd(app: &AppState, id: usize) -> String {
@@ -232,19 +232,19 @@ fn plain_list_tree_stays_the_window_array() {
 #[test]
 fn the_request_line_carries_the_format_unchanged() {
     for fmt in [WINDOW_TREE_DEFAULT_FORMAT, "ROW<#{pane_title}>", "a 'b' \"c\" \\d; e"] {
-        let line = crate::client::tree_rows_request(Some(fmt));
+        let line = crate::client::tree_rows_request(Some(fmt), None);
         assert!(line.ends_with('\n'));
         let words = crate::commands::parse_command_line(line.trim_end());
         assert_eq!(words, vec!["list-tree".to_string(), "-F".to_string(), fmt.to_string()], "{fmt}");
     }
-    let words = crate::commands::parse_command_line(crate::client::tree_rows_request(None).trim_end());
+    let words = crate::commands::parse_command_line(crate::client::tree_rows_request(None, None).trim_end());
     assert_eq!(words[2], WINDOW_TREE_DEFAULT_FORMAT);
 }
 
 #[test]
 fn reply_parser_reads_rows_and_an_older_servers_array() {
     let app = app();
-    let r = crate::client::parse_tree_rows(&list_tree_rows_json(&app, "x").unwrap()).unwrap();
+    let r = crate::client::parse_tree_rows(&list_tree_rows_json(&app, "x", None).unwrap()).unwrap();
     assert_eq!(r.session.as_deref(), Some("x"));
     assert_eq!(r.windows.len(), 2);
     let old = crate::client::parse_tree_rows(&list_tree_json(&app).unwrap()).unwrap();

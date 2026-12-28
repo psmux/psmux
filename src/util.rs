@@ -519,6 +519,8 @@ pub struct PaneInfo {
     /// The pane's choose-tree row text, its format expanded for it
     /// (`list-tree -F`); empty from a plain `list-tree`.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub text: String,
+    /// The find-window of `list-tree -M` matches this pane.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub matched: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -618,10 +620,17 @@ pub fn list_tree_json(app: &AppState) -> io::Result<String> {
 
 /// `list-tree -F fmt`: the tree with every row's text expanded from `fmt`
 /// (see [`TreeRows`]). Expanded without the strftime pass, as tmux's
-/// format_single is.
-pub fn list_tree_rows_json(app: &AppState, fmt: &str) -> io::Result<String> {
+/// format_single is. With `find`, every pane says whether it matches.
+pub fn list_tree_rows_json(app: &AppState, fmt: &str, find: Option<&crate::find_window::FindWindow>) -> io::Result<String> {
     use crate::format::{with_format_type, FormatType};
-    let windows = list_tree(app, Some(fmt));
+    let mut windows = list_tree(app, Some(fmt));
+    if let Some(find) = find {
+        for (win, hits) in windows.iter_mut().zip(find.pane_matches(app)) {
+            for (pane, hit) in win.panes.iter_mut().zip(hits) {
+                pane.matched = hit;
+            }
+        }
+    }
     let session = with_format_type(FormatType::Session, || {
         crate::format::expand_format_untimed(fmt, app)
     });
@@ -633,7 +642,7 @@ fn list_tree(app: &AppState, fmt: Option<&str>) -> Vec<WinTree> {
     use crate::format::{with_format_type, FormatType};
     fn collect_panes(node: &Node, out: &mut Vec<PaneInfo>) {
         match node {
-            Node::Leaf(p) => { out.push(PaneInfo { id: p.id, title: p.title.clone(), idx: 0, text: String::new() }); }
+            Node::Leaf(p) => { out.push(PaneInfo { id: p.id, title: p.title.clone(), idx: 0, text: String::new(), matched: false }); }
             Node::Split { children, .. } => { for c in children.iter() { collect_panes(c, out); } }
         }
     }
@@ -649,6 +658,7 @@ fn list_tree(app: &AppState, fmt: Option<&str>) -> Vec<WinTree> {
             title: if fp.title.is_empty() { fp.pane.title.clone() } else { fp.title.clone() },
             idx: 0,
             text: String::new(),
+            matched: false,
         }));
         // Floats follow the tiled panes, as pane_index counts them (#767).
         let base = app.pane_base_index_of(i);

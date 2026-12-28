@@ -4588,7 +4588,8 @@ pub enum CtrlReq {
     ListWindowsTmux(mpsc::Sender<String>),
     ListWindowsFormat(mpsc::Sender<String>, String),
     /// `list-tree`, or `list-tree -F fmt` with each row's text (#1160).
-    ListTree(Option<String>, mpsc::Sender<String>),
+    /// With a find-window, each pane also says whether it matches.
+    ListTree(Option<String>, Option<crate::find_window::FindWindow>, mpsc::Sender<String>),
     /// Issue #257: simplified layout (split kind/sizes + pane ids)
     /// for a specific window, used for choose-tree preview rendering.
     WindowLayout(usize, mpsc::Sender<String>),

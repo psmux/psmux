@@ -4,14 +4,16 @@
 //! `#{C:pattern}` for the visible text, `#{m:*pattern*,#{window_name}}` and
 //! `#{m:*pattern*,#{pane_title}}`. `-C`, `-N` and `-T` pick among the three
 //! (none given is all of them), `-i` ignores case and `-r` reads the pattern
-//! as a regular expression, without the stars. tmux then opens the window
-//! tree on the filter; psmux lists the windows that have a matching pane.
+//! as a regular expression, without the stars. The window tree then opens on
+//! the filter ([`FindWindow::pane_matches`]). `psmux find-window` from a shell
+//! prints the windows that have a matching pane instead, for scripts
+//! ([`FindWindow::listing`]).
 
 use crate::format::{expand_format_for_pane, glob_match};
 use crate::types::{AppState, Pane};
 
 /// A parsed `find-window [-CiNrTZ] [-t target-pane] match-string`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FindWindow {
     pub pattern: String,
     pub content: bool,
@@ -23,7 +25,8 @@ pub struct FindWindow {
 
 impl FindWindow {
     /// Reads the words after the command name. `-t` was applied before the
-    /// command runs, and `-Z` zooms the tree psmux does not open.
+    /// command runs, and `-Z` zooms the pane that holds tmux's tree, which
+    /// psmux draws over the whole window.
     pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Self, String> {
         if let Some(flag) = crate::cli::unknown_flag("find-window", args) {
             return Err(format!("unknown flag -{}", flag));
@@ -83,20 +86,36 @@ impl FindWindow {
         output
     }
 
+    /// For every window, which of its panes match, in the order pane_index
+    /// counts them. A window name that matches is every pane's match, as
+    /// `#{window_name}` in tmux's filter is.
+    pub fn pane_matches(&self, app: &AppState) -> Vec<Vec<bool>> {
+        let matcher = Matcher::new(self);
+        (0..app.windows.len())
+            .map(|i| matcher.as_ref().map_or_else(Vec::new, |m| self.window_pane_matches(m, app, i).collect()))
+            .collect()
+    }
+
     fn matches_window(&self, matcher: &Matcher, app: &AppState, win_idx: usize) -> bool {
+        (self.name && matcher.is_match(&app.windows[win_idx].name))
+            || self.window_pane_matches(matcher, app, win_idx).any(|hit| hit)
+    }
+
+    fn window_pane_matches<'a>(
+        &'a self,
+        matcher: &'a Matcher,
+        app: &'a AppState,
+        win_idx: usize,
+    ) -> impl Iterator<Item = bool> + 'a {
         let win = &app.windows[win_idx];
-        if self.name && matcher.is_match(&win.name) {
-            return true;
-        }
-        if !self.content && !self.title {
-            return false;
-        }
+        let name_hit = self.name && matcher.is_match(&win.name);
         // In position order, floating panes last, as expand_format_for_pane
         // counts them (#767).
         let mut panes: Vec<&Pane> = Vec::new();
         crate::pane_colours::window_panes(win, |pane| panes.push(pane));
-        panes.iter().enumerate().any(|(pos, pane)| {
-            (self.title && matcher.is_match(&expand_format_for_pane("#{pane_title}", app, win_idx, pos)))
+        panes.into_iter().enumerate().map(move |(pos, pane)| {
+            name_hit
+                || (self.title && matcher.is_match(&expand_format_for_pane("#{pane_title}", app, win_idx, pos)))
                 || (self.content && matches_text(matcher, pane))
         })
     }

@@ -5260,9 +5260,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::ListWindows(resp) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let json = list_windows_json(&app)?; let _ = resp.send(json); }
                 CtrlReq::ListWindowsTmux(resp) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let text = list_windows_tmux(&app); let _ = resp.send(text); }
                 CtrlReq::ListWindowsFormat(resp, fmt) => { if helpers::propagate_osc_titles(&mut app) { state_dirty = true; } let text = format_list_windows(&app, &fmt); let _ = resp.send(text); }
-                CtrlReq::ListTree(fmt, resp) => {
+                CtrlReq::ListTree(fmt, find, resp) => {
+                    if find.is_some() && helpers::propagate_osc_titles(&mut app) { state_dirty = true; }
                     let json = match fmt.as_deref() {
-                        Some(fmt) => crate::util::list_tree_rows_json(&app, fmt)?,
+                        Some(fmt) => crate::util::list_tree_rows_json(&app, fmt, find.as_ref())?,
                         None => list_tree_json(&app)?,
                     };
                     let _ = resp.send(json);

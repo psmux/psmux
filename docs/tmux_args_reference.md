@@ -268,10 +268,12 @@ Five mouse wire commands are an exception and are genuinely usable for scripting
 - The target window enters manual sizing; later client viewport changes do not overwrite it.
 
 **find-window** (`findw`)
-- Lists the windows, one `index: name []` line each, that have a pane matching the pattern. tmux opens the window tree filtered to them instead.
+- From the command prompt, a key binding, a hook or a menu it opens the window tree, as tmux does: every session, every window expanded, and only the panes that match, with the windows and sessions that hold them. The title says `(filter: active)`. When nothing matches the whole tree is shown and the title says `(filter: no matches)`.
+- `psmux find-window` in a shell prints the matching windows of one session instead, one `index: name []` line each, and opens nothing. tmux opens the tree there too and prints nothing.
+- Not covered: no tree opens when it runs from a sourced file, `run-shell -C`, or an `if-shell` inside a hook.
 - Boolean: `-C` (match the visible text), `-N` (match the window name), `-T` (match the pane title), `-i` (ignore case), `-r` (the pattern is a regular expression). Without `-C`, `-N` or `-T` all three are matched, as in tmux.
 - Without `-r` the pattern may hold the wildcards `*` and `?`, and matches anywhere in the text. A pattern of several words is one quoted argument.
-- Value: `-t` (target; its session is the one searched)
+- Value: `-t` (target; its session is the one the shell command searches. The tree covers every session and opens where `choose-tree` would)
 - Accepted but ignored: `-Z`
 
 **respawn-window** (`respawnw`)

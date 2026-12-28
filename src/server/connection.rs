@@ -4868,7 +4868,9 @@ match cmd {
         // `-F fmt` (#1160): each row's choose-tree text, expanded on the
         // server where the format engine and the panes are.
         let fmt = args.iter().position(|a| *a == "-F").and_then(|i| args.get(i + 1)).map(|s| s.to_string());
-        let (rtx, rrx) = mpsc::channel::<String>(); let _ = tx.send(CtrlReq::ListTree(fmt, rtx)); if let Ok(text) = rrx.recv() { if persistent { let _ = tx.send(CtrlReq::ShowTextPopup("list-tree".to_string(), text)); } else { write_listing(&mut write_stream, &text); } } if !persistent && pending_chain.is_empty() { break; } }
+        // `-M json`: the find-window whose matches the client keeps.
+        let find = args.iter().position(|a| *a == "-M").and_then(|i| args.get(i + 1)).and_then(|s| serde_json::from_str(s).ok());
+        let (rtx, rrx) = mpsc::channel::<String>(); let _ = tx.send(CtrlReq::ListTree(fmt, find, rtx)); if let Ok(text) = rrx.recv() { if persistent { let _ = tx.send(CtrlReq::ShowTextPopup("list-tree".to_string(), text)); } else { write_listing(&mut write_stream, &text); } } if !persistent && pending_chain.is_empty() { break; } }
     "window-layout" => {
         // Issue #257: return simplified layout JSON for a given window id.
         // Usage: window-layout <window_id>
@@ -6784,12 +6786,15 @@ match cmd {
                 continue;
             }
         };
-        let (rtx, rrx) = mpsc::channel::<String>();
-        let _ = tx.send(CtrlReq::FindWindow(rtx, find));
-        if let Ok(text) = rrx.recv() {
-            if persistent {
-                let _ = tx.send(CtrlReq::ShowTextPopup("find-window".to_string(), text));
-            } else {
+        if persistent {
+            // The client's own prompt or key binding: it opens the tree, as
+            // it does for choose-tree.
+            let _ = crate::types::send_directive_to_client(client_id, &crate::choose_tree::find_directive_line(&find));
+        } else {
+            // A CLI caller reads the matches from stdout.
+            let (rtx, rrx) = mpsc::channel::<String>();
+            let _ = tx.send(CtrlReq::FindWindow(rtx, find));
+            if let Ok(text) = rrx.recv() {
                 write_listing(&mut write_stream, &text);
             }
         }
