@@ -5049,7 +5049,7 @@ pub enum CtrlReq {
         target: Option<String>,
         resp: mpsc::Sender<Result<(), String>>,
     },
-    FindWindow(mpsc::Sender<String>, String),
+    FindWindow(mpsc::Sender<String>, crate::find_window::FindWindow),
     /// Extract a pane and start I/O forwarding for cross-session transfer.
     /// Fields: the source window and pane (None: the active one; a window
     /// that does not exist or a pane index past the end answers `ERR`),

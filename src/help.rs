@@ -528,7 +528,7 @@ const CLI_COMMANDS: &[(&str, &str, &str)] = &[
     ("switch-client",     "switchc",  "Switch to another session"),
     // Window
     ("choose-tree",       "",         "Interactive session/window chooser"),
-    ("find-window",       "findw",    "Search for a window by name"),
+    ("find-window",       "findw",    "Find windows by content, name or title"),
     ("kill-window",       "killw",    "Destroy the current window"),
     ("last-window",       "last",     "Select the previous window"),
     ("link-window",       "linkw",    "Link window into another session"),

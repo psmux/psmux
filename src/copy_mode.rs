@@ -1897,7 +1897,7 @@ fn push_capture_cell(row: &mut String, cell: Option<&vt100::Cell>) {
 /// consistent across `capture-pane` and the copy-mode yanks. Callers that only
 /// need a trimmed line should `trim_end()` the result themselves, since the
 /// range variants of `capture-pane` deliberately keep their padding.
-fn capture_row_text(screen: &vt100::Screen, row: u16, cols: std::ops::Range<u16>) -> String {
+pub(crate) fn capture_row_text(screen: &vt100::Screen, row: u16, cols: std::ops::Range<u16>) -> String {
     let mut out = String::with_capacity(cols.len());
     for c in cols {
         push_capture_cell(&mut out, screen.cell(row, c));

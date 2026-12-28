@@ -7807,14 +7807,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         }
                     }
                 }
-                CtrlReq::FindWindow(resp, pattern) => {
-                    let mut output = String::new();
-                    for (i, win) in app.windows.iter().enumerate() {
-                        if win.name.contains(&pattern) {
-                            output.push_str(&format!("{}: {} []\n", app.win_display_index(i), win.name));
-                        }
-                    }
-                    let _ = resp.send(output);
+                CtrlReq::FindWindow(resp, find) => {
+                    if helpers::propagate_osc_titles(&mut app) { state_dirty = true; }
+                    let _ = resp.send(find.listing(&app));
                 }
                 CtrlReq::PipePane(cmd, stdin, stdout, toggle, mut reply) => {
                     // The `-t` target (if any) was temp-focused by the connection

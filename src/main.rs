@@ -14,6 +14,7 @@ mod customize;
 mod style;
 mod border_lines;
 mod copy_line_numbers;
+mod find_window;
 mod floating;
 mod render_state;
 mod rendering;
@@ -6421,21 +6422,14 @@ fn run_main_with(argv: Vec<String>, alias_expanded: bool) -> io::Result<()> {
             }
             // find-window - Search for a window
             "find-window" | "findw" => {
-                let mut pattern: Option<String> = None;
-                let mut i = 1;
-                while i < cmd_args.len() {
-                    match cmd_args[i].as_str() {
-                        "-C" | "-N" | "-T" | "-i" | "-r" | "-Z" => {}
-                        "-t" => { i += 1; }
-                        s if !s.starts_with('-') => { pattern = Some(s.to_string()); }
-                        _ => {}
-                    }
-                    i += 1;
+                // Checked here, as this arm prints whatever the server
+                // replies and exits 0 (#865).
+                if let Err(e) = crate::find_window::FindWindow::parse(&cmd_args[1..]) {
+                    eprintln!("psmux: command find-window: {}", e);
+                    std::process::exit(1);
                 }
-                if let Some(p) = pattern {
-                    let resp = send_control_with_response(format!("find-window {}\n", p))?;
-                    print!("{}", resp);
-                }
+                let resp = send_control_with_response(format!("{}\n", crate::util::quoted_wire_line(&cmd_args)))?;
+                print!("{}", resp);
                 return Ok(());
             }
             // list-commands -F: expanded by the server's format engine.

@@ -232,12 +232,12 @@ fn find_window_lists_only_the_matching_windows_of_its_own_session() {
     let mut a = session("A");
     let mut b = session("B");
     let (tx, rx) = mpsc::channel();
-    send(&mut a, &mut ids, &ns, CtrlReq::FindWindow(tx, "zz".into()));
+    send(&mut a, &mut ids, &ns, CtrlReq::FindWindow(tx, crate::find_window::FindWindow::parse(&["zz"]).unwrap()));
     assert_eq!(rx.try_recv().as_deref(), Ok(""),
         "BUG: find-window got no reply (the request was refused)");
     assert_eq!(status(&a.app), None, "a supported request shows no refusal");
     let (tx, rx) = mpsc::channel();
-    send(&mut b, &mut ids, &ns, CtrlReq::FindWindow(tx, String::new()));
+    send(&mut b, &mut ids, &ns, CtrlReq::FindWindow(tx, crate::find_window::FindWindow::parse(&[""]).unwrap()));
     assert!(rx.try_recv().is_ok(), "BUG: find-window got no reply from B");
 }
 

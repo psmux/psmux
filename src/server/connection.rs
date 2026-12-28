@@ -6774,9 +6774,18 @@ match cmd {
         }
     }
     "find-window" | "findw" => {
-        let pattern = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&"").to_string();
+        let find = match crate::find_window::FindWindow::parse(&args) {
+            Ok(find) => find,
+            Err(e) => {
+                let _ = writeln!(write_stream, "ERROR: {}", e);
+                let _ = write_stream.flush();
+                if !persistent { break; }
+                line.clear();
+                continue;
+            }
+        };
         let (rtx, rrx) = mpsc::channel::<String>();
-        let _ = tx.send(CtrlReq::FindWindow(rtx, pattern));
+        let _ = tx.send(CtrlReq::FindWindow(rtx, find));
         if let Ok(text) = rrx.recv() {
             if persistent {
                 let _ = tx.send(CtrlReq::ShowTextPopup("find-window".to_string(), text));
