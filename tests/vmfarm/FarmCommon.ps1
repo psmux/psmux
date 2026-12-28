@@ -392,7 +392,7 @@ Set-Content -Path '$work\exit.txt' -Value `$code
 $script:FarmGuestProgress = {
     param($w, $tn, $startUtc)
     $f = Join-Path $w 'exit.txt'
-    $o = @{ Code = $null; State = $null; Last = $null; Newest = $null; Quiet = $null; Files = 0; P = $null }
+    $o = @{ Code = $null; State = $null; Last = $null; Newest = $null; Quiet = $null; Files = 0; Bytes = [long]0; P = $null }
     if (Test-Path $f) { $o.Code = (Get-Content $f -Raw).Trim() }
     if ($tn) { $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
         if ($t) { $o.State = [string]$t.State; $o.Last = ($t | Get-ScheduledTaskInfo).LastTaskResult } }
@@ -405,6 +405,12 @@ $script:FarmGuestProgress = {
     }
     $n = $all | Sort-Object LastWriteTime | Select-Object -Last 1
     if ($n) { $o.Newest = $n.Name; $o.Quiet = [int]((Get-Date) - $n.LastWriteTime).TotalSeconds; $o.Files = $all.Count }
+    # A log another process holds open keeps the time of its last close, so a
+    # busy run looked quiet (r30-ab2: STALL while it printed every minute).
+    # The length read through a handle is the real one.
+    foreach ($l in $all | Where-Object Extension -eq '.log') {
+        try { $h = [IO.File]::Open($l.FullName, 'Open', 'Read', 'ReadWrite, Delete'); try { $o.Bytes += $h.Length } finally { $h.Close() } } catch { }
+    }
     $P = [ordered]@{ source = ''; total = 0; done = 0; pass = 0; fail = 0; skip = 0; current = ''; currentSince = ''; started = ''; tail = @(); failed = @() }
     $tail = [System.Collections.Generic.List[string]]::new()
     if ($pf -and (Test-Path $pf)) {
@@ -487,10 +493,13 @@ function Wait-FarmDesktopJob {
     $startUtc = $t0.ToUniversalTime().AddMinutes(-1)
     $nextBeat = Get-Date
     $stalled = $false
+    $bytes = [long]-1; $grew = $t0
     $events = Join-Path $env:USERPROFILE '.psmux-test-data\status\farm-events.log'
     while ((Get-Date) -lt $deadline) {
         $r = Invoke-Command -Session $Session -ArgumentList $WorkDir, $TaskName, $startUtc -ScriptBlock $script:FarmGuestProgress
         if ($null -ne $r.Code -and "$($r.Code)" -ne '') { return [int]$r.Code }
+        if ($r.Bytes -ne $bytes) { $bytes = $r.Bytes; $grew = Get-Date }
+        if ($null -ne $r.Quiet) { $r.Quiet = [math]::Min([int]$r.Quiet, [int]((Get-Date) - $grew).TotalSeconds) }
         if ($Job -and (Get-Date) -ge $nextBeat) {
             $nextBeat = (Get-Date).AddSeconds(5)
             $P = $r.P
