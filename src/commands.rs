@@ -793,6 +793,7 @@ fn show_output_popup(app: &mut AppState, title: &str, output: String) {
     let lines: Vec<&str> = output.lines().collect();
     let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
     let height = (lines.len() as u16 + 2).max(5);
+    crate::copy_mode::park_pane_mode(app);
     app.mode = Mode::PopupMode {
         look: crate::popup::PopupLook::titled(title),
         command: title.to_string(),
@@ -1961,6 +1962,7 @@ pub fn execute_action(app: &mut AppState, action: &Action) -> io::Result<bool> {
                 let digit = (i + app.pane_base_index_of(app.active_idx)) % 10;
                 app.display_map.push((digit, path));
             }
+            crate::copy_mode::park_pane_mode(app);
             app.mode = Mode::PaneChooser { opened_at: Instant::now() };
         }
         Action::MoveFocus(dir) => {
@@ -3831,6 +3833,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
                 let digit = (i + app.pane_base_index_of(app.active_idx)) % 10;
                 app.display_map.push((digit, path));
             }
+            crate::copy_mode::park_pane_mode(app);
             app.mode = Mode::PaneChooser { opened_at: Instant::now() };
         }
         "confirm-before" | "confirm" => {
@@ -3840,6 +3843,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             match crate::confirm::parse_confirm_args(&parts[1..]) {
                 Ok((spec, start)) => {
                     let rest = crate::confirm::command_line(&parts[1 + start..], requote);
+                    crate::copy_mode::park_pane_mode(app);
                     app.mode = Mode::ConfirmMode {
                         prompt: crate::confirm::prompt_text(&spec, &rest),
                         command: rest,
@@ -3859,6 +3863,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             let mut menu = parse_menu_definition(&rest, None, None);
             if !menu.items.is_empty() {
                 expand_menu_formats(&mut menu, app);
+                crate::copy_mode::park_pane_mode(app);
                 app.mode = Mode::MenuMode { menu };
             }
         }
@@ -4472,7 +4477,7 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             }
         }
         "clock-mode" => {
-            app.mode = Mode::ClockMode;
+            crate::copy_mode::open_clock(app);
         }
         "list-sessions" | "ls" => {
             // Show all sessions from filesystem

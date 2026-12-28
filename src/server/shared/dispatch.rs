@@ -2453,6 +2453,7 @@ fn dispatch_request(
                         let lines: Vec<&str> = content.lines().collect();
                         let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
                         let height = (lines.len() as u16 + 2).max(5);
+                        crate::copy_mode::park_pane_mode(&mut app);
                         app.mode = Mode::PopupMode {
                             look: crate::popup::PopupLook::titled("show-prompt-history"),
                             command: "show-prompt-history".to_string(),
@@ -2959,6 +2960,7 @@ fn dispatch_request(
                     let lines: Vec<&str> = content.lines().collect();
                     let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
                     let height = (lines.len() as u16 + 2).max(5);
+                    crate::copy_mode::park_pane_mode(&mut app);
                     app.mode = Mode::PopupMode {
                         look: crate::popup::PopupLook::titled(&title),
                         command: title,
@@ -3065,7 +3067,7 @@ fn dispatch_request(
                 // copied from server/mod.rs run_server (line 4366 at 86a78100)
                 CtrlReq::CopyDragBegin(cid, pane_id, a_col, a_row, c_col, c_row, rect_sel) => { if app.mouse_enabled { app.latest_client_id = Some(cid); copy_drag_begin(&mut app, pane_id, a_col, a_row, c_col, c_row, rect_sel); state_dirty = true; meta_dirty = true; echo_pending_until = Some(Instant::now()); } }
                 // copied from server/mod.rs run_server (line 4263 at 86a78100)
-                CtrlReq::ClockMode => { app.mode = Mode::ClockMode; state_dirty = true; hook_event = Some("pane-mode-changed"); }
+                CtrlReq::ClockMode => { crate::copy_mode::open_clock(&mut app); state_dirty = true; hook_event = Some("pane-mode-changed"); }
                 // copied from server/mod.rs run_server (line 4367 at 86a78100)
                 CtrlReq::StatusWheel(cid, up, mods) => { if app.mouse_enabled { app.latest_client_id = Some(cid); crate::window_ops::handle_status_wheel(&mut app, up, mods); state_dirty = true; meta_dirty = true; } }
                 // copied from server/mod.rs run_server (line 8072 at 86a78100)
@@ -3130,7 +3132,7 @@ fn dispatch_request(
                 CtrlReq::OverlayClose => {
                     match app.mode {
                         Mode::PopupMode { .. } | Mode::MenuMode { .. } | Mode::ConfirmMode { .. } | Mode::PaneChooser { .. } | Mode::ClockMode | Mode::CustomizeMode { .. } => {
-                            app.mode = Mode::Passthrough;
+                            crate::copy_mode::close_overlay(&mut app);
                             state_dirty = true;
                         }
                         _ => {}
@@ -3286,7 +3288,7 @@ fn dispatch_request(
                 CtrlReq::ConfirmRespond(yes) => {
                     if let Mode::ConfirmMode { ref command, .. } = app.mode {
                         let cmd = command.clone();
-                        app.mode = Mode::Passthrough;
+                        crate::copy_mode::close_overlay(&mut app);
                         if yes {
                             let _ = execute_command_string(&mut app, &cmd);
                         }
@@ -3414,6 +3416,7 @@ fn dispatch_request(
                 }
                 // copied from server/mod.rs run_server (line 5869 at 86a78100)
                 CtrlReq::DisplayPanes => {
+                    crate::copy_mode::park_pane_mode(&mut app);
                     app.mode = Mode::PaneChooser { opened_at: std::time::Instant::now() };
                     state_dirty = true;
                 }
@@ -3440,7 +3443,7 @@ fn dispatch_request(
                             break;
                         }
                     }
-                    app.mode = Mode::Passthrough;
+                    crate::copy_mode::close_overlay(&mut app);
                     state_dirty = true;
                     meta_dirty = true;
                 }
@@ -4516,12 +4519,14 @@ fn dispatch_request(
                 CtrlReq::DisplayMenu(menu_def, x, y) => {
                     let menu = parse_menu_definition(&menu_def, x, y);
                     if !menu.items.is_empty() {
+                        crate::copy_mode::park_pane_mode(&mut app);
                         app.mode = Mode::MenuMode { menu };
                         state_dirty = true;
                     }
                 }
                 CtrlReq::DisplayMenuDirect(menu) => {
                     if !menu.items.is_empty() {
+                        crate::copy_mode::park_pane_mode(&mut app);
                         app.mode = Mode::MenuMode { menu };
                         state_dirty = true;
                     }
@@ -4561,7 +4566,7 @@ fn dispatch_request(
                             // then, and q always did (PopupClose).
                             let child_exited = matches!(pty.child.try_wait(), Ok(Some(_)));
                             if close.closes_on_key(&data, child_exited) {
-                                app.mode = Mode::Passthrough;
+                                crate::copy_mode::close_overlay(&mut app);
                             } else if !child_exited {
                                 let _ = pty.writer.write_all(&data);
                                 let _ = pty.writer.flush();
@@ -4569,7 +4574,7 @@ fn dispatch_request(
                         } else {
                             // No PTY means static popup — 'q' closes it
                             if data == b"q" {
-                                app.mode = Mode::Passthrough;
+                                crate::copy_mode::close_overlay(&mut app);
                             }
                         }
                     }
@@ -4581,7 +4586,7 @@ fn dispatch_request(
                         if let Some(item) = menu.items.get(idx) {
                             if !item.is_separator && !item.command.is_empty() {
                                 let cmd = item.command.clone();
-                                app.mode = Mode::Passthrough;
+                                crate::copy_mode::close_overlay(&mut app);
                                 // shared: a menu item naming a command the
                                 // shared server does not run says so, as a
                                 // binding for it does (`refused`), instead of

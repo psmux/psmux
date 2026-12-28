@@ -3681,6 +3681,9 @@ mod window_ops_tests {
     #[path = "../../../tests-rs/test_clock_other_pane.rs"]
     mod test_clock_other_pane;
 
+    #[path = "../../../tests-rs/test_modes_over_copy_mode.rs"]
+    mod test_modes_over_copy_mode;
+
     #[test]
     fn swap_with_path_updates_mru_for_focused_pane_after_swap() {
         let mut app = AppState::new("swap-mru".to_string());

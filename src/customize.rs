@@ -68,6 +68,7 @@ pub fn list_key(code: KeyCode, mods: KeyModifiers) -> KeyCode {
 /// Open the list.
 pub fn open(app: &mut AppState) {
     let options = crate::server::option_catalog::build_option_list(app);
+    crate::copy_mode::park_pane_mode(app);
     app.mode = Mode::CustomizeMode {
         options,
         selected: 0,

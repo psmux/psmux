@@ -1127,7 +1127,12 @@ fn dump_layout_inner(app: &mut AppState, win_id_override: Option<usize>) -> io::
     );
     fn mark_clocks(node: &mut LayoutJson, marks: ClockMarks<'_>) {
         match node {
-            LayoutJson::Leaf { id, active, clock, .. } => *clock = marks.shows(*id, *active),
+            LayoutJson::Leaf { id, active, clock, copy_mode, .. } => {
+                *clock = marks.shows(*id, *active);
+                // A clock opened over copy mode is the pane's top mode, so
+                // the pane shows the clock and not the copy mode under it.
+                if *clock { *copy_mode = false; }
+            }
             LayoutJson::Split { children, .. } => {
                 for child in children { mark_clocks(child, marks); }
             }
@@ -1393,7 +1398,10 @@ pub fn dump_layout_json_fast(app: &mut AppState) -> io::Result<String> {
                 // (`window-copy.c` `window_copy_write_line`), so report the
                 // pane's OWN mode here (#607).  Everything the client gates on
                 // `copy_mode && active` is unchanged by this.
-                let pane_in_copy = need_content || p.copy_state.is_some();
+                // A clock over copy mode is the pane's top mode, as the serde
+                // path's `mark_clocks` has it.
+                let pane_in_copy = need_content
+                    || (p.copy_state.is_some() && !clocks.shows(p.id, is_active));
 
                 // ── Snapshot cell data under the mutex, then release ──
                 // This minimises the time we block the reader thread (which
