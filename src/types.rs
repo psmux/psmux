@@ -1853,12 +1853,12 @@ pub enum Mode {
     },
     /// Copy-mode search input
     CopySearch {
-        input: String,
+        prompt: crate::prompt::Prompt,
         forward: bool,
     },
     /// Copy-mode goto-line input (tmux `window_copy_goto_line`)
     CopyGoto {
-        input: String,
+        prompt: crate::prompt::Prompt,
     },
     /// A `command-prompt` opened by a copy mode key table binding; the pane
     /// stays in copy mode while it is open (see `crate::copy_prompt`).
@@ -1876,10 +1876,10 @@ pub enum Mode {
         scroll_offset: usize,
         /// The prompt that is open over the list, if any.
         prompt: Option<CustomizePrompt>,
-        /// What that prompt holds.
-        edit_buffer: String,
-        /// Its cursor, as the number of characters after it.
-        edit_back: usize,
+        /// What that prompt holds: its text, cursor, vi mode and what C-w
+        /// cut. It takes its keys through `crate::prompt::Prompt`, as every
+        /// prompt does.
+        edit: crate::prompt::Prompt,
         filter: String,
         /// The last search, which `n` and `N` repeat.
         search: String,
@@ -2252,23 +2252,20 @@ pub struct AppState {
     /// The pane `data_version` the snapshot was last re-cloned at, so the
     /// automatic refresh only rebuilds it when the pane printed something.
     pub copy_refresh_version: u64,
-    /// Where the cursor sits in the copy-mode search or goto-line prompt, or in
-    /// a prompt opened by a copy mode binding, counted in characters back from
-    /// the end of the input, so text typed at the end (the common case) needs
-    /// no bookkeeping. tmux keeps it as `prompt_index` (prompt.c) (discussion
-    /// #694).
-    pub copy_prompt_back: usize,
-    /// What C-w last cut at the prompt the server has open (the copy mode
-    /// search, goto line and binding prompts, and the server's command
-    /// prompt), for C-y to insert again. tmux keeps it as `prompt_saved`
-    /// (status.c:1583) and drops it when the prompt closes (status.c:764), so
-    /// it is cleared whenever one of these prompts opens.
+    /// What C-w last cut at the server's fallback command prompt
+    /// (`Mode::CommandPrompt`), for C-y to insert again. tmux keeps it as
+    /// `prompt_saved` (status.c:1583) and drops it when the prompt closes
+    /// (status.c:764), so it is cleared whenever that prompt opens. The other
+    /// prompts keep their own in their `crate::prompt::Prompt`.
     pub prompt_saved: Option<String>,
     /// Earlier copy-mode searches, oldest first, for Up and Down in the search
     /// prompt (tmux's per type prompt history, prompt.c `prompt_up_history`).
     pub copy_search_history: Vec<String>,
-    /// The history entry Up and Down are on while the prompt is open.
-    pub copy_search_history_pos: Option<usize>,
+    /// Earlier answers to the copy mode goto line prompt, oldest first, for Up
+    /// and Down there. tmux's goto line prompt is a command prompt and walks
+    /// the command history, which psmux keeps in the client, out of the
+    /// server's reach; this prompt keeps a history of its own instead.
+    pub copy_goto_history: Vec<String>,
     /// Whether the search matches are drawn highlighted. tmux keeps them
     /// (`searchmark`) from a search until a command marked CLEAR_ALWAYS runs,
     /// such as begin-selection, clear-selection, rectangle-toggle or set-mark
@@ -3893,10 +3890,9 @@ impl AppState {
             copy_last_col: (0, 0),
             copy_refresh_live: false,
             copy_refresh_version: 0,
-            copy_prompt_back: 0,
             prompt_saved: None,
             copy_search_history: Vec::new(),
-            copy_search_history_pos: None,
+            copy_goto_history: Vec::new(),
             copy_search_marks: false,
             copy_hide_position: false,
             copy_scroll_exit: false,
@@ -5352,10 +5348,12 @@ pub enum CtrlReq {
     /// Replace the value being edited in customize-mode. Clients send
     /// `CustomizeEditKey` and `CustomizeEditText` instead; older ones this.
     CustomizeEditUpdate(String),
-    /// An editing key at the open customize-mode prompt, by name (`C-a`)
+    /// A key at the open customize-mode prompt, by name (`C-a`, `Enter`)
     CustomizeEditKey(String),
-    /// Text typed or pasted at the open customize-mode prompt
+    /// Characters typed at the open customize-mode prompt
     CustomizeEditText(String),
+    /// A paste at the open customize-mode prompt
+    CustomizeEditPaste(String),
     /// Enter at the open customize-mode prompt
     CustomizeEditConfirm,
     /// Close the open customize-mode prompt without using it

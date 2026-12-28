@@ -324,7 +324,7 @@ fn pane_copy_formats_selection_ignores_stale_state_outside_copy_mode() {
     for mode in [
         Mode::CopyMode,
         Mode::CopySearch {
-            input: String::new(),
+            prompt: Default::default(),
             forward: true,
         },
     ] {

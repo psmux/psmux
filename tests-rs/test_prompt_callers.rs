@@ -1,12 +1,12 @@
-// Which prompts still edit their text without a Prompt (crate::prompt).
+// Every prompt edits its text through a Prompt (crate::prompt).
 //
-// Every prompt is to take its keys through Prompt, so that typing, the
-// editing keys, `status-keys vi`, Tab, the history and a paste cannot differ
-// from one prompt to the next (discussion #782, Item 10). The lower layer
-// (`prompt_edit`, `prompt_insert`, the key translations) is still public
-// because the prompts below have not moved yet. This test lists them, so a
-// new caller of the lower layer, which is how a prompt used to end up with
-// some of the keys and not the others, fails here instead of going unseen.
+// Every prompt takes its keys through Prompt, so that typing, the editing
+// keys, `status-keys vi`, Tab, the history and a paste cannot differ from one
+// prompt to the next (discussion #782, Item 10). The lower layer
+// (`prompt_edit`, `prompt_insert`, the key translations) is prompt.rs's own.
+// A new caller of it outside prompt.rs, which is how a prompt used to end up
+// with some of the keys and not the others, fails here instead of going
+// unseen.
 
 /// The lower layer: a call of one of these edits a prompt's text, or
 /// translates its keys, outside a Prompt.
@@ -18,12 +18,34 @@ const LOWER_LAYER: &[&str] = &[
     "vi_prompt_key(",
     "command_prompt_key(",
     "command_prompt_key_completing(",
+    "search_history_step(",
 ];
 
-/// The state the client's one remaining caller hands to the lower layer: the
-/// customize-mode prompt's vi mode. The prompt itself is the server's, and
-/// moves with the server's prompts.
-const CLIENT_STATE_NOT_MOVED: &[&str] = &["&mut customize_vi_command"];
+/// The one caller left outside prompt.rs: the server's fallback command
+/// prompt (`Mode::CommandPrompt`, edited by `command_prompt_edit` in
+/// input.rs), which no client draws and only `input::handle_key` reaches.
+/// (file, function, first argument).
+const NOT_MOVED: &[(&str, &str, &str)] = &[("src/input.rs", "prompt_edit(", "input")];
+
+/// Every `.rs` file under `src`, by its path from the crate root.
+fn sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                out.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    walk(&root.join("src"), root, &mut out);
+    out
+}
 
 /// The first argument of every call of a lower layer function in `src`, by
 /// line number. Definitions (`fn name(`) are not calls.
@@ -52,26 +74,29 @@ fn calls(src: &str) -> Vec<(usize, &'static str, String)> {
 }
 
 #[test]
-fn every_prompt_the_client_draws_goes_through_prompt() {
-    let src = include_str!("../src/client.rs");
-    let found = calls(src);
-    // Self-check: customize mode's vi translation still calls the lower
-    // layer, so a scan that finds nothing has stopped reading the calls, and
+fn the_lower_layer_is_called_from_prompt_rs_alone() {
+    let mut found = Vec::new();
+    for (name, src) in sources() {
+        if name == "src/prompt.rs" {
+            continue;
+        }
+        for (line, function, first) in calls(&src) {
+            found.push((name.clone(), line, function, first));
+        }
+    }
+    // Self-check: the fallback command prompt still calls the lower layer,
+    // so a scan that does not find it has stopped reading the calls, and
     // would pass while guarding nothing.
-    assert!(
-        !found.is_empty(),
-        "the scan found only {} calls of the lower layer in client.rs: it no \
-         longer finds them, and this test has stopped guarding anything",
-        found.len()
+    let not_moved = |(name, _, function, first): &(String, usize, &str, String)| {
+        NOT_MOVED.iter().any(|(n, f, a)| n == name && f == function && a == first)
+    };
+    assert_eq!(
+        found.iter().filter(|c| not_moved(c)).count(),
+        NOT_MOVED.len(),
+        "the scan no longer finds the calls it knows of in {found:?}, and has stopped guarding anything"
     );
-    let strays: Vec<_> = found
-        .into_iter()
-        .filter(|(_, _, first)| !CLIENT_STATE_NOT_MOVED.contains(&first.as_str()))
-        .collect();
-    assert!(
-        strays.is_empty(),
-        "these edit a prompt's text outside crate::prompt::Prompt: {strays:?}"
-    );
+    let strays: Vec<_> = found.into_iter().filter(|c| !not_moved(c)).collect();
+    assert!(strays.is_empty(), "these edit a prompt's text outside crate::prompt::Prompt: {strays:?}");
 }
 
 #[test]
@@ -117,25 +142,19 @@ fn every_paste_route_offers_the_paste_to_each_prompt() {
 }
 
 #[test]
-fn the_lower_layer_has_no_caller_outside_the_prompts_not_moved_yet() {
-    // The server's prompts (copy mode, customize mode) have not moved either:
-    // these are the files that still call the lower layer.
-    let files = [
-        ("src/client.rs", include_str!("../src/client.rs")),
-        ("src/input.rs", include_str!("../src/input.rs")),
-        ("src/copy_prompt.rs", include_str!("../src/copy_prompt.rs")),
-        ("src/customize.rs", include_str!("../src/customize.rs")),
-        ("src/copy_mode.rs", include_str!("../src/copy_mode.rs")),
-        ("src/server/mod.rs", include_str!("../src/server/mod.rs")),
-        ("src/server/connection.rs", include_str!("../src/server/connection.rs")),
-        ("src/server/shared/dispatch.rs", include_str!("../src/server/shared/dispatch.rs")),
-        ("src/popup.rs", include_str!("../src/popup.rs")),
-        ("src/prompt_complete.rs", include_str!("../src/prompt_complete.rs")),
-    ];
-    let callers: Vec<&str> = files
-        .iter()
-        .filter(|(_, src)| !calls(src).is_empty())
-        .map(|(name, _)| *name)
-        .collect();
-    assert_eq!(callers, ["src/client.rs", "src/input.rs", "src/copy_prompt.rs", "src/customize.rs"]);
+fn the_server_s_prompts_keep_no_text_of_their_own() {
+    // The copy mode search, goto line and binding prompts kept their text in
+    // the mode and their cursor and history walk in `copy_prompt_back` and
+    // `copy_search_history_pos`; customize mode's were `edit_buffer` and
+    // `edit_back`, with its vi mode in the client (`customize_vi_command`).
+    let types = include_str!("../src/types.rs");
+    for gone in ["copy_prompt_back", "copy_search_history_pos", "edit_buffer", "edit_back"] {
+        assert!(!types.contains(gone), "{gone} is back");
+    }
+    assert!(!include_str!("../src/client.rs").contains("customize_vi_command"), "customize_vi_command is back");
+    // Their keys, typed text and pastes reach the prompt's Prompt.
+    let input = include_str!("../src/input.rs");
+    for call in ["prompt.key(code, mods, env)", "prompt.type_text(text, env)", "prompt.paste(text, env)"] {
+        assert!(input.contains(call), "{call} is missing");
+    }
 }

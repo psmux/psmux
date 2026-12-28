@@ -5,6 +5,7 @@
 // prompt had no command mode: Escape closed it.
 
 use super::*;
+use crate::prompt::{vi_prompt_key, ViPromptKey};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 const NONE: KeyModifiers = KeyModifiers::NONE;

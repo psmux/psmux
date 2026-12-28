@@ -7362,6 +7362,11 @@ match cmd {
             let _ = tx.send(CtrlReq::CustomizeEditText(text));
         }
     }
+    "customize-edit-paste" => {
+        if let Some(text) = args.first().and_then(|encoded| base64_decode(encoded)) {
+            let _ = tx.send(CtrlReq::CustomizeEditPaste(text));
+        }
+    }
     "customize-prompt" => {
         if let Some(prompt) = args.first().and_then(|name| crate::types::CustomizePrompt::from_name(name)) {
             let _ = tx.send(CtrlReq::CustomizePrompt(prompt));

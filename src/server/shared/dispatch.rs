@@ -4657,14 +4657,18 @@ fn dispatch_request(
                 CtrlReq::CustomizeEditUpdate(text) => {
                     state_dirty |= crate::customize::edit_update(&mut app, text);
                 }
-                CtrlReq::CustomizeEditKey(key) => {
-                    state_dirty |= crate::customize::edit_key(&mut app, &key);
-                }
-                CtrlReq::CustomizeEditText(text) => {
-                    state_dirty |= crate::customize::edit_text(&mut app, &text);
-                }
-                CtrlReq::CustomizeEditConfirm => {
-                    let done = crate::customize::submit(&mut app);
+                CtrlReq::CustomizeEditKey(_)
+                | CtrlReq::CustomizeEditText(_)
+                | CtrlReq::CustomizeEditPaste(_)
+                | CtrlReq::CustomizeEditConfirm => {
+                    // A key at the prompt can be its Enter, so any of these
+                    // can set the option.
+                    let done = match req {
+                        CtrlReq::CustomizeEditKey(key) => crate::customize::edit_key(&mut app, &key),
+                        CtrlReq::CustomizeEditText(text) => crate::customize::edit_text(&mut app, &text),
+                        CtrlReq::CustomizeEditPaste(text) => crate::customize::edit_paste(&mut app, &text),
+                        _ => crate::customize::submit(&mut app),
+                    };
                     if let crate::customize::Submitted::Set(name, value) = &done {
                         // shared: the option is the server's in tmux
                         // (customize-mode edits the global options), so

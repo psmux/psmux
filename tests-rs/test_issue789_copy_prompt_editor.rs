@@ -48,7 +48,7 @@ fn keys(app: &mut AppState, names: &[&str]) {
 
 fn input(app: &AppState) -> String {
     match app.mode {
-        Mode::CopyCommandPrompt(ref p) => p.input.clone(),
+        Mode::CopyCommandPrompt(ref p) => p.prompt.text().to_string(),
         _ => panic!("the prompt closed"),
     }
 }
@@ -146,11 +146,11 @@ fn the_cursor_is_drawn_where_it_is() {
     let mut app = open_and_type("abc");
     keys(&mut app, &["left"]);
     // "p abc": the label is two bytes, and the cursor sits before `c`.
-    assert_eq!(crate::copy_mode::copy_prompt_cursor(&app.mode, app.copy_prompt_back), Some((2, 4)));
+    assert_eq!(crate::copy_mode::copy_prompt_cursor(&app.mode), Some((2, 4)));
     let mut app = open_and_type("日本語");
     keys(&mut app, &["left"]);
     assert_eq!(
-        crate::copy_mode::copy_prompt_cursor(&app.mode, app.copy_prompt_back),
+        crate::copy_mode::copy_prompt_cursor(&app.mode),
         Some((2, 2 + "日本".len())),
         "the offset is in bytes, before the last character"
     );
@@ -236,7 +236,7 @@ fn t_search_enter_adds_to_the_history_the_built_in_prompt_reads() {
     crate::input::send_text_to_active(&mut app, "/").unwrap();
     keys(&mut app, &["up"]);
     match app.mode {
-        Mode::CopySearch { ref input, .. } => assert_eq!(input, "two"),
+        Mode::CopySearch { ref prompt, .. } => assert_eq!(prompt.text(), "two"),
         _ => panic!("/ did not open the search prompt"),
     }
 }

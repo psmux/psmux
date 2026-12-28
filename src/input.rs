@@ -16,61 +16,127 @@ use crate::copy_mode::{enter_copy_mode, exit_copy_mode, switch_with_copy_save, m
 use crate::layout::{cycle_top_layout, apply_layout};
 use crate::window_ops::{toggle_zoom, swap_pane, break_pane_to_window};
 
-/// Refresh the status-bar prompt shown while the user is typing in copy-mode
-/// search (#335). Without this the screen looks frozen because the search
-/// input is otherwise invisible.
-fn refresh_search_prompt(app: &mut AppState) {
-    if let Mode::CopySearch { ref input, .. } = app.mode {
-        // A prompt that has just opened is empty: its cursor is at the end
-        // whatever an earlier prompt left behind.
-        if input.is_empty() {
-            app.copy_prompt_back = 0;
-        }
-        if let Some(prompt) = crate::copy_mode::copy_prompt_text(&app.mode) {
-            // display-time = 0 keeps the message sticky until cleared.
-            app.status_message = Some((prompt, Instant::now(), Some(0)));
-        }
+/// Redraw the copy mode search or goto line prompt on the status line, where
+/// the server draws it (#335): without this the screen looks frozen, because
+/// what is typed is otherwise invisible. display-time 0 keeps the message
+/// until the prompt closes.
+fn refresh_copy_prompt(app: &mut AppState) {
+    if let Some(prompt) = crate::copy_mode::copy_prompt_text(&app.mode) {
+        app.status_message = Some((prompt, Instant::now(), Some(0)));
     }
 }
 
-/// Refresh the status-bar prompt shown while the user is typing a line number
-/// for copy-mode goto-line. tmux reaches the same prompt through
-/// `command-prompt -p'(goto line)'` (key-bindings.c:608); copy mode lives in
-/// the server here and the command prompt lives in the client, so the prompt
-/// is the search prompt's twin rather than a command prompt.
-fn refresh_goto_prompt(app: &mut AppState) {
-    if let Mode::CopyGoto { ref input } = app.mode {
-        if input.is_empty() {
-            app.copy_prompt_back = 0;
-        }
-        if let Some(prompt) = crate::copy_mode::copy_prompt_text(&app.mode) {
-            // display-time = 0 keeps the message sticky until cleared.
-            app.status_message = Some((prompt, Instant::now(), Some(0)));
-        }
-    }
-}
-
-/// Open the search prompt on a pane that is already in copy mode. A new
-/// prompt starts with nothing for C-y to take back from an earlier C-w.
+/// Open the search prompt on a pane that is already in copy mode.
 fn open_search_prompt(app: &mut AppState, forward: bool) {
-    app.mode = Mode::CopySearch { input: String::new(), forward };
-    app.prompt_saved = None;
-    refresh_search_prompt(app);
+    app.mode = Mode::CopySearch { prompt: crate::prompt::Prompt::default(), forward };
+    refresh_copy_prompt(app);
 }
 
-/// Open the goto-line prompt on a pane that is already in copy mode.
+/// Open the goto-line prompt on a pane that is already in copy mode. tmux
+/// reaches the same prompt through `command-prompt -p'(goto line)'`
+/// (key-bindings.c:608); copy mode lives in the server here and the command
+/// prompt lives in the client, so the prompt is the search prompt's twin
+/// rather than a command prompt.
 fn open_goto_prompt(app: &mut AppState) {
-    app.mode = Mode::CopyGoto { input: String::new() };
-    app.prompt_saved = None;
-    refresh_goto_prompt(app);
+    app.mode = Mode::CopyGoto { prompt: crate::prompt::Prompt::default() };
+    refresh_copy_prompt(app);
 }
 
 /// Leave a copy-mode prompt and take its sticky status message with it.
 fn close_copy_prompt(app: &mut AppState) {
     app.mode = Mode::CopyMode;
     app.status_message = None;
-    app.copy_prompt_back = 0;
-    app.copy_search_history_pos = None;
+}
+
+/// Run `f` on the prompt the server has open, with what the prompt needs from
+/// the server: `status-keys`, `word-separators`, the paste buffers, and the
+/// history this prompt walks (the copy mode search history for the search
+/// prompt and a `-T search` binding prompt, the goto line history for that
+/// prompt, none for the others). None when no server prompt is open.
+fn with_server_prompt<R>(
+    app: &mut AppState,
+    f: impl FnOnce(&mut crate::prompt::Prompt, &mut crate::prompt::PromptEnv) -> R,
+) -> Option<R> {
+    let vi = app.builtin_text_options.get("status-keys").map(String::as_str) == Some("vi");
+    let AppState { mode, copy_search_history, copy_goto_history, word_separators, paste_buffers, .. } = app;
+    let (prompt, history) = match mode {
+        Mode::CopySearch { prompt, .. } => (prompt, Some(copy_search_history)),
+        Mode::CopyGoto { prompt } => (prompt, Some(copy_goto_history)),
+        Mode::CopyCommandPrompt(p) => {
+            let history = p.search_history.then_some(copy_search_history);
+            (&mut p.prompt, history)
+        }
+        // customize mode's search and filter are search prompts, and walk
+        // the history the copy mode search does, as in tmux (both open with
+        // PROMPT_TYPE_SEARCH, mode-tree.c:1786 and :1799 at tag 3.8a). The
+        // value prompt is a command prompt there and walks the command
+        // history, which psmux keeps in the client, so it has none here.
+        Mode::CustomizeMode { prompt: Some(kind), edit, .. } => {
+            let search = matches!(kind, crate::types::CustomizePrompt::Search | crate::types::CustomizePrompt::Filter);
+            (edit, search.then_some(copy_search_history))
+        }
+        _ => return None,
+    };
+    let mut top_buffer = || paste_buffers.first().map(|b| b.data.clone());
+    let mut aliases = Vec::new;
+    Some(f(prompt, &mut crate::prompt::PromptEnv {
+        status_keys_vi: vi,
+        separators: word_separators,
+        history,
+        top_buffer: &mut top_buffer,
+        aliases: &mut aliases,
+    }))
+}
+
+/// A key at the prompt the server has open: the copy mode search, goto line
+/// and binding prompts, and customize mode's. None when none is open.
+pub(crate) fn server_prompt_key(app: &mut AppState, code: KeyCode, mods: KeyModifiers) -> Option<crate::prompt::KeyResult> {
+    with_server_prompt(app, |prompt, env| prompt.key(code, mods, env))
+}
+
+/// Text typed at the prompt the server has open, as keys (`Prompt::type_text`).
+pub(crate) fn server_prompt_type<'t>(app: &mut AppState, text: &'t str) -> Option<(crate::prompt::KeyResult, &'t str)> {
+    with_server_prompt(app, |prompt, env| prompt.type_text(text, env))
+}
+
+/// A paste at the prompt the server has open (`Prompt::paste`).
+pub(crate) fn server_prompt_paste<'t>(app: &mut AppState, text: &'t str) -> Option<(crate::prompt::KeyResult, &'t str)> {
+    with_server_prompt(app, |prompt, env| prompt.paste(text, env))
+}
+
+/// What a key or a paste did at the copy mode search or goto line prompt:
+/// still open, so redraw it; closed; or answered, so search or go to the line.
+fn copy_prompt_result(app: &mut AppState, result: crate::prompt::KeyResult) {
+    use crate::prompt::KeyResult;
+    match result {
+        KeyResult::Handled => refresh_copy_prompt(app),
+        KeyResult::Closed => close_copy_prompt(app),
+        KeyResult::Accepted(text) => match app.mode {
+            Mode::CopySearch { forward, .. } => {
+                // The prompt has added the text to the history; this keeps
+                // the history to its length.
+                crate::copy_mode::remember_search(app, &text);
+                app.copy_search_query = text.clone();
+                app.copy_search_forward = forward;
+                // search_copy_mode parks the cursor on the first match and
+                // scrolls the viewport to it when it is in history (#612).
+                search_copy_mode(app, &text, forward);
+                close_copy_prompt(app);
+            }
+            _ => {
+                if app.copy_goto_history.len() > 100 {
+                    app.copy_goto_history.remove(0);
+                }
+                close_copy_prompt(app);
+                crate::copy_mode::run_goto_line(app, &text);
+            }
+        },
+    }
+}
+
+/// Whether the copy mode search or goto line prompt is open.
+fn copy_line_prompt_open(app: &AppState) -> bool {
+    matches!(app.mode, Mode::CopySearch { .. } | Mode::CopyGoto { .. })
 }
 
 /// Look up a copy-mode key binding for `key`, honouring `mode-keys`.
@@ -235,8 +301,10 @@ pub fn run_copy_mode_command_line(app: &mut AppState, cmd: &str) {
 /// unless the same behavior exists in the live handlers.
 ///
 /// One key at the server side command prompt, through the shared prompt
-/// editor (`copy_mode::prompt_edit`), the one the copy mode prompts and the
-/// client's overlays use.
+/// editor (`crate::prompt::prompt_edit`). Every other prompt goes through a
+/// `crate::prompt::Prompt`; this fallback prompt, which no client draws, is
+/// the one caller of the lower layer left outside prompt.rs, and
+/// tests-rs/test_prompt_callers.rs names it.
 ///
 /// The editor counts the cursor in characters from the END of the line, while
 /// this prompt keeps a byte index, so the two are converted around the call.
@@ -1207,38 +1275,11 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             }
             Ok(false)
         }
-        Mode::CopySearch { .. } => {
-            match key.code {
-                KeyCode::Esc => {
-                    // Cancel search, return to copy mode
-                    app.mode = Mode::CopyMode;
-                    app.status_message = None;
-                }
-                KeyCode::Enter => {
-                    // Execute search
-                    if let Mode::CopySearch { ref input, forward } = app.mode {
-                        let query = input.clone();
-                        let fwd = forward;
-                        app.copy_search_query = query.clone();
-                        app.copy_search_forward = fwd;
-                        // search_copy_mode already parks the cursor on the
-                        // first match, scrolling the viewport when that match
-                        // sits in the scrollback history (#612).
-                        search_copy_mode(app, &query, fwd);
-                    }
-                    app.mode = Mode::CopyMode;
-                    app.status_message = None;
-                }
-                KeyCode::Backspace => {
-                    if let Mode::CopySearch { ref mut input, .. } = app.mode { let _ = input.pop(); }
-                    refresh_search_prompt(app);
-                }
-                KeyCode::Char(c) => {
-                    if let Mode::CopySearch { ref mut input, .. } = app.mode { input.push(c); }
-                    refresh_search_prompt(app);
-                }
-                _ => {}
-            }
+        // The copy mode search and goto line prompts, through the same
+        // Prompt as the live route (send_key_to_active).
+        Mode::CopySearch { .. } | Mode::CopyGoto { .. } => {
+            let result = server_prompt_key(app, key.code, key.modifiers);
+            copy_prompt_result(app, result.unwrap_or(crate::prompt::KeyResult::Handled));
             Ok(false)
         }
         Mode::CopyCommandPrompt(_) => {
@@ -1262,29 +1303,6 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             };
             if feed(app, pk) == Fed::Reprocess {
                 return handle_key(app, key);
-            }
-            Ok(false)
-        }
-        Mode::CopyGoto { .. } => {
-            match key.code {
-                KeyCode::Esc => { close_copy_prompt(app); }
-                KeyCode::Enter => {
-                    let typed = match app.mode {
-                        Mode::CopyGoto { ref input } => input.clone(),
-                        _ => String::new(),
-                    };
-                    close_copy_prompt(app);
-                    crate::copy_mode::run_goto_line(app, &typed);
-                }
-                KeyCode::Backspace => {
-                    if let Mode::CopyGoto { ref mut input } = app.mode { let _ = input.pop(); }
-                    refresh_goto_prompt(app);
-                }
-                KeyCode::Char(c) => {
-                    if let Mode::CopyGoto { ref mut input } = app.mode { input.push(c); }
-                    refresh_goto_prompt(app);
-                }
-                _ => {}
             }
             Ok(false)
         }
@@ -1482,13 +1500,10 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             use crate::choose_tree::SearchDir;
             use crate::customize;
             use crate::types::CustomizePrompt;
-            let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
             if prompt.is_some() {
-                match key.code {
-                    KeyCode::Esc => { customize::cancel(app); }
-                    KeyCode::Enter => { customize::submit(app); }
-                    KeyCode::Char(c) if plain => { customize::edit_text(app, c.encode_utf8(&mut [0u8; 4])); }
-                    _ => { customize::edit_key(app, &crate::config::format_key_binding(&(key.code, key.modifiers))); }
+                // The prompt's Prompt takes the key, as on the live route.
+                if let Some(result) = server_prompt_key(app, key.code, key.modifiers) {
+                    customize::prompt_result(app, result);
                 }
             } else {
                 match customize::list_key(key.code, key.modifiers) {
@@ -3850,7 +3865,27 @@ fn send_paste_to_active_impl(app: &mut AppState, text: &str, normalize: bool) ->
         app.mode = Mode::Passthrough;
         return Ok(());
     }
-    // In copy mode and its prompts, treat like regular text
+    // A paste at a copy mode prompt follows every prompt's paste rule
+    // (crate::prompt::Prompt::paste): the first line goes in at the cursor,
+    // its line end is Enter, and what follows is copy mode keys again, as in
+    // tmux, where a paste is the keys it is made of.
+    if copy_line_prompt_open(app) {
+        if let Some((result, rest)) = server_prompt_paste(app, text) {
+            copy_prompt_result(app, result);
+            if !rest.is_empty() && app.mode.in_copy() {
+                return send_text_to_active(app, rest);
+            }
+        }
+        return Ok(());
+    }
+    if let Some(rest) = crate::copy_prompt::paste(app, text) {
+        if !rest.is_empty() && app.mode.in_copy() {
+            return send_text_to_active(app, rest);
+        }
+        return Ok(());
+    }
+    // In copy mode, and at a `-1`, `-N` or `-k` binding prompt, which answer
+    // a key at a time, a paste is typed text.
     if app.mode.in_copy() {
         return send_text_to_active(app, text);
     }
@@ -4115,23 +4150,16 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
         }
         return Ok(());
     }
-    // In copy-search mode, append characters to the search input
-    if matches!(app.mode, Mode::CopySearch { .. }) {
-        let back = app.copy_prompt_back;
-        if let Mode::CopySearch { ref mut input, .. } = app.mode {
-            crate::prompt::prompt_insert(input, back, text);
+    // The copy mode search and goto line prompts take typed characters as
+    // keys (vi command mode turns them into commands). The key that closes the
+    // prompt leaves what follows to copy mode, as if it had come separately.
+    if copy_line_prompt_open(app) {
+        if let Some((result, rest)) = server_prompt_type(app, text) {
+            copy_prompt_result(app, result);
+            if !rest.is_empty() && app.mode.in_copy() {
+                return send_text_to_active(app, rest);
+            }
         }
-        refresh_search_prompt(app);
-        return Ok(());
-    }
-    // Same for the goto-line prompt: while it is open the copy-mode keys are
-    // inactive and every character is part of the line number.
-    if matches!(app.mode, Mode::CopyGoto { .. }) {
-        let back = app.copy_prompt_back;
-        if let Mode::CopyGoto { ref mut input } = app.mode {
-            crate::prompt::prompt_insert(input, back, text);
-        }
-        refresh_goto_prompt(app);
         return Ok(());
     }
     // A prompt opened by a copy mode binding takes the characters one at a
@@ -4499,51 +4527,19 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
         }
         return Ok(());
     }
-    // --- Copy-search mode: handle esc/enter/backspace ---
-    if matches!(app.mode, Mode::CopySearch { .. }) {
-        match k {
-            // tmux's prompt closes on Escape, C-c and C-g (prompt.c).
-            "esc" | "escape" | "C-c" | "c-c" | "C-g" | "c-g" => { close_copy_prompt(app); }
-            "enter" => {
-                if let Mode::CopySearch { ref input, forward } = app.mode {
-                    let query = input.clone();
-                    let fwd = forward;
-                    crate::copy_mode::remember_search(app, &query);
-                    app.copy_search_query = query.clone();
-                    app.copy_search_forward = fwd;
-                    // search_copy_mode parks the cursor on the first match and
-                    // scrolls the viewport to it when it is in history (#612).
-                    search_copy_mode(app, &query, fwd);
-                }
-                close_copy_prompt(app);
-            }
-            _ => {
-                let mut back = app.copy_prompt_back;
-                let mut recall = None;
-                if let Mode::CopySearch { ref mut input, .. } = app.mode {
-                    let buffers = &app.paste_buffers;
-                    match crate::prompt::prompt_edit(input, &mut back, &mut app.prompt_saved, &app.word_separators, k,
-                        || buffers.first().map(|b| b.data.clone())) {
-                        crate::prompt::PromptEdit::HistoryUp => recall = Some(true),
-                        crate::prompt::PromptEdit::HistoryDown => recall = Some(false),
-                        _ => {}
-                    }
-                }
-                app.copy_prompt_back = back;
-                if let Some(up) = recall {
-                    let mut pos = app.copy_search_history_pos;
-                    if let Some(text) = crate::prompt::search_history_step(&app.copy_search_history, &mut pos, up) {
-                        if let Mode::CopySearch { ref mut input, .. } = app.mode { *input = text; }
-                        app.copy_prompt_back = 0;
-                    }
-                    app.copy_search_history_pos = pos;
-                }
-                // Every key redraws the prompt: the SendKey handler clears the
-                // status line before it gets here, so a key the prompt did not
-                // use (an arrow, before this) left it open but invisible.
-                refresh_search_prompt(app);
-            }
-        }
+    // --- The copy mode search and goto line prompts ---
+    // Every key goes to the prompt (crate::prompt::Prompt), which edits,
+    // walks the history, and closes on Escape, C-c and C-g as tmux's prompt
+    // does (prompt.c), or enters vi command mode under `status-keys vi`.
+    // Every key redraws the prompt: the SendKey handler clears the status
+    // line before it gets here, so a key the prompt did not use would leave
+    // it open but invisible.
+    if copy_line_prompt_open(app) {
+        let result = match crate::prompt::key_of_name(k) {
+            Some((code, mods)) => server_prompt_key(app, code, mods),
+            None => None,
+        };
+        copy_prompt_result(app, result.unwrap_or(crate::prompt::KeyResult::Handled));
         return Ok(());
     }
 
@@ -4559,33 +4555,6 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
         };
         if feed(app, pk) == Fed::Reprocess && app.mode.in_copy() {
             return send_key_to_active(app, k);
-        }
-        return Ok(());
-    }
-
-    // --- Copy goto-line prompt: handle esc/enter/backspace ---
-    if matches!(app.mode, Mode::CopyGoto { .. }) {
-        match k {
-            "esc" | "escape" => { close_copy_prompt(app); }
-            "enter" => {
-                let typed = match app.mode {
-                    Mode::CopyGoto { ref input } => input.clone(),
-                    _ => String::new(),
-                };
-                close_copy_prompt(app);
-                crate::copy_mode::run_goto_line(app, &typed);
-            }
-            "C-c" | "c-c" | "C-g" | "c-g" => { close_copy_prompt(app); }
-            _ => {
-                let mut back = app.copy_prompt_back;
-                if let Mode::CopyGoto { ref mut input } = app.mode {
-                    let buffers = &app.paste_buffers;
-                    crate::prompt::prompt_edit(input, &mut back, &mut app.prompt_saved, &app.word_separators, k,
-                        || buffers.first().map(|b| b.data.clone()));
-                }
-                app.copy_prompt_back = back;
-                refresh_goto_prompt(app);
-            }
         }
         return Ok(());
     }

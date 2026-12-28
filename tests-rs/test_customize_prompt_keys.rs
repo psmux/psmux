@@ -26,7 +26,7 @@ fn characters_are_text_and_keys_have_names() {
         (KeyCode::Delete, NONE, "DC"),
         (KeyCode::Home, NONE, "Home"),
     ] {
-        assert_eq!(customize_prompt_key(code, mods), Edit(name.to_string()));
+        assert_eq!(customize_prompt_key(code, mods), Key(name.to_string()));
     }
 }
 
@@ -39,12 +39,14 @@ fn every_name_sent_is_one_word_the_editor_knows_or_ignores() {
 }
 
 #[test]
-fn enter_confirms_and_tmux_s_cancel_keys_cancel() {
-    assert_eq!(customize_prompt_key(KeyCode::Enter, NONE), Confirm);
-    assert_eq!(customize_prompt_key(KeyCode::Esc, NONE), Cancel);
-    for c in ['c', 'g', '['] {
-        assert_eq!(customize_prompt_key(KeyCode::Char(c), CTRL), Cancel);
-    }
+fn enter_and_the_closing_keys_go_to_the_server_s_prompt_too() {
+    // The prompt decides what they do: under `status-keys vi`, Escape enters
+    // command mode instead of closing.
+    assert_eq!(customize_prompt_key(KeyCode::Enter, NONE), Key("Enter".into()));
+    assert_eq!(customize_prompt_key(KeyCode::Esc, NONE), Key("Escape".into()));
+    assert_eq!(customize_prompt_key(KeyCode::Char('['), CTRL), Key("Escape".into()));
+    assert_eq!(customize_prompt_key(KeyCode::Char('c'), CTRL), Key("C-c".into()));
+    assert_eq!(customize_prompt_key(KeyCode::Char('g'), CTRL), Key("C-g".into()));
     assert_eq!(customize_prompt_key(KeyCode::Char('c'), NONE), Text('c'));
 }
 
@@ -61,6 +63,6 @@ fn a_prompt_just_asked_for_takes_the_keys_before_a_frame_shows_it() {
 
 #[test]
 fn a_paste_goes_to_the_prompt_or_nowhere() {
-    assert_eq!(customize_paste_line("a ; b", Some(Value)).unwrap(), "customize-edit-text YSA7IGI=\n");
+    assert_eq!(customize_paste_line("a ; b", Some(Value)).unwrap(), "customize-edit-paste YSA7IGI=\n");
     assert_eq!(customize_paste_line("a ; b", None), None);
 }

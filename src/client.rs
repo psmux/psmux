@@ -9,7 +9,7 @@ use ratatui::widgets::*;
 
 use crate::layout::LayoutJson;
 use crate::help;
-use crate::prompt::{is_altgr_char, vi_prompt_key, ViPromptKey};
+use crate::prompt::is_altgr_char;
 use crate::util::{WinTree, base64_encode, quote_arg};
 use crate::session::read_session_key;
 use crate::rendering::{
@@ -4450,8 +4450,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // The prompt this client last asked for, until a frame shows one: keys
     // typed meanwhile are its text, not commands of the list.
     let mut customize_prompt_asked: Option<(crate::types::CustomizePrompt, Instant)> = None;
-    // status-keys vi: command mode at the open customize-mode prompt.
-    let mut customize_vi_command = false;
     #[allow(unused_assignments)]
     let mut srv_customize_cursor: usize = 0;
     #[allow(unused_assignments)]
@@ -6618,25 +6616,22 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         }
                         else if srv_customize_active {
                             if customize_prompt_now(srv_customize_prompt, customize_prompt_asked).is_some() {
-                                let action = if status_keys_vi {
-                                    match vi_prompt_key(&mut customize_vi_command, key.code, key.modifiers) {
-                                        ViPromptKey::Key(code, mods) => customize_prompt_key(code, mods),
-                                        ViPromptKey::Edit(name) => CustomizeKey::Edit(name.to_string()),
-                                        ViPromptKey::Done => CustomizeKey::Nothing,
+                                // The prompt is the server's Prompt, which
+                                // edits, follows `status-keys vi`, and closes
+                                // or is answered: every key goes to it.
+                                match customize_prompt_key(key.code, key.modifiers) {
+                                    CustomizeKey::Key(name) => {
+                                        // Enter answers the prompt, and so do
+                                        // the keys that close it, unless vi
+                                        // command mode makes Escape its own:
+                                        // the keys after them are the list's.
+                                        let closes = matches!(name.as_str(), "C-c" | "C-g")
+                                            || name == "Escape" && !status_keys_vi;
+                                        if name == "Enter" || closes {
+                                            customize_prompt_asked = None;
+                                        }
+                                        cmd_batch.push(format!("customize-edit-key {}\n", name));
                                     }
-                                } else {
-                                    customize_prompt_key(key.code, key.modifiers)
-                                };
-                                match action {
-                                    CustomizeKey::Confirm => {
-                                        customize_prompt_asked = None;
-                                        cmd_batch.push("customize-edit-confirm\n".into());
-                                    }
-                                    CustomizeKey::Cancel => {
-                                        customize_prompt_asked = None;
-                                        cmd_batch.push("customize-edit-cancel\n".into());
-                                    }
-                                    CustomizeKey::Edit(name) => { cmd_batch.push(format!("customize-edit-key {}\n", name)); }
                                     // A character right after a paste the prompt
                                     // has taken is the host's copy of it (#290).
                                     #[cfg(windows)]
@@ -6657,7 +6652,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                 };
                                 cmd_batch.push(format!("customize-prompt {}\n", prompt.name()));
                                 customize_prompt_asked = Some((prompt, Instant::now()));
-                                customize_vi_command = false;
                                 customize_num_buffer.clear();
                             } else if let Some(dir) = crate::choose_tree::repeat_search(key.code, key.modifiers) {
                                 cmd_batch.push(match dir {
@@ -6687,7 +6681,6 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                         if customize_num_buffer.is_empty() {
                                             cmd_batch.push("customize-edit\n".into());
                                             customize_prompt_asked = Some((crate::types::CustomizePrompt::Value, Instant::now()));
-                                            customize_vi_command = false;
                                         } else {
                                             let want_pos = customize_num_buffer.parse::<usize>().ok()
                                                 .filter(|n| *n >= 1 && *n <= srv_customize_options.len());
@@ -13207,43 +13200,34 @@ fn overlay_initial_name(port: u16, session_key: &str, fmt: &str, fallback: &str)
     .unwrap_or_else(|| fallback.to_string())
 }
 
-/// What a key does at a customize-mode prompt. The text is the server's, so
+/// What a key does at a customize-mode prompt. The prompt is the server's, so
 /// each of these but `Nothing` is one line sent to it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CustomizeKey {
-    /// Enter: set the value, search, or filter.
-    Confirm,
-    /// Escape, C-[, C-c or C-g.
-    Cancel,
-    /// A character to insert.
+    /// A character typed, sent as text so that no sign is lost on the way.
     Text(char),
-    /// An editing key, by the name `copy_mode::prompt_edit` knows it by.
-    Edit(String),
-    /// A key the prompt has no use for. It reaches neither the list nor a pane.
+    /// Any other key, by its tmux name (`Enter`, `Escape`, `C-a`, `Left`).
+    Key(String),
+    /// A key with no name that stays one word of the line sent. It reaches
+    /// neither the list nor a pane.
     Nothing,
 }
 
 pub(crate) fn customize_prompt_key(code: KeyCode, mods: KeyModifiers) -> CustomizeKey {
-    match code {
-        KeyCode::Enter => return CustomizeKey::Confirm,
-        KeyCode::Esc => return CustomizeKey::Cancel,
-        KeyCode::Char(c)
-            if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) || is_altgr_char(c, mods) =>
-        {
+    if let KeyCode::Char(c) = code {
+        if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) || is_altgr_char(c, mods) {
             return CustomizeKey::Text(c);
         }
-        KeyCode::Char(c)
-            if mods.contains(KeyModifiers::CONTROL) && matches!(c.to_ascii_lowercase(), 'c' | 'g' | '[') =>
-        {
-            return CustomizeKey::Cancel;
+        // C-[ is the Escape byte, and a sign would end the line it is sent in.
+        if c == '[' && mods.contains(KeyModifiers::CONTROL) {
+            return CustomizeKey::Key("Escape".to_string());
         }
-        _ => {}
     }
     // Shift changes no editing key. A key named by a sign (`C-;`) edits
     // nothing, and would not stay one word of the line sent.
     let name = crate::config::format_key_binding(&(code, mods & (KeyModifiers::CONTROL | KeyModifiers::ALT)));
     if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        CustomizeKey::Edit(name)
+        CustomizeKey::Key(name)
     } else {
         CustomizeKey::Nothing
     }
@@ -13264,7 +13248,7 @@ pub(crate) fn customize_prompt_now(
 /// the list open there is none, and the paste goes nowhere: a mode over a pane
 /// keeps it from the pane (tmux window_pane_paste).
 pub(crate) fn customize_paste_line(data: &str, prompt: Option<crate::types::CustomizePrompt>) -> Option<String> {
-    prompt.map(|_| format!("customize-edit-text {}\n", base64_encode(data)))
+    prompt.map(|_| format!("customize-edit-paste {}\n", base64_encode(data)))
 }
 
 #[cfg(test)]

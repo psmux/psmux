@@ -276,7 +276,7 @@ fn serialize_overlay_json(app: &AppState) -> String {
             // message that IS the prompt: a display-message has no cursor.
             if crate::copy_mode::copy_prompt_text(&app.mode).as_deref() == Some(msg.as_str()) {
                 if let Some((label, at)) =
-                    crate::copy_mode::copy_prompt_cursor(&app.mode, app.copy_prompt_back)
+                    crate::copy_mode::copy_prompt_cursor(&app.mode)
                 {
                     // The label goes too: only the input scrolls when the
                     // prompt outgrows the line, as in tmux (status.c:922 to
@@ -2610,8 +2610,7 @@ fn run_copy_mode_command_by_name(app: &mut AppState, cmd: &str) {
                 None => String::new(),
             };
             if term.is_empty() {
-                app.mode = Mode::CopySearch { input: String::new(), forward: fwd };
-                app.prompt_saved = None;
+                app.mode = Mode::CopySearch { prompt: crate::prompt::Prompt::default(), forward: fwd };
                 let prompt = if fwd { "(search down) " } else { "(search up) " };
                 app.status_message = Some((prompt.to_string(), std::time::Instant::now(), Some(0)));
             } else {
@@ -9282,10 +9281,13 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     state_dirty |= crate::customize::edit_update(&mut app, text);
                 }
                 CtrlReq::CustomizeEditKey(key) => {
-                    state_dirty |= crate::customize::edit_key(&mut app, &key);
+                    state_dirty |= crate::customize::edit_key(&mut app, &key) != crate::customize::Submitted::Nothing;
                 }
                 CtrlReq::CustomizeEditText(text) => {
-                    state_dirty |= crate::customize::edit_text(&mut app, &text);
+                    state_dirty |= crate::customize::edit_text(&mut app, &text) != crate::customize::Submitted::Nothing;
+                }
+                CtrlReq::CustomizeEditPaste(text) => {
+                    state_dirty |= crate::customize::edit_paste(&mut app, &text) != crate::customize::Submitted::Nothing;
                 }
                 CtrlReq::CustomizeEditConfirm => {
                     state_dirty |= crate::customize::submit(&mut app) != crate::customize::Submitted::Nothing;

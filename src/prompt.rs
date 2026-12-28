@@ -12,9 +12,11 @@
 //! label, its first text, which history it walks, and what an accepted text
 //! does.
 //!
-//! The lower layer below, [`prompt_edit`] and the key translations, is still
-//! called directly by the prompts that have not moved onto [`Prompt`] yet
-//! (the command prompt and the server's prompts). New prompts use [`Prompt`].
+//! The lower layer below, [`prompt_edit`] and the key translations, is this
+//! module's own. The one caller left outside it is the server's fallback
+//! command prompt (`Mode::CommandPrompt`), which no client draws and only
+//! `input::handle_key` edits; tests-rs/test_prompt_callers.rs names it and
+//! fails on any other.
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -66,7 +68,7 @@ pub enum KeyResult {
 
 /// One open prompt. It lives as long as the prompt does, so each opening
 /// starts in insert mode, with nothing cut and at the newest history entry.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Prompt {
     label: String,
     text: String,
@@ -94,6 +96,21 @@ impl Prompt {
             ..Default::default()
         };
         prompt.insert(spec.initial);
+        prompt
+    }
+
+    /// A prompt with no label or limit that opens on `initial`, as the
+    /// server's prompts open.
+    pub fn with_text(initial: &str) -> Self {
+        Prompt::new(PromptSpec { initial, ..Default::default() })
+    }
+
+    /// A prompt on `text` with the cursor `back` characters before its end,
+    /// for the tests of the prompts that hold one.
+    #[cfg(test)]
+    pub fn with_cursor(text: &str, back: usize) -> Self {
+        let mut prompt = Self::with_text(text);
+        prompt.back = back.min(text.chars().count());
         prompt
     }
 
@@ -181,6 +198,38 @@ impl Prompt {
         self.insert(initial);
     }
 
+    /// A key by its tmux name (`C-a`, `Left`, `BSpace`), as the server's
+    /// prompts get their keys from the client, or one typed character. A name
+    /// that is no key changes nothing.
+    pub fn key_name(&mut self, name: &str, env: &mut PromptEnv) -> KeyResult {
+        match key_of_name(name) {
+            Some((code, mods)) => self.key(code, mods, env),
+            None => KeyResult::Handled,
+        }
+    }
+
+    /// Text typed as keys, one character at a time, as `send-keys -l` and the
+    /// client's typed characters reach the server. A line end is Enter, and
+    /// what follows the key that closed the prompt is returned, for the
+    /// caller to hand on as keys.
+    pub fn type_text<'t>(&mut self, text: &'t str, env: &mut PromptEnv) -> (KeyResult, &'t str) {
+        for (i, c) in text.char_indices() {
+            let code = match c {
+                '\r' | '\n' => KeyCode::Enter,
+                '\x1b' => KeyCode::Esc,
+                '\x08' | '\x7f' => KeyCode::Backspace,
+                '\t' => KeyCode::Tab,
+                c if c.is_control() => continue,
+                c => KeyCode::Char(c),
+            };
+            let result = self.key(code, KeyModifiers::NONE, env);
+            if result != KeyResult::Handled {
+                return (result, &text[i + c.len_utf8()..]);
+            }
+        }
+        (KeyResult::Handled, "")
+    }
+
     /// The text so far.
     pub fn text(&self) -> &str {
         &self.text
@@ -245,6 +294,17 @@ impl Prompt {
         }
         prompt_insert(&mut self.text, self.back, &text[..end]);
     }
+}
+
+/// The key a tmux key name (`C-a`, `Left`, `BSpace`) or one character
+/// stands for. One character is that key whatever it is, a space included,
+/// which the name parser would trim away.
+pub fn key_of_name(name: &str) -> Option<(KeyCode, KeyModifiers)> {
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return Some((KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    crate::config::parse_key_string(name)
 }
 
 // The key translations: which keys are text, and what a key means in

@@ -196,7 +196,7 @@ fn the_rename_overlay_cuts_a_path_component_on_ctrl_w() {
 
 fn search_state(app: &AppState) -> (String, usize) {
     match app.mode {
-        Mode::CopySearch { ref input, .. } => (input.clone(), app.copy_prompt_back),
+        Mode::CopySearch { ref prompt, .. } => (prompt.text().to_string(), prompt.back()),
         _ => panic!("the search prompt closed"),
     }
 }
@@ -228,7 +228,7 @@ fn the_goto_line_prompt_moves_by_word() {
     crate::input::send_text_to_active(&mut app, ":").unwrap();
     crate::input::send_text_to_active(&mut app, "12").unwrap();
     crate::input::send_key_to_active(&mut app, "M-b").unwrap();
-    assert_eq!(app.copy_prompt_back, 2);
+    assert!(matches!(app.mode, Mode::CopyGoto { ref prompt } if prompt.back() == 2));
 }
 
 #[test]
@@ -243,11 +243,11 @@ fn a_prompt_opened_by_a_copy_mode_binding_moves_by_word() {
     crate::input::send_text_to_active(&mut app, LS).unwrap();
     crate::input::send_key_to_active(&mut app, "C-w").unwrap();
     match app.mode {
-        Mode::CopyCommandPrompt(ref p) => assert_eq!(p.input, "ls /usr/"),
+        Mode::CopyCommandPrompt(ref p) => assert_eq!(p.prompt.text(), "ls /usr/"),
         _ => panic!("the prompt closed"),
     }
     crate::input::send_key_to_active(&mut app, "M-b").unwrap();
-    assert_eq!(app.copy_prompt_back, 1);
+    assert!(matches!(app.mode, Mode::CopyCommandPrompt(ref p) if p.prompt.back() == 1));
 }
 
 #[test]

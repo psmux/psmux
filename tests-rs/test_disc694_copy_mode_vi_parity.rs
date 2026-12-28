@@ -205,7 +205,7 @@ fn clear_selection_keeps_the_rectangle_flag() {
 
 fn search_input(app: &AppState) -> String {
     match app.mode {
-        Mode::CopySearch { ref input, .. } => input.clone(),
+        Mode::CopySearch { ref prompt, .. } => prompt.text().to_string(),
         _ => panic!("the search prompt is not open: {:?}", std::mem::discriminant(&app.mode)),
     }
 }

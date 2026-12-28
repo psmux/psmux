@@ -186,7 +186,7 @@ fn the_rename_overlay_pastes_on_ctrl_y() {
 
 fn search_input(app: &AppState) -> String {
     match app.mode {
-        Mode::CopySearch { ref input, .. } => input.clone(),
+        Mode::CopySearch { ref prompt, .. } => prompt.text().to_string(),
         _ => panic!("the search prompt closed"),
     }
 }
@@ -228,7 +228,7 @@ fn the_goto_line_prompt_pastes_the_top_buffer() {
     crate::input::send_text_to_active(&mut app, ":").unwrap();
     crate::input::send_key_to_active(&mut app, "C-y").unwrap();
     match app.mode {
-        Mode::CopyGoto { ref input } => assert_eq!(input, "12"),
+        Mode::CopyGoto { ref prompt } => assert_eq!(prompt.text(), "12"),
         _ => panic!("the goto line prompt closed"),
     }
 }
@@ -246,7 +246,7 @@ fn a_prompt_opened_by_a_copy_mode_binding_pastes_the_top_buffer() {
     crate::input::send_key_to_active(&mut app, "C-a").unwrap();
     crate::input::send_key_to_active(&mut app, "C-y").unwrap();
     match app.mode {
-        Mode::CopyCommandPrompt(ref p) => assert_eq!(p.input, "BUF1ab"),
+        Mode::CopyCommandPrompt(ref p) => assert_eq!(p.prompt.text(), "BUF1ab"),
         _ => panic!("the prompt closed"),
     }
 }

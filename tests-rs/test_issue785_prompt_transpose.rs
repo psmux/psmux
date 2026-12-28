@@ -115,7 +115,7 @@ fn the_copy_mode_search_prompt_transposes_on_ctrl_t() {
     crate::input::send_text_to_active(&mut app, "abc").unwrap();
     crate::input::send_key_to_active(&mut app, "C-t").unwrap();
     match app.mode {
-        Mode::CopySearch { ref input, .. } => assert_eq!(input, "acb"),
+        Mode::CopySearch { ref prompt, .. } => assert_eq!(prompt.text(), "acb"),
         _ => panic!("C-t closed the search prompt"),
     }
     assert_eq!(app.status_message.as_ref().map(|m| m.0.as_str()), Some("(search down) acb"));
