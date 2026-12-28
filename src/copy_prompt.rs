@@ -18,6 +18,7 @@
 //! status message.
 
 use crate::types::{AppState, Mode};
+use crossterm::event::{KeyCode, KeyModifiers};
 
 /// One open copy mode prompt and everything needed to finish it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,8 +29,9 @@ pub struct CopyCommandPrompt {
     pub current: usize,
     /// What the earlier prompts were answered with, `%1`, `%2`, ...
     pub answers: Vec<String>,
-    /// Text typed into the prompt on screen.
-    pub input: String,
+    /// The prompt on screen: what has been typed, its cursor, vi mode and
+    /// what C-w cut, which carry over to the next prompt of `-p a,b`.
+    pub prompt: crate::prompt::Prompt,
     /// The command to run, with `%%` / `%1` still in it. `None` for a bare
     /// `command-prompt`, where the typed text is itself the command.
     pub template: Option<String>,
@@ -53,7 +55,7 @@ impl CopyCommandPrompt {
     /// What the status line reads: the prompt, then what has been typed.
     pub fn status_text(&self) -> String {
         let label = self.prompts.get(self.current).map(|p| p.0.as_str()).unwrap_or("");
-        format!("{}{}", label, self.input)
+        format!("{}{}", label, self.prompt.text())
     }
 }
 
@@ -321,12 +323,12 @@ pub fn build(app: &AppState, args: &str) -> CopyCommandPrompt {
         let input = if input.contains('#') { crate::format::expand_format(&input, app) } else { input };
         prompts.push((label, input));
     }
-    let input = prompts.first().map(|p| p.1.clone()).unwrap_or_default();
+    let initial = prompts.first().map(|p| p.1.clone()).unwrap_or_default();
     CopyCommandPrompt {
         prompts,
         current: 0,
         answers: Vec::new(),
-        input,
+        prompt: crate::prompt::Prompt::with_text(&initial),
         template: pa.template,
         single: pa.single,
         numeric: !pa.single && pa.numeric,
@@ -357,14 +359,10 @@ pub fn open(app: &mut AppState, args: &str) {
     let prompt = build(app, args);
     // A pending count stays for the command the prompt runs (`3f` then `x`
     // jumps to the third x): input::run_copy_mode_command_line spends it.
+    // The new Prompt starts with the cursor at the end of any -I text, Up from
+    // the newest history entry, and nothing cut for C-y (status_prompt_set,
+    // status.c:720 and :727, and status_prompt_clear, :764).
     app.mode = Mode::CopyCommandPrompt(Box::new(prompt));
-    // The cursor starts at the end, after any -I text (status_prompt_set sets
-    // prompt_index to the length of the input, status.c:720), and Up starts
-    // from the newest history entry (prompt_hindex is cleared, :727). Nothing
-    // is cut yet for C-y (status_prompt_clear frees prompt_saved, :764).
-    app.copy_prompt_back = 0;
-    app.copy_search_history_pos = None;
-    app.prompt_saved = None;
     refresh(app);
 }
 
@@ -400,8 +398,6 @@ pub enum Fed {
 fn close(app: &mut AppState) {
     app.mode = Mode::CopyMode;
     app.status_message = None;
-    app.copy_prompt_back = 0;
-    app.copy_search_history_pos = None;
 }
 
 /// The name a `-k` prompt answers with: tmux's `key_string_lookup_key`
@@ -442,8 +438,7 @@ pub fn feed(app: &mut AppState, key: PromptKey) -> Fed {
             PromptKey::Backspace => "BSpace".to_string(),
             PromptKey::Named(n) => key_string(n),
         };
-        p.input = name;
-        accept(app);
+        accept(app, name);
         return Fed::Consumed;
     }
     if p.numeric {
@@ -452,95 +447,106 @@ pub fn feed(app: &mut AppState, key: PromptKey) -> Fed {
         // :1249 returns PROMPT_KEY_NOT_HANDLED after firing the callback).
         if let PromptKey::Char(c) = key {
             if c.is_ascii_digit() {
-                p.input.push(c);
+                let _ = crate::input::server_prompt_key(app, KeyCode::Char(c), KeyModifiers::NONE);
                 refresh(app);
                 return Fed::Consumed;
             }
         }
-        accept(app);
+        let typed = p.prompt.text().to_string();
+        accept(app, typed);
         return Fed::Reprocess;
     }
-    // Everything else is line editing, through the editor the other prompts
-    // use, so the cursor moves and keys like C-a, C-k and C-t work here too.
-    // tmux runs this prompt's keys through the same switch as any other
-    // prompt's (process_key, status.c:1483). Only -k, -N and -1 leave
-    // before it (status.c:1438 to :1470).
-    match key {
-        PromptKey::Char(c) => {
-            if p.single {
-                p.input.push(c);
-                accept(app);
-            } else {
-                crate::prompt::prompt_insert(&mut p.input, app.copy_prompt_back, c.encode_utf8(&mut [0; 4]));
+    if p.single {
+        // A character answers a -1 prompt. Another named key does nothing, but
+        // still redraws the prompt: the server clears the status line before
+        // it hands a key on, so a key that changes nothing would otherwise
+        // take the prompt off the screen while it stays open. Enter, Escape,
+        // C-c, C-g and BSpace are the prompt's own keys, as below.
+        match key {
+            PromptKey::Char(c) => {
+                accept(app, c.to_string());
+                return Fed::Consumed;
+            }
+            PromptKey::Named(name) if name != "C-c" && name != "C-g" => {
                 refresh(app);
+                return Fed::Consumed;
             }
-        }
-        PromptKey::Enter => {
-            // Enter adds a non empty line to the type's history before the
-            // command runs (status.c:1664 to :1666).
-            if p.search_history {
-                let typed = p.input.clone();
-                crate::copy_mode::remember_search(app, &typed);
-            }
-            accept(app);
-        }
-        PromptKey::Escape | PromptKey::Named("C-c") | PromptKey::Named("C-g") => close(app),
-        PromptKey::Backspace => {
-            // tmux closes a -e prompt on BSpace only when nothing is typed,
-            // wherever the cursor is (status.c:1520).
-            if p.input.is_empty() && p.bspace_exit {
-                close(app);
-            } else {
-                crate::prompt::prompt_edit(&mut p.input, &mut app.copy_prompt_back,
-                    &mut app.prompt_saved, &app.word_separators, "bspace", || None);
-                refresh(app);
-            }
-        }
-        // A -1 prompt takes only a key that answers it. The prompt is still
-        // redrawn: the server clears the status line before it hands a key
-        // on, so a key that changes nothing would otherwise take the prompt
-        // off the screen while it stays open.
-        PromptKey::Named(_) if p.single => refresh(app),
-        // Up and Down (and C-p, C-n) recall history. Only a -T search prompt
-        // has one here; for any other type they change nothing. Every key
-        // here redraws the prompt, for the same reason as above.
-        PromptKey::Named(name) => {
-            let buffers = &app.paste_buffers;
-            let up = match crate::prompt::prompt_edit(&mut p.input, &mut app.copy_prompt_back,
-                &mut app.prompt_saved, &app.word_separators, name, || buffers.first().map(|b| b.data.clone())) {
-                crate::prompt::PromptEdit::HistoryUp => Some(true),
-                crate::prompt::PromptEdit::HistoryDown => Some(false),
-                _ => None,
-            };
-            if let (Some(up), true) = (up, p.search_history) {
-                let mut pos = app.copy_search_history_pos;
-                if let Some(text) = crate::prompt::search_history_step(&app.copy_search_history, &mut pos, up) {
-                    // A recalled line puts the cursor at its end (status.c:1633).
-                    p.input = text;
-                    app.copy_prompt_back = 0;
-                }
-                app.copy_search_history_pos = pos;
-            }
-            refresh(app);
+            _ => {}
         }
     }
+    // tmux closes a -e prompt on BSpace only when nothing is typed, wherever
+    // the cursor is (status.c:1520).
+    if key == PromptKey::Backspace && p.bspace_exit && p.prompt.text().is_empty() {
+        close(app);
+        return Fed::Consumed;
+    }
+    // Everything else goes to the prompt (crate::prompt::Prompt), as every
+    // prompt's keys do: typing, the editing keys, `status-keys vi`, and Up and
+    // Down through the history (a `-T search` prompt's only). tmux runs this
+    // prompt's keys through the same switch as any other prompt's
+    // (process_key, status.c:1483); only -k, -N and -1 leave before it
+    // (status.c:1438 to :1470).
+    let (code, mods) = match key {
+        PromptKey::Char(c) => (KeyCode::Char(c), KeyModifiers::NONE),
+        PromptKey::Enter => (KeyCode::Enter, KeyModifiers::NONE),
+        PromptKey::Escape => (KeyCode::Esc, KeyModifiers::NONE),
+        PromptKey::Backspace => (KeyCode::Backspace, KeyModifiers::NONE),
+        PromptKey::Named(name) => match crate::prompt::key_of_name(name) {
+            Some(key) => key,
+            None => {
+                refresh(app);
+                return Fed::Consumed;
+            }
+        },
+    };
+    let result = crate::input::server_prompt_key(app, code, mods);
+    prompt_result(app, result.unwrap_or(crate::prompt::KeyResult::Handled));
     Fed::Consumed
+}
+
+/// What the prompt did with a key or a paste: still open, so redraw it;
+/// closed; or answered.
+fn prompt_result(app: &mut AppState, result: crate::prompt::KeyResult) {
+    match result {
+        crate::prompt::KeyResult::Handled => refresh(app),
+        crate::prompt::KeyResult::Closed => close(app),
+        crate::prompt::KeyResult::Accepted(text) => {
+            // The prompt added a `-T search` answer to the search history
+            // (status.c:1664 to :1666); this keeps the history to its length.
+            if matches!(app.mode, Mode::CopyCommandPrompt(ref p) if p.search_history) {
+                crate::copy_mode::remember_search(app, &text);
+            }
+            accept(app, text);
+        }
+    }
+}
+
+/// A paste at a binding prompt that edits a line, by every prompt's paste rule
+/// (`Prompt::paste`). What follows the line end that answered it is returned,
+/// for copy mode to take as keys. None when no such prompt is open: a `-1`,
+/// `-N` or `-k` prompt answers a key at a time, so a paste is typed there.
+pub fn paste<'t>(app: &mut AppState, text: &'t str) -> Option<&'t str> {
+    let Mode::CopyCommandPrompt(ref p) = app.mode else { return None };
+    if p.single || p.numeric || p.key {
+        return None;
+    }
+    let (result, rest) = crate::input::server_prompt_paste(app, text)?;
+    prompt_result(app, result);
+    Some(rest)
 }
 
 /// The prompt on screen was answered: move to the next one, or close and run
 /// the command (cmd_command_prompt_callback, cmd-command-prompt.c:212).
-fn accept(app: &mut AppState) {
+fn accept(app: &mut AppState, typed: String) {
     let Mode::CopyCommandPrompt(ref mut p) = app.mode else { return };
-    let typed = std::mem::take(&mut p.input);
     p.answers.push(typed);
     p.current += 1;
     if p.current < p.prompts.len() {
-        p.input = p.prompts[p.current].1.clone();
-        // The next prompt also starts with the cursor at its end and its
-        // history from the newest entry (status_prompt_update, status.c:791
-        // and :794).
-        app.copy_prompt_back = 0;
-        app.copy_search_history_pos = None;
+        // The next prompt starts with the cursor at the end of its own text
+        // and its history from the newest entry, and keeps what C-w cut and
+        // vi command mode (status_prompt_update, status.c:791 and :794).
+        let initial = p.prompts[p.current].1.clone();
+        p.prompt.update(&initial);
         refresh(app);
         return;
     }

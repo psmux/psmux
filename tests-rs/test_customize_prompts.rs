@@ -29,9 +29,9 @@ fn shown(app: &AppState) -> Vec<String> {
 /// The open prompt, its text with `|` for the cursor.
 fn prompt(app: &AppState) -> Option<(CustomizePrompt, String)> {
     match &app.mode {
-        Mode::CustomizeMode { prompt, edit_buffer, edit_back, .. } => prompt.map(|p| {
-            let at = cursor_byte(edit_buffer, *edit_back);
-            (p, format!("{}|{}", &edit_buffer[..at], &edit_buffer[at..]))
+        Mode::CustomizeMode { prompt, edit, .. } => prompt.map(|p| {
+            let at = cursor_byte(edit.text(), edit.back());
+            (p, format!("{}|{}", &edit.text()[..at], &edit.text()[at..]))
         }),
         _ => panic!("customize-mode is closed"),
     }
@@ -42,7 +42,8 @@ fn select(app: &mut AppState, option: &str) {
     *selected = options.iter().position(|o| o.0 == option).unwrap();
 }
 
-/// Open the value of `status-left`, set to `value`, and press the keys.
+/// Open the value of `status-left`, set to `value`, and press the keys: a
+/// key name, `=text` for typed text, `+text` for a paste.
 fn edit(app: &mut AppState, value: &str, keys: &[&str]) -> String {
     let _ = cancel(app);
     select(app, "status-left");
@@ -50,10 +51,14 @@ fn edit(app: &mut AppState, value: &str, keys: &[&str]) -> String {
     options[*selected].1 = value.to_string();
     assert!(open_prompt(app, CustomizePrompt::Value));
     for key in keys {
-        match key.strip_prefix('=') {
-            Some(text) => assert!(edit_text(app, text)),
-            None => assert!(edit_key(app, key)),
-        }
+        let done = if let Some(text) = key.strip_prefix('=') {
+            edit_text(app, text)
+        } else if let Some(text) = key.strip_prefix('+') {
+            edit_paste(app, text)
+        } else {
+            edit_key(app, key)
+        };
+        assert_eq!(done, Submitted::Redraw, "{key}");
     }
     prompt(app).unwrap().1
 }
@@ -89,10 +94,86 @@ fn a_cut_belongs_to_its_prompt_and_c_y_falls_back_to_the_top_buffer() {
 }
 
 #[test]
-fn text_is_taken_as_it_is_up_to_its_first_line_end() {
+fn text_is_taken_as_it_is() {
     let app = &mut app();
     assert_eq!(edit(app, "", &["=a \"b\"  ; 'c' \\"]), "a \"b\"  ; 'c' \\|");
-    assert_eq!(edit(app, "[]", &["Left", "=one\r\ntwo"]), "[one|]");
+    assert_eq!(edit(app, "[]", &["Left", "+one"]), "[one|]");
+}
+
+#[test]
+fn a_line_end_typed_or_pasted_is_enter() {
+    // tmux takes a paste as the keys it is made of: its line end answers the
+    // prompt, as Enter does (prompt.c:1446 at tag 3.8a).
+    let app = &mut app();
+    edit(app, "[]", &["Left"]);
+    assert_eq!(edit_paste(app, "one\r\ntwo"), Submitted::Set("status-left".into(), "[one]".into()));
+    assert_eq!(prompt(app), None);
+    edit(app, "", &[]);
+    assert_eq!(edit_text(app, "x\ry"), Submitted::Set("status-left".into(), "x".into()));
+    assert_eq!(prompt(app), None);
+}
+
+#[test]
+fn the_prompt_s_own_keys_answer_or_close_it() {
+    let app = &mut app();
+    edit(app, "a", &["=b"]);
+    assert_eq!(edit_key(app, "Enter"), Submitted::Set("status-left".into(), "ab".into()));
+    for close in ["Escape", "C-c", "C-g"] {
+        edit(app, "a", &["=b"]);
+        assert_eq!(edit_key(app, close), Submitted::Redraw, "{close}");
+        assert_eq!(prompt(app), None, "{close}");
+        assert_eq!(app.status_left, "ab", "{close} keeps the value");
+    }
+}
+
+#[test]
+fn status_keys_vi_has_a_command_mode_here_too() {
+    // tmux 3.8a, `status-keys vi`: customize-mode's value prompt is a prompt
+    // like any other (mode-tree.c:1798 at tag 3.8a), so Escape enters command
+    // mode and `x` deletes.
+    let app = &mut app();
+    app.builtin_text_options.insert("status-keys".into(), "vi".into());
+    assert_eq!(edit(app, "", &["=abc", "Escape", "=x"]), "ab|");
+    assert_eq!(edit(app, "", &["=abc", "Escape", "=0iX"]), "X|abc");
+    edit(app, "", &["=abc", "Escape"]);
+    assert_eq!(edit_text(app, "q"), Submitted::Redraw);
+    assert_eq!(prompt(app), None, "q closes in command mode");
+}
+
+#[test]
+fn the_search_and_the_filter_walk_the_search_history() {
+    // tmux 3.8a, measured: customize mode's search and filter are search
+    // prompts (PROMPT_TYPE_SEARCH, mode-tree.c:1786 and :1799 at tag 3.8a),
+    // so both walk the one search history the copy mode search walks. After
+    // the search `status` and the filter `xyz`, C-s Up gives `xyz`, then
+    // `status`, and an empty filter adds nothing.
+    let app = &mut app();
+    app.copy_search_history = vec!["line".into()];
+    let answer = |app: &mut AppState, kind: CustomizePrompt, text: &str| {
+        assert!(open_prompt(app, kind));
+        assert_eq!(edit_key(app, "C-u"), Submitted::Redraw);
+        assert_eq!(edit_text(app, text), Submitted::Redraw);
+        assert_ne!(edit_key(app, "Enter"), Submitted::Nothing);
+    };
+    answer(app, CustomizePrompt::Search, "status");
+    answer(app, CustomizePrompt::Filter, "xyz");
+    answer(app, CustomizePrompt::Filter, "");
+    assert_eq!(app.copy_search_history, ["line", "status", "xyz"]);
+
+    assert!(open_prompt(app, CustomizePrompt::Search));
+    edit_key(app, "Up");
+    assert_eq!(prompt(app).unwrap().1, "xyz|");
+    edit_key(app, "Up");
+    assert_eq!(prompt(app).unwrap().1, "status|");
+    edit_key(app, "Up");
+    assert_eq!(prompt(app).unwrap().1, "line|", "the copy mode search is there too");
+    let _ = cancel(app);
+
+    // The value prompt walks the command history in tmux, which psmux keeps
+    // in the client, so here Up leaves it as it is.
+    assert_eq!(edit(app, "abc", &["Up"]), "abc|");
+    // And the copy mode search sees what customize mode searched for.
+    assert_eq!(app.copy_search_history.last().map(String::as_str), Some("xyz"));
 }
 
 #[test]
@@ -129,8 +210,9 @@ fn cancel_keeps_the_value_and_the_list() {
     assert_eq!(name(app), "status-left");
     assert!(!cancel(app));
     // With no prompt open, nothing is typed.
-    assert!(!edit_text(app, "x"));
-    assert!(!edit_key(app, "C-a"));
+    assert_eq!(edit_text(app, "x"), Submitted::Nothing);
+    assert_eq!(edit_key(app, "C-a"), Submitted::Nothing);
+    assert_eq!(edit_paste(app, "x"), Submitted::Nothing);
     assert!(!edit_update(app, "x".into()));
 }
 

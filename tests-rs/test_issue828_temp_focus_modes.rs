@@ -120,10 +120,10 @@ fn a_client_overlay_is_not_moved_or_replaced_by_a_target() {
 fn a_copy_prompt_the_user_is_typing_into_is_left_alone() {
     let mut app = app();
     crate::copy_mode::enter_copy_mode(&mut app);
-    app.mode = Mode::CopyGoto { input: "12".into() };
+    app.mode = Mode::CopyGoto { prompt: crate::prompt::Prompt::with_text("12") };
     let mut saved = None;
     apply_temp_target(&mut app, &mut saved, &pane(4)).unwrap();
     restore_temp_focus(&mut app, &mut saved);
-    assert!(matches!(&app.mode, Mode::CopyGoto { input } if input == "12"));
+    assert!(matches!(&app.mode, Mode::CopyGoto { prompt } if prompt.text() == "12"));
     assert_eq!(active(&app), (0, 1));
 }

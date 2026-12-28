@@ -163,7 +163,7 @@ fn offset(app: &AppState) -> usize {
 
 fn typed(app: &AppState) -> &str {
     match app.mode {
-        Mode::CopyGoto { ref input } => input.as_str(),
+        Mode::CopyGoto { ref prompt } => prompt.text(),
         _ => panic!("expected the goto line prompt to be open, mode is something else"),
     }
 }
@@ -329,8 +329,8 @@ fn one_text_holding_a_search_key_and_its_pattern_types_the_pattern() {
     let mut app = copy_app("vi", "absolute");
     crate::input::send_text_to_active(&mut app, "?line-4").unwrap();
     match app.mode {
-        Mode::CopySearch { ref input, forward } => {
-            assert_eq!(input, "line-4");
+        Mode::CopySearch { ref prompt, forward } => {
+            assert_eq!(prompt.text(), "line-4");
             assert!(!forward);
         }
         _ => panic!("`?` must leave the search prompt open"),
@@ -465,8 +465,8 @@ fn the_verb_ignores_an_argument_outside_the_range_tmux_reads() {
 #[test]
 fn in_copy_covers_every_copy_mode_state() {
     assert!(Mode::CopyMode.in_copy());
-    assert!(Mode::CopySearch { input: String::new(), forward: true }.in_copy());
-    assert!(Mode::CopyGoto { input: String::new() }.in_copy());
+    assert!(Mode::CopySearch { prompt: Default::default(), forward: true }.in_copy());
+    assert!(Mode::CopyGoto { prompt: Default::default() }.in_copy());
     assert!(!Mode::Passthrough.in_copy());
     assert!(!Mode::ClockMode.in_copy());
     assert!(!Mode::CommandPrompt { input: String::new(), cursor: 0 }.in_copy());

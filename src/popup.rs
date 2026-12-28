@@ -1097,7 +1097,7 @@ pub fn serialize_popup_overlay(app: &AppState) -> String {
             out.push_str(",\"confirm_active\":false,\"confirm_prompt\":\"\"");
             out.push_str(",\"display_panes\":true");
         }
-        Mode::CustomizeMode { ref options, selected, scroll_offset, prompt, ref edit_buffer, edit_back, ref filter, .. } => {
+        Mode::CustomizeMode { ref options, selected, scroll_offset, prompt, ref edit, ref filter, .. } => {
             out.push_str(",\"popup_active\":false,\"popup_rows\":[],\"popup_lines\":[],\"popup_has_pty\":false");
             out.push_str(",\"menu_active\":false,\"menu_title\":\"\",\"menu_selected\":0,\"menu_items\":[]");
             out.push_str(",\"confirm_active\":false,\"confirm_prompt\":\"\"");
@@ -1107,13 +1107,13 @@ pub fn serialize_popup_overlay(app: &AppState) -> String {
                 &mut out,
                 format_args!(",\"customize_selected\":{},\"customize_scroll\":{},\"customize_editing\":{},\"customize_cursor\":{}",
                     selected, scroll_offset, *prompt == Some(crate::types::CustomizePrompt::Value),
-                    crate::customize::cursor_byte(edit_buffer, *edit_back)),
+                    crate::customize::cursor_byte(edit.text(), edit.back())),
             );
             out.push_str(",\"customize_prompt\":\"");
             out.push_str(prompt.map_or("", |p| p.name()));
             out.push('"');
             out.push_str(",\"customize_edit_buf\":\"");
-            out.push_str(&json_escape_string(edit_buffer));
+            out.push_str(&json_escape_string(edit.text()));
             out.push('"');
             out.push_str(",\"customize_filter\":\"");
             out.push_str(&json_escape_string(filter));

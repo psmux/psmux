@@ -298,7 +298,7 @@ pub fn save_copy_state_to_pane(app: &mut AppState) {
 /// The live copy mode held in `AppState`, as the state a pane parks.
 fn live_copy_state(app: &AppState) -> CopyModeState {
     let (in_search, search_input, search_input_forward) = match &app.mode {
-        Mode::CopySearch { input, forward } => (true, input.clone(), *forward),
+        Mode::CopySearch { prompt, forward } => (true, prompt.text().to_string(), *forward),
         _ => (false, String::new(), true),
     };
     CopyModeState {
@@ -355,11 +355,11 @@ pub fn restore_copy_state_from_pane(app: &mut AppState) {
         app.copy_hide_position = s.hide_position;
         app.copy_scroll_exit = s.scroll_exit;
         if s.in_search {
-            app.mode = Mode::CopySearch { input: s.search_input, forward: s.search_input_forward };
             // The saved state carries the typed text, not a C-w cut, so C-y
             // starts again from the paste buffer rather than from a cut made
             // at another pane's prompt.
-            app.prompt_saved = None;
+            let prompt = crate::prompt::Prompt::with_text(&s.search_input);
+            app.mode = Mode::CopySearch { prompt, forward: s.search_input_forward };
         } else {
             app.mode = Mode::CopyMode;
         }
@@ -408,11 +408,11 @@ pub fn switch_with_copy_save<F: FnOnce(&mut AppState)>(app: &mut AppState, switc
 /// not per pane, so this is the one place that says what the message reads.
 pub fn copy_prompt_text(mode: &Mode) -> Option<String> {
     match mode {
-        Mode::CopySearch { input, forward } => {
+        Mode::CopySearch { prompt, forward } => {
             let arrow = if *forward { "down" } else { "up" };
-            Some(format!("(search {}) {}", arrow, input))
+            Some(format!("(search {}) {}", arrow, prompt.text()))
         }
-        Mode::CopyGoto { input } => Some(format!("(goto line) {}", input)),
+        Mode::CopyGoto { prompt } => Some(format!("(goto line) {}", prompt.text())),
         Mode::CopyCommandPrompt(p) => Some(p.status_text()),
         _ => None,
     }
@@ -421,36 +421,26 @@ pub fn copy_prompt_text(mode: &Mode) -> Option<String> {
 /// Where the label ends and where the cursor sits inside the text
 /// `copy_prompt_text` returns, both as byte offsets into it.
 ///
-/// `back` is `AppState::copy_prompt_back`, the number of characters between
-/// the cursor and the end of the input, which is how the line editor keeps it
-/// (tmux keeps the same position as `prompt_index`, prompt.c). Byte offsets
-/// are what the client needs, because `util::prompt_window` takes one, so the
-/// conversion happens here where the characters are rather than on the wire.
+/// The prompt keeps its cursor as the number of characters after it, as the
+/// line editor does (tmux keeps the same position as `prompt_index`,
+/// prompt.c). Byte offsets are what the client needs, because
+/// `util::prompt_window` takes one, so the conversion happens here where the
+/// characters are rather than on the wire.
 ///
 /// The label is reported separately because only the input scrolls when the
 /// text outgrows the line: tmux draws the label at `ax`, then the input from
 /// `ax + start` with its own offset (status.c:922 to :948), so the label stays
 /// put and the user can still see which prompt is open.
-pub fn copy_prompt_cursor(mode: &Mode, back: usize) -> Option<(usize, usize)> {
+pub fn copy_prompt_cursor(mode: &Mode) -> Option<(usize, usize)> {
     let text = copy_prompt_text(mode)?;
-    let (label_len, back) = match mode {
-        Mode::CopySearch { input, .. } | Mode::CopyGoto { input } => (
-            text.len() - input.len(),
-            // A prompt that was answered and reopened can carry a stale back,
-            // and a history recall replaces the input underneath it, so the
-            // cursor is clamped to the text that is actually there.
-            back.min(input.chars().count()),
-        ),
-        // A prompt opened by a copy mode binding edits through the same
-        // editor (`copy_prompt::feed`) and keeps its cursor in the same field.
-        Mode::CopyCommandPrompt(p) => (
-            text.len() - p.input.len(),
-            back.min(p.input.chars().count()),
-        ),
-        _ => (text.len(), 0),
+    let prompt = match mode {
+        Mode::CopySearch { prompt, .. } | Mode::CopyGoto { prompt } => prompt,
+        Mode::CopyCommandPrompt(p) => &p.prompt,
+        _ => return Some((text.len(), text.len())),
     };
+    let label_len = text.len() - prompt.text().len();
     let mut at = text.len();
-    for ch in text.chars().rev().take(back) {
+    for ch in text.chars().rev().take(prompt.back()) {
         at -= ch.len_utf8();
     }
     Some((label_len, at))
@@ -2518,10 +2508,11 @@ pub fn tick_auto_refresh(app: &mut AppState) -> bool {
 /// Remember an accepted search for the prompt history, skipping a repeat of
 /// the newest entry, as tmux's `prompt_add_history` does.
 pub fn remember_search(app: &mut AppState, query: &str) {
-    if query.is_empty() || app.copy_search_history.last().map(|s| s.as_str()) == Some(query) {
-        return;
+    // A prompt has already added what Enter answered it with; this then only
+    // keeps the history to its length.
+    if !query.is_empty() && app.copy_search_history.last().map(|s| s.as_str()) != Some(query) {
+        app.copy_search_history.push(query.to_string());
     }
-    app.copy_search_history.push(query.to_string());
     if app.copy_search_history.len() > 100 {
         app.copy_search_history.remove(0);
     }
@@ -3521,6 +3512,10 @@ mod test_copy_mode_end_of_line;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue866_prompt_word_keys.rs"]
 mod test_issue866_prompt_word_keys;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_server_prompts.rs"]
+mod test_server_prompts;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue862_copy_word_motion.rs"]

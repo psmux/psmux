@@ -421,7 +421,7 @@ fn a_pane_mode_still_takes_keys_while_input_is_off() {
     // A copy mode key: opens the search prompt and types into it.
     send_text_to_active(&mut f.app, "/abc").unwrap();
     match &f.app.mode {
-        Mode::CopySearch { input, .. } => assert_eq!(input, "abc"),
+        Mode::CopySearch { prompt, .. } => assert_eq!(prompt.text(), "abc"),
         _ => panic!("the copy mode key did not reach the mode"),
     }
     send_key_to_active(&mut f.app, "escape").unwrap();

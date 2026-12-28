@@ -343,7 +343,7 @@ In a prompt (the value, the search or the filter):
 
 | Key | Action |
 |-----|--------|
-| Any character, or a paste | Insert at the cursor (the first line of a paste) |
+| Any character, or a paste | Insert at the cursor. A line end in a paste is `Enter`, and the rest of the paste is dropped |
 | `Left` / `Ctrl+b`, `Right` / `Ctrl+f` | Move by a character |
 | `Alt+b` / `Ctrl+Left`, `Alt+f` / `Ctrl+Right` | Move by a word |
 | `Home` / `Ctrl+a`, `End` / `Ctrl+e` | Move to the start / the end |
@@ -356,7 +356,10 @@ In a prompt (the value, the search or the filter):
 | `Esc` / `Ctrl+c` / `Ctrl+g` | Close the prompt and change nothing |
 
 With `status-keys vi`, `Esc` enters the command mode the command prompt has, and `q` there closes the
-prompt.
+prompt. The prompt is the server's, and the same prompt as every other, so the client sends it each
+key as it is. In the search and the filter, `Up` / `Down` walk the search history, the one the copy
+mode search walks, as in tmux. The value prompt has no history: tmux's walks the command history,
+which psmux keeps in the client.
 
 A search in lower case ignores case, and wraps around at the end of the list. The filter ignores case.
 
@@ -692,7 +695,12 @@ Opened by `/`, `?`, `Ctrl+s` or `Ctrl+r`. While it is open the copy mode keys ar
 These are the keys of tmux's prompt editor that apply here. The cursor is drawn on the status line
 where it sits, and the prompt scrolls when the search term is longer than the line, so the cursor
 stays on screen. `Ctrl+b` and `Ctrl+f` also move the cursor, but `Ctrl+b` is the default prefix, which
-the client takes first. The goto line prompt takes the same editing keys.
+the client takes first. The goto line prompt, and a `command-prompt` a copy mode key opens, take the
+same editing keys.
+
+With `status-keys vi`, `Esc` enters vi command mode instead of closing the prompt, as in tmux, and `q`
+there closes it. A paste goes in at the cursor; a line end in it is `Enter`, and what follows is copy
+mode keys again.
 
 ### Copy Mode Goto Line Prompt
 
@@ -701,10 +709,14 @@ open the copy mode keys are inactive.
 
 | Key | Action |
 |-----|--------|
-| Any character | Append to the line number |
-| `Backspace` | Delete the last character |
+| Any character | Insert at the cursor |
+| The editing keys of the search prompt | Move and delete as there |
+| `Up` / `Down` | Recall the line numbers given before |
 | `Enter` | Move the view to that line |
-| `Esc` | Cancel and leave the view where it was |
+| `Esc` / `Ctrl+c` / `Ctrl+g` | Cancel and leave the view where it was |
+
+tmux's goto line prompt walks the command history, which psmux keeps in the client; this prompt runs
+in the server and keeps a history of its own.
 
 What the number counts follows `copy-mode-line-numbers`, so it always matches the gutter on screen:
 

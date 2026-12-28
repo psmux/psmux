@@ -73,8 +73,7 @@ pub fn open(app: &mut AppState) {
         selected: 0,
         scroll_offset: 0,
         prompt: None,
-        edit_buffer: String::new(),
-        edit_back: 0,
+        edit: crate::prompt::Prompt::default(),
         filter: String::new(),
         search: String::new(),
     };
@@ -101,9 +100,9 @@ pub fn navigate(app: &mut AppState, delta: i32) -> bool {
 /// Open a prompt, its cursor at the end of the text it starts with: the value
 /// of the selected option (tmux window-customize.c:2244 at tag 3.8), nothing
 /// for a search and the filter as it is for a filter (mode-tree.c:1773 to
-/// :1794).
+/// :1794). A new Prompt has nothing cut for C-y and starts in insert mode.
 pub fn open_prompt(app: &mut AppState, kind: CustomizePrompt) -> bool {
-    let Mode::CustomizeMode { options, selected, prompt, edit_buffer, edit_back, filter, .. } = &mut app.mode else {
+    let Mode::CustomizeMode { options, selected, prompt, edit, filter, .. } = &mut app.mode else {
         return false;
     };
     if prompt.is_some() {
@@ -118,60 +117,82 @@ pub fn open_prompt(app: &mut AppState, kind: CustomizePrompt) -> bool {
         CustomizePrompt::Search => String::new(),
         CustomizePrompt::Filter => filter.clone(),
     };
-    *edit_buffer = text;
-    *edit_back = 0;
+    *edit = crate::prompt::Prompt::with_text(&text);
     *prompt = Some(kind);
-    // What C-w cut at another prompt is not this prompt's.
-    app.prompt_saved = None;
     true
 }
 
-/// Run an editing key at the open prompt, by its name (`C-a`, `M-b`, `Left`):
-/// the keys of every other prompt (`copy_mode::prompt_edit`).
-pub fn edit_key(app: &mut AppState, key: &str) -> bool {
-    let Mode::CustomizeMode { prompt: Some(_), edit_buffer, edit_back, .. } = &mut app.mode else {
-        return false;
+/// A key at the open prompt, by its name (`C-a`, `M-b`, `Left`, `Enter`,
+/// `Escape`): it goes to the prompt (crate::prompt::Prompt), which edits,
+/// follows `status-keys vi`, and closes or is answered, as every prompt is.
+pub fn edit_key(app: &mut AppState, key: &str) -> Submitted {
+    let Some((code, mods)) = crate::prompt::key_of_name(key) else {
+        return Submitted::Nothing;
     };
-    let buffers = &app.paste_buffers;
-    let _ = crate::prompt::prompt_edit(
-        edit_buffer,
-        edit_back,
-        &mut app.prompt_saved,
-        &app.word_separators,
-        key,
-        || buffers.first().map(|b| b.data.clone()),
-    );
-    true
+    match crate::input::server_prompt_key(app, code, mods) {
+        Some(result) => prompt_result(app, result),
+        None => Submitted::Nothing,
+    }
 }
 
-/// Insert typed or pasted text at the cursor of the open prompt: its first
-/// line, as C-y inserts the first line of a paste buffer.
-pub fn edit_text(app: &mut AppState, text: &str) -> bool {
-    let Mode::CustomizeMode { prompt: Some(_), edit_buffer, edit_back, .. } = &mut app.mode else {
-        return false;
-    };
-    crate::prompt::prompt_insert(edit_buffer, *edit_back, crate::prompt::prompt_paste_line(text));
-    true
+/// Characters typed at the open prompt, which are keys like any other (in
+/// vi command mode, `x` deletes). A key that closes the prompt drops what
+/// follows.
+pub fn edit_text(app: &mut AppState, text: &str) -> Submitted {
+    match crate::input::server_prompt_type(app, text) {
+        Some((result, _)) => prompt_result(app, result),
+        None => Submitted::Nothing,
+    }
+}
+
+/// A paste at the open prompt, by every prompt's paste rule
+/// (`Prompt::paste`): its first line goes in at the cursor and its line end
+/// is Enter. What follows is dropped: the list's keys are the client's.
+pub fn edit_paste(app: &mut AppState, text: &str) -> Submitted {
+    match crate::input::server_prompt_paste(app, text) {
+        Some((result, _)) => prompt_result(app, result),
+        None => Submitted::Nothing,
+    }
+}
+
+/// What a key or a paste did at the prompt.
+pub(crate) fn prompt_result(app: &mut AppState, result: crate::prompt::KeyResult) -> Submitted {
+    match result {
+        crate::prompt::KeyResult::Handled => Submitted::Redraw,
+        crate::prompt::KeyResult::Closed => {
+            cancel(app);
+            Submitted::Redraw
+        }
+        crate::prompt::KeyResult::Accepted(text) => {
+            if matches!(app.mode, Mode::CustomizeMode { prompt: Some(CustomizePrompt::Search | CustomizePrompt::Filter), .. }) {
+                // The prompt has added the text to the search history; this
+                // keeps the history to its length.
+                crate::copy_mode::remember_search(app, &text);
+            }
+            match submit_text(app, text) {
+                Submitted::Nothing => Submitted::Redraw,
+                done => done,
+            }
+        }
+    }
 }
 
 /// `customize-edit-update`: the whole value at once, from a client older than
 /// this server.
 pub fn edit_update(app: &mut AppState, text: String) -> bool {
-    let Mode::CustomizeMode { prompt: Some(CustomizePrompt::Value), edit_buffer, edit_back, .. } = &mut app.mode else {
+    let Mode::CustomizeMode { prompt: Some(CustomizePrompt::Value), edit, .. } = &mut app.mode else {
         return false;
     };
-    *edit_buffer = text;
-    *edit_back = 0;
+    *edit = crate::prompt::Prompt::with_text(&text);
     true
 }
 
 /// Close the open prompt and leave everything as it was.
 pub fn cancel(app: &mut AppState) -> bool {
-    let Mode::CustomizeMode { prompt, edit_buffer, edit_back, .. } = &mut app.mode else {
+    let Mode::CustomizeMode { prompt, edit, .. } = &mut app.mode else {
         return false;
     };
-    edit_buffer.clear();
-    *edit_back = 0;
+    *edit = crate::prompt::Prompt::default();
     prompt.take().is_some()
 }
 
@@ -186,38 +207,51 @@ pub enum Submitted {
     Set(String, String),
 }
 
-/// Enter at the open prompt. A value the option refuses stays in the prompt,
-/// with the reason on the status line.
+/// `customize-edit-confirm`, Enter at the open prompt from a client older
+/// than this server: answer it with what it holds.
 pub fn submit(app: &mut AppState) -> Submitted {
-    let Mode::CustomizeMode { options, selected, prompt, edit_buffer, search, .. } = &mut app.mode else {
+    let Mode::CustomizeMode { prompt: Some(_), edit, .. } = &mut app.mode else {
+        return Submitted::Nothing;
+    };
+    let text = edit.text().to_string();
+    submit_text(app, text)
+}
+
+/// The open prompt answered with `text`. A value the option refuses goes back
+/// into the prompt, with the reason on the status line.
+fn submit_text(app: &mut AppState, text: String) -> Submitted {
+    let Mode::CustomizeMode { options, selected, prompt, edit, search, .. } = &mut app.mode else {
         return Submitted::Nothing;
     };
     match *prompt {
         None => Submitted::Nothing,
         Some(CustomizePrompt::Value) => {
             let name = options[*selected].0.clone();
-            let value = edit_buffer.clone();
-            if let Err(error) = crate::server::options::apply_set_option(app, &name, &value, true) {
+            if let Err(error) = crate::server::options::apply_set_option(app, &name, &text, true) {
                 app.status_message = Some((format!("set-option: {}", error), Instant::now(), None));
+                if let Mode::CustomizeMode { edit, .. } = &mut app.mode {
+                    let refused = crate::prompt::Prompt::with_text(&text);
+                    *edit = refused;
+                }
                 return Submitted::Redraw;
             }
             app.user_set_options.insert(name.clone());
             if let Mode::CustomizeMode { options, selected, .. } = &mut app.mode {
-                options[*selected].1 = value.clone();
+                options[*selected].1 = text.clone();
             }
             cancel(app);
-            Submitted::Set(name, value)
+            Submitted::Set(name, text)
         }
         Some(CustomizePrompt::Search) => {
             // An empty search forgets the last one, so `n` has nothing to
             // repeat (mode-tree.c, mode_tree_search_callback).
-            *search = std::mem::take(edit_buffer);
+            *search = text;
+            *edit = crate::prompt::Prompt::default();
             cancel(app);
             search_again(app, SearchDir::Forward);
             Submitted::Redraw
         }
         Some(CustomizePrompt::Filter) => {
-            let text = std::mem::take(edit_buffer);
             cancel(app);
             set_filter(app, text);
             Submitted::Redraw
