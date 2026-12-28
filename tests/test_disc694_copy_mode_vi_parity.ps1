@@ -249,13 +249,23 @@ Check $block "v then Space copies a block" "the copy is not a block"
 Write-Head "7. the cursor is shown inside a selection"
 Enter-Copy
 Inj "kk0 llll"
-$cx = [int](D '#{copy_cursor_x}'); $cyy = [int](D '#{copy_cursor_y}')
-$c = Host-Cursor
+# On a busy machine the last of the keys can still be on its way, so both
+# places are read again until they agree on column 4, where `0 llll` ends.
+for ($i = 0; $i -lt 20; $i++) {
+    $cx = [int](D '#{copy_cursor_x}'); $cyy = [int](D '#{copy_cursor_y}')
+    $c = Host-Cursor
+    if ($cx -eq 4 -and $c -and $c.visible -gt 0 -and $c.cursorX -eq $cx -and ($c.cursorY - $c.winTop) -eq $cyy) { break }
+    Start-Sleep -Milliseconds 200
+}
 Write-Info "copy cursor $cx,$cyy; host cursor $($c.cursorX),$($c.cursorY - $c.winTop) visible $($c.visible)/$($c.samples)"
-Check ($c -and $c.visible -gt 0 -and $c.cursorX -eq $cx -and ($c.cursorY - $c.winTop) -eq $cyy) "the host cursor is on the moving end" "the host cursor is not on the copy cursor"
+Check ($cx -eq 4 -and $c -and $c.visible -gt 0 -and $c.cursorX -eq $cx -and ($c.cursorY - $c.winTop) -eq $cyy) "the host cursor is on the moving end" "the host cursor is not on the copy cursor"
 Inj "o"
-$cx2 = [int](D '#{copy_cursor_x}')
-$c = Host-Cursor
+for ($i = 0; $i -lt 20; $i++) {
+    $cx2 = [int](D '#{copy_cursor_x}')
+    $c = Host-Cursor
+    if ($cx2 -ne $cx -and $c -and $c.visible -gt 0 -and $c.cursorX -eq $cx2) { break }
+    Start-Sleep -Milliseconds 200
+}
 Write-Info "after o: copy cursor $cx2; host cursor $($c.cursorX) visible $($c.visible)/$($c.samples)"
 Check ($cx2 -ne $cx -and $c.cursorX -eq $cx2 -and $c.visible -gt 0) "o moves the visible cursor to the other end" "o did not move the visible cursor"
 Leave-Copy

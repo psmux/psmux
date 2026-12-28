@@ -96,12 +96,23 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Seed the scrollback with known text so the cursor has content to navigate over.
+# The shell has to be up before the text below, or copy mode opens on an empty
+# pane where h and l have nowhere to go.
+function Wait-Pane([string]$pattern, [int]$seconds = 60) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+        if ((& $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String) -match $pattern) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    $false
+}
+if (-not (Wait-Pane '\S')) { Write-Fail 'the shell drew nothing within 60 s'; Cleanup; exit 1 }
 & $PSMUX send-keys -t $SESSION "echo line_one_alpha" Enter 2>&1 | Out-Null
 Start-Sleep -Milliseconds 300
 & $PSMUX send-keys -t $SESSION "echo line_two_beta" Enter 2>&1 | Out-Null
 Start-Sleep -Milliseconds 300
 & $PSMUX send-keys -t $SESSION "echo line_three_gamma" Enter 2>&1 | Out-Null
-Start-Sleep -Milliseconds 500
+if (-not (Wait-Pane '(?m)^line_three_gamma')) { Write-Fail 'the shell did not print the text within 60 s'; Cleanup; exit 1 }
 
 # ── Test 1: Enter copy-mode; pane_in_mode = 1 ────────────────────────────────
 Write-Host "`n[Test 1] Enter copy-mode -> pane_in_mode must be 1" -ForegroundColor Yellow
