@@ -566,12 +566,10 @@ pub fn fix_border_intersections(
     junctions
 }
 
-/// ratatui resets the cells hidden behind a wide character to `Cell::EMPTY`,
-/// but the host paints the wide character's background there.  When a later
-/// wide character overwrites only the left half, the host keeps that
-/// background on the right half, and the diff never repaints it because the
-/// new blank equals the reset cell.  Recording the covering style makes the
-/// diff write that column.
+/// Remember which blanks are covered by a wide character. When they become
+/// real blanks, ratatui must repaint them even if the style is unchanged.
+/// Windows 10 ConPTY (including sshd's console) can otherwise emit the old
+/// glyph again from its untouched right half and wrap the rest of the row.
 ///
 /// This runs on every frame, so it walks the buffer row by row and settles a
 /// one byte symbol (ASCII, the bulk of any screen) as one column before
@@ -594,11 +592,16 @@ pub fn style_wide_trailing_cells(buf: &mut Buffer) {
             let end = (index + cell_width).min(row.len());
             if cell_width > 1 {
                 let style = cell.style();
+                // Preserve ratatui's explicit trailing clears for VS16 emoji.
+                let vs16 = cell.symbol().contains('\u{fe0f}');
                 for hidden in row[index + 1..end]
                     .iter_mut()
                     .filter(|cell| cell.symbol() == " ")
                 {
                     hidden.set_style(style);
+                    if !vs16 && hidden.diff_option == CellDiffOption::None {
+                        hidden.set_diff_option(CellDiffOption::Skip);
+                    }
                 }
             }
             index = end;

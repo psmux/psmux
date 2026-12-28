@@ -133,6 +133,19 @@ fn first_paint_of_a_wide_frame_writes_identical_bytes() {
 }
 
 #[test]
+fn erasing_a_wide_prompt_repaints_both_columns_even_with_the_same_style() {
+    // Windows 10's sshd console can send the old glyph again if only its
+    // first column was overwritten. At the right margin this wraps a row.
+    for style in [Style::default(), Style::default().fg(Color::Magenta)] {
+        let prompt = frame(10, &[vec![("12月28日".into(), style)]], None, true);
+        let erased = frame(10, &[vec![("        ".into(), style)]], None, true);
+        let columns: Vec<_> = prompt.diff_iter(&erased).map(|(x, _, _)| x).collect();
+        assert_eq!(columns, (0..8).collect::<Vec<_>>());
+        assert!(prompt.diff_iter(&prompt).next().is_none());
+    }
+}
+
+#[test]
 fn wide_frame_after_wide_frame_only_adds_writes() {
     // The pass may make the diff write MORE cells (that is the fix), never
     // fewer: every cell master writes is still written with the pass.
@@ -152,18 +165,21 @@ fn wide_frame_after_wide_frame_only_adds_writes() {
     }
 }
 
-/// The pass as PR #801 first wrote it (unicode-width on every cell), kept as
-/// the reference the faster version must agree with.
+/// Reference pass using unicode-width on every cell, including ASCII.
 fn reference_pass(buf: &mut Buffer) {
-    use ratatui::buffer::CellWidth;
+    use ratatui::buffer::{CellDiffOption, CellWidth};
     let width = (buf.area.width as usize).max(1);
     let mut index = 0;
     while index < buf.content.len() {
         let row_end = (index / width + 1) * width;
         let end = (index + (buf.content[index].cell_width() as usize).max(1)).min(row_end);
         let style = buf.content[index].style();
+        let vs16 = buf.content[index].symbol().contains('\u{fe0f}');
         for hidden in buf.content[index + 1..end].iter_mut().filter(|cell| cell.symbol() == " ") {
             hidden.set_style(style);
+            if !vs16 && hidden.diff_option == CellDiffOption::None {
+                hidden.set_diff_option(CellDiffOption::Skip);
+            }
         }
         index = end;
     }
