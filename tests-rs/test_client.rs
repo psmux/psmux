@@ -745,47 +745,65 @@ fn pwsh_mouse_selection_option_default_off() {
 }
 
 // ── Issue #290: paste must not leak past the command prompt ─────────────
-// route_paste_to_overlay is the helper that the Event::Paste branch in the
-// client loop delegates to.  When an overlay returns true, the loop skips
-// the `send-paste` forwarding, so paste content cannot reach the shell.
+// The three paste routes of the client loop hand a paste to the command
+// prompt through `command_takes_paste!`, which gives it to the prompt's
+// Prompt::paste (tests-rs/test_prompt_callers.rs checks that every route
+// asks). These pin what the prompt does with it.
+
+fn command_paste(prompt: &mut crate::prompt::Prompt, data: &str, history: &mut Vec<String>) -> (crate::prompt::KeyResult, String) {
+    let (result, rest) = prompt.paste(data, &mut crate::prompt::PromptEnv {
+        status_keys_vi: false,
+        separators: " ",
+        history: Some(history),
+        top_buffer: &mut || None,
+        aliases: &mut || Vec::new(),
+    });
+    (result, rest.to_string())
+}
 
 #[test]
 fn paste_into_command_prompt_inserts_at_the_cursor() {
-    let mut command_buf = String::new();
-    // The prompt counts its cursor in characters from the END of the line, as
-    // the shared prompt editor does, so a cursor at the end is zero and stays
-    // zero across an insert: the text went in before whatever follows it.
-    let consumed = super::route_paste_to_overlay(
-        "hello",
-        true, &mut command_buf, 0,
-    );
-    assert!(consumed, "command_input overlay must consume paste");
-    assert_eq!(command_buf, "hello");
+    let mut p = super::command_prompt_opening("", true);
+    let (result, rest) = command_paste(&mut p, "hello", &mut Vec::new());
+    assert_eq!(result, crate::prompt::KeyResult::Handled);
+    assert_eq!(rest, "");
+    assert_eq!(p.text(), "hello");
 }
 
 #[test]
 fn paste_into_command_prompt_inserts_at_cursor_position() {
-    // User typed "abdef", moved cursor between b and d, then pastes "c".
-    // Three characters follow the cursor, so `command_back` is 3.
-    let mut command_buf = String::from("abdef");
-    let consumed = super::route_paste_to_overlay(
-        "c",
-        true, &mut command_buf, 3,
-    );
-    assert!(consumed);
-    assert_eq!(command_buf, "abcdef");
+    // User typed "abdef", moved the cursor between b and d, then pasted "c".
+    let mut p = super::command_prompt_opening("abdef", true);
+    let mut history = Vec::new();
+    for _ in 0..3 {
+        p.key(crossterm::event::KeyCode::Left, crossterm::event::KeyModifiers::NONE, &mut crate::prompt::PromptEnv {
+            status_keys_vi: false,
+            separators: " ",
+            history: Some(&mut history),
+            top_buffer: &mut || None,
+            aliases: &mut || Vec::new(),
+        });
+    }
+    command_paste(&mut p, "c", &mut history);
+    assert_eq!(p.text(), "abcdef");
 }
 
 #[test]
-fn paste_with_no_overlay_active_is_not_consumed() {
-    // Caller must forward via send-paste when this returns false.
-    let mut command_buf = String::new();
-    let consumed = super::route_paste_to_overlay(
-        "hello",
-        false, &mut command_buf, 0,
-    );
-    assert!(!consumed);
-    assert!(command_buf.is_empty());
+fn a_line_end_in_a_paste_runs_the_line_and_the_rest_is_left() {
+    // tmux takes a paste as the keys it is made of: the line end is Enter,
+    // and what follows goes where keys go once the prompt has closed.
+    let mut p = super::command_prompt_opening("", true);
+    let mut history = Vec::new();
+    let (result, rest) = command_paste(&mut p, "display-message hi\necho rest", &mut history);
+    assert_eq!(result, crate::prompt::KeyResult::Accepted("display-message hi".to_string()));
+    assert_eq!(rest, "echo rest");
+    assert_eq!(history, vec!["display-message hi".to_string()]);
+}
+
+#[test]
+fn the_command_prompt_draws_its_text_after_a_colon() {
+    let p = super::command_prompt_opening("abc", true);
+    assert_eq!(p.window(20), (": abc".to_string(), 5));
 }
 
 // The rename overlay takes a paste through Prompt::paste

@@ -6,8 +6,8 @@
 #   "Pasting from clipboard into tmux's command mode results in content being
 #   pasted into BOTH the shell and the command mode."
 #
-# Fix: route_paste_to_overlay() in client.rs consumes Event::Paste when
-# command_input is active so send-paste is never forwarded to the pane.
+# Fix: the client hands a paste to the open command prompt (command_takes_paste!
+# in client.rs), so send-paste is never forwarded to the pane.
 #
 # Test strategy:
 #  1. Verify paste-buffer (server-side TCP path) delivers to normal pane OK.

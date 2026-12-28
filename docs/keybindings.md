@@ -423,11 +423,15 @@ psmux/tmux command here.
 | `Ctrl+W` | Delete word backward |
 | `Up` / `Down` | Browse command history (older/newer) |
 | `Tab` | Complete the word at the cursor, as tmux 3.8a does: the first word of the line from the command names and the `command-alias` names, any later word from those and the option and layout names. One match goes in with a space after it, several put in the start they share, and when that adds nothing they are shown underlined after the cursor until the next key |
-| `Enter` | Execute the command (saved to history) |
+| `Enter` | Execute the command. It goes into the history as typed, unless it is empty or repeats the newest entry, as in tmux |
 | `Escape` | Cancel and close the prompt |
 
 The command prompt remembers your history across the session. Use Up/Down arrows to recall previous
 commands. Inspect it with `show-prompt-history` and wipe it with `clear-prompt-history`.
+
+With `status-keys vi`, Escape enters vi command mode instead of closing the prompt, as in tmux.
+A paste goes in at the cursor. A line end in it is `Enter`: the line runs, and what follows goes to
+the next prompt of a `command-prompt -p a,b`, or else to the pane.
 
 The rename prompts (`Prefix + ,` and `Prefix + $`) are command prompts in tmux
 (`command-prompt -I'#W'`), so they have the keys above: `Tab` completes, `Up`

@@ -20,15 +20,10 @@ const LOWER_LAYER: &[&str] = &[
     "command_prompt_key_completing(",
 ];
 
-/// The state the client's remaining callers hand to the lower layer: the
-/// command prompt's, and the customize-mode prompt's vi mode (the prompt
-/// itself is the server's).
-const CLIENT_STATE_NOT_MOVED: &[&str] = &[
-    "&mut command_buf",
-    "command_buf",
-    "&mut prompt_vi_command",
-    "&mut customize_vi_command",
-];
+/// The state the client's one remaining caller hands to the lower layer: the
+/// customize-mode prompt's vi mode. The prompt itself is the server's, and
+/// moves with the server's prompts.
+const CLIENT_STATE_NOT_MOVED: &[&str] = &["&mut customize_vi_command"];
 
 /// The first argument of every call of a lower layer function in `src`, by
 /// line number. Definitions (`fn name(`) are not calls.
@@ -57,14 +52,14 @@ fn calls(src: &str) -> Vec<(usize, &'static str, String)> {
 }
 
 #[test]
-fn the_client_s_prompts_but_the_command_prompt_go_through_prompt() {
+fn every_prompt_the_client_draws_goes_through_prompt() {
     let src = include_str!("../src/client.rs");
     let found = calls(src);
-    // Self-check: the command prompt still calls the lower layer, so a scan
-    // that finds nothing has stopped reading the calls, and would pass while
-    // guarding nothing.
+    // Self-check: customize mode's vi translation still calls the lower
+    // layer, so a scan that finds nothing has stopped reading the calls, and
+    // would pass while guarding nothing.
     assert!(
-        found.len() >= 4,
+        !found.is_empty(),
         "the scan found only {} calls of the lower layer in client.rs: it no \
          longer finds them, and this test has stopped guarding anything",
         found.len()
@@ -91,6 +86,33 @@ fn the_rename_overlay_and_the_session_filter_keep_no_text_of_their_own() {
     // Their keys and pastes reach a Prompt.
     for call in ["rename_prompt.key(", "rename_prompt.paste(", "prompt.key(key.code, key.modifiers, &mut chooser_prompt_env!())", "prompt.paste($data, &mut chooser_prompt_env!())"] {
         assert!(src.contains(call), "{call} is missing");
+    }
+}
+
+#[test]
+fn the_command_prompt_keeps_no_text_of_its_own() {
+    let src = include_str!("../src/client.rs");
+    // Its text, cursor, vi mode, history walk and Tab matches were
+    // `command_buf`, `command_back`, `prompt_vi_command`,
+    // `command_history_idx` and `prompt_matches`, edited by hand beside the
+    // shared editor.
+    for gone in ["command_buf", "command_back", "prompt_vi_command", "command_history_idx", "mut prompt_matches"] {
+        assert!(!src.contains(gone), "{gone} is back");
+    }
+    for call in ["command_prompt.key(effective_code, key.modifiers, &mut command_prompt_env!())", "command_prompt.paste(&left, &mut command_prompt_env!())"] {
+        assert!(src.contains(call), "{call} is missing");
+    }
+}
+
+#[test]
+fn every_paste_route_offers_the_paste_to_each_prompt() {
+    // The client takes a paste on three routes: Event::Paste, the paste
+    // burst it collects from key records, and the clipboard read-back of a
+    // Ctrl+V. A route that forgot one prompt sent the paste on to the pane
+    // while that prompt was open (#290, #744).
+    let src = include_str!("../src/client.rs");
+    for ask in ["command_takes_paste!(&", "rename_takes_paste!(&", "chooser_takes_paste!(&"] {
+        assert_eq!(src.matches(ask).count(), 3, "{ask} is not on every paste route");
     }
 }
 

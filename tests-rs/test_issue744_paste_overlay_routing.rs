@@ -2,8 +2,9 @@
 //! went into the pane underneath as well.
 //!
 //! Issue #290 gave the `Event::Paste` route a question to ask, `is an overlay
-//! open`, and a function to answer it with, `route_paste_to_overlay`. The
-//! Ctrl+V clipboard read-back route never asked: it always pushed
+//! open`, and a function to answer it with (since then one macro per
+//! prompt, `command_takes_paste!` and its neighbours). The Ctrl+V clipboard
+//! read-back route never asked: it always pushed
 //! `send-paste`, which the server delivers to the pane. One Ctrl+V therefore
 //! ran two deliveries, the key records into the prompt and the clipboard into
 //! the pane.
@@ -15,44 +16,12 @@
 //!
 //! Registered from src/client.rs.
 
-use super::{route_paste_to_overlay, PasteGesture};
+use super::PasteGesture;
 
-/// Nothing is open, so a paste has nowhere to go but the pane. The second
-/// field is the command prompt's cursor, counted in characters from the END of
-/// its line, the way the shared prompt editor counts.
-fn no_overlay() -> (String, usize) {
-    (String::new(), 0)
-}
-
-#[test]
-fn with_no_overlay_open_nothing_is_consumed() {
-    let (mut cmd, cur) = no_overlay();
-    let consumed = route_paste_to_overlay(
-        "ls -la",
-        false, &mut cmd, cur,
-    );
-    assert!(!consumed, "the caller has to fall back to send-paste");
-    assert_eq!(cmd, "");
-}
-
-#[test]
-fn the_command_prompt_takes_it_at_the_cursor() {
-    let (mut cmd, _) = no_overlay();
-    cmd.push_str("kill-session");
-    let cur = 7usize; // "session" follows the cursor, so it sits after "kill-"
-    let consumed = route_paste_to_overlay(
-        "XX",
-        true, &mut cmd, cur,
-    );
-    assert!(consumed, "an open prompt keeps the paste");
-    assert_eq!(cmd, "kill-XXsession");
-    // The cursor is still 7 characters from the end, which is right after the
-    // text it inserted: the tail it counts from did not change.
-}
-
-// The window index prompt is the command prompt since #821, so the test
-// above covers it. The rename overlay takes a paste through Prompt::paste
-// (tests-rs/test_prompt.rs).
+// Which prompt takes a paste is decided by `command_takes_paste!`,
+// `rename_takes_paste!` and `chooser_takes_paste!` in the client loop;
+// tests-rs/test_prompt_callers.rs checks that every paste route asks all
+// three, and tests-rs/test_client.rs what the command prompt does with it.
 
 #[test]
 fn a_gesture_that_delivered_nothing_blocks_nothing() {

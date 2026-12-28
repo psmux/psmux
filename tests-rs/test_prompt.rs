@@ -180,6 +180,39 @@ fn enter_adds_to_the_history_as_tmux_does() {
 }
 
 #[test]
+fn enter_adds_the_line_as_typed() {
+    // tmux adds the buffer itself, leading spaces and all (prompt.c:1446 at
+    // tag 3.8a); `:  set -g @t c` then Up reads `:  set -g @t c`.
+    let mut history = Vec::new();
+    let got = key_with(&mut typed("  a b"), KeyCode::Enter, NONE, false, Some(&mut history));
+    assert_eq!(got, KeyResult::Accepted("  a b".into()));
+    assert_eq!(history, ["  a b"]);
+}
+
+#[test]
+fn the_next_prompt_of_dash_p_keeps_what_c_w_cut() {
+    // tmux 3.8a, `command-prompt -p one:,two:`: `abc` C-w Enter, then C-y
+    // at the second prompt reads `two: abc` (prompt_update, prompt.c:278).
+    let mut p = typed("abc");
+    key(&mut p, KeyCode::Char('w'), CTRL, false);
+    assert_eq!(key(&mut p, KeyCode::Enter, NONE, false), KeyResult::Accepted(String::new()));
+    p.update("x");
+    assert_eq!(shown(&p), "x|", "the next prompt opens on its own text");
+    key(&mut p, KeyCode::Char('y'), CTRL, false);
+    assert_eq!(shown(&p), "xabc|");
+    // vi command mode carries over too, and the history walk starts again.
+    let mut history = vec!["one".to_string(), "two".to_string()];
+    let mut p = typed("a");
+    key_with(&mut p, KeyCode::Up, NONE, false, Some(&mut history));
+    key(&mut p, KeyCode::Esc, NONE, true);
+    p.update("");
+    assert!(p.vi_command());
+    key(&mut p, KeyCode::Char('i'), NONE, true);
+    key_with(&mut p, KeyCode::Up, NONE, false, Some(&mut history));
+    assert_eq!(shown(&p), "two|");
+}
+
+#[test]
 fn tab_completes_only_at_a_prompt_of_the_command_type() {
     let command = || Prompt::new(PromptSpec { label: "name: ", completes: true, ..Default::default() });
     let mut p = command();

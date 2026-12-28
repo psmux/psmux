@@ -169,6 +169,18 @@ impl Prompt {
         (self.accept(env), rest)
     }
 
+    /// The next prompt of `command-prompt -p a,b`: the same prompt with a new
+    /// first text, as tmux's prompt_update gives it a new buffer and keeps
+    /// the rest (prompt.c:278 at tag 3.8a). What C-w cut and vi command mode
+    /// carry over; the history walk starts again from the newest entry.
+    pub fn update(&mut self, initial: &str) {
+        self.text.clear();
+        self.back = 0;
+        self.history_pos = None;
+        self.matches = None;
+        self.insert(initial);
+    }
+
     /// The text so far.
     pub fn text(&self) -> &str {
         &self.text
