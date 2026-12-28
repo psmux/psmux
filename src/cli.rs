@@ -1494,7 +1494,7 @@ WINDOW COMMANDS:
     last-window, last       Go to last active window
     move-window, movew      Move window to a different index
     swap-window, swapw      Swap two windows
-    find-window, findw      Search for a window by name
+    find-window, findw      Find windows by content, name or title
     link-window, linkw      Link a window to another session
     unlink-window, unlinkw  Unlink a window
     list-windows, lsw       List windows in a session

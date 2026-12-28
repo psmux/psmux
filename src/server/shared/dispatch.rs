@@ -3731,14 +3731,9 @@ fn dispatch_request(
                     meta_dirty = true;
                 }
                 // copied from server/mod.rs run_server (lines 7345 to 7353 at df7c6968)
-                CtrlReq::FindWindow(resp, pattern) => {
-                    let mut output = String::new();
-                    for (i, win) in app.windows.iter().enumerate() {
-                        if win.name.contains(&pattern) {
-                            output.push_str(&format!("{}: {} []\n", app.win_display_index(i), win.name));
-                        }
-                    }
-                    let _ = resp.send(output);
+                CtrlReq::FindWindow(resp, find) => {
+                    if helpers::propagate_osc_titles(&mut app) { state_dirty = true; }
+                    let _ = resp.send(find.listing(&app));
                 }
                 // copied from server/mod.rs run_server (lines 8763 to 8806 at a68ea17f).
                 // Control mode on the shared server (#798 stage 3): a control client

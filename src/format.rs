@@ -2964,7 +2964,7 @@ fn split_conditional(s: &str) -> (String, String, String) {
     }
 }
 
-fn glob_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
+pub(crate) fn glob_match(pattern: &str, text: &str, case_insensitive: bool) -> bool {
     let p = if case_insensitive { pattern.to_lowercase() } else { pattern.to_string() };
     let t = if case_insensitive { text.to_lowercase() } else { text.to_string() };
     glob_match_impl(p.as_bytes(), t.as_bytes())

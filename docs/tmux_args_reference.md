@@ -21,7 +21,7 @@ This is the reference for the commands **psmux itself** accepts and the flags **
 
 **`-t` is global at the CLI.** psmux scans the whole command line for `-t <target>` before the command name is even dispatched, so `psmux -t work:1 kill-pane` and `psmux kill-pane -t work:1` both work even for commands whose own parser ignores `-t`.
 
-**Combined short flags** are expanded for `new-session` (`-As main` is `-A -s main`), for `set-option` and `show-options` (`-ga`, `-gu`, `-gq`), for `set-hook` (`-ga`, `-ug`), for `set-buffer` (`-ab NAME`, `-bNAME`, `-nNEW`), for `choose-tree` (`-Zs`) and for the config file forms of `if-shell` (`-bF`, `-Fb`). Elsewhere flags must be given separately.
+**Combined short flags** are expanded for `new-session` (`-As main` is `-A -s main`), for `set-option` and `show-options` (`-ga`, `-gu`, `-gq`), for `set-hook` (`-ga`, `-ug`), for `set-buffer` (`-ab NAME`, `-bNAME`, `-nNEW`), for `choose-tree` (`-Zs`), for `find-window` (`-Nr`) and for the config file forms of `if-shell` (`-bF`, `-Fb`). Elsewhere flags must be given separately.
 
 ## Complete command table
 
@@ -49,7 +49,7 @@ This is the reference for the commands **psmux itself** accepts and the flags **
 | `display-popup` | `popup` | `BCEKNkb:c:d:e:h:s:S:t:T:w:x:y:` | CLI, SRV, CFG |
 | `dump-layout` | *(none)* | none | SRV |
 | `dump-state` | `dump` | none | CLI, SRV, CTL |
-| `find-window` | `findw` | none that take effect | CLI, SRV, CFG |
+| `find-window` | `findw` | `CiNrTt:` | CLI, SRV, CFG |
 | `has-session` | `has` | `t:` | CLI, SRV, CFG, CTL |
 | `if-shell` | `if` | `bFt:` | CLI, SRV, CFG |
 | `join-pane` | `joinp` | `dhvs:t:` | CLI, SRV, CFG |
@@ -268,8 +268,11 @@ Five mouse wire commands are an exception and are genuinely usable for scripting
 - The target window enters manual sizing; later client viewport changes do not overwrite it.
 
 **find-window** (`findw`)
-- The first positional argument is the search pattern. That is the only thing that has an effect.
-- Accepted but ignored: `-C`, `-N`, `-T`, `-i`, `-r`, `-Z`, `-t`
+- Lists the windows, one `index: name []` line each, that have a pane matching the pattern. tmux opens the window tree filtered to them instead.
+- Boolean: `-C` (match the visible text), `-N` (match the window name), `-T` (match the pane title), `-i` (ignore case), `-r` (the pattern is a regular expression). Without `-C`, `-N` or `-T` all three are matched, as in tmux.
+- Without `-r` the pattern may hold the wildcards `*` and `?`, and matches anywhere in the text. A pattern of several words is one quoted argument.
+- Value: `-t` (target; its session is the one searched)
+- Accepted but ignored: `-Z`
 
 **respawn-window** (`respawnw`)
 - Boolean: `-k`

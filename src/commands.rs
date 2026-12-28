@@ -4690,15 +4690,14 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             if let Some(port) = app.control_port {
                 let _ = send_control_to_port(port, &format!("{}\n", cmd), &app.session_key);
             } else {
-                let pattern = parts[1..].iter().find(|p| !p.starts_with('-')).unwrap_or(&"");
-                let mut output = String::new();
-                for (i, win) in app.windows.iter().enumerate() {
-                    if win.name.contains(pattern) {
-                        output.push_str(&format!("{}: {}\n", app.win_display_index(i), win.name));
+                match crate::find_window::FindWindow::parse(&parts[1..]) {
+                    Ok(find) => {
+                        let mut output = find.listing(app);
+                        if output.is_empty() { output.push_str(&format!("(no windows matching '{}')\n", find.pattern)); }
+                        show_output_popup(app, "find-window", output);
                     }
+                    Err(e) => app.status_message = Some((crate::server::helpers::status_line_error(&format!("command find-window: {}", e)), std::time::Instant::now(), None)),
                 }
-                if output.is_empty() { output.push_str(&format!("(no windows matching '{}')\n", pattern)); }
-                show_output_popup(app, "find-window", output);
             }
         }
         "move-window" | "movew" => {
