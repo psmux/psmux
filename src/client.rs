@@ -708,10 +708,34 @@ pub(crate) fn chooser_kill_session_prompt(current_session: &str, row: &str) -> S
 /// tmux's `#{session_name}` (window-tree.c) do.
 /// The `list-tree` line the tree chooser asks each session's server for:
 /// every row's text expanded from `format`, or from tmux's
-/// WINDOW_TREE_DEFAULT_FORMAT without `-F` (#1160).
-pub(crate) fn tree_rows_request(format: Option<&str>) -> String {
+/// WINDOW_TREE_DEFAULT_FORMAT without `-F` (#1160). With `find`, the answer
+/// also says which panes it matches.
+pub(crate) fn tree_rows_request(format: Option<&str>, find: Option<&crate::find_window::FindWindow>) -> String {
     let fmt = format.unwrap_or(crate::util::WINDOW_TREE_DEFAULT_FORMAT);
-    format!("list-tree -F {}\n", crate::util::quote_arg(fmt))
+    let filter = find
+        .and_then(|f| serde_json::to_string(f).ok())
+        .map(|json| format!(" -M {}", crate::util::quote_arg(&json)))
+        .unwrap_or_default();
+    format!("list-tree -F {}{}\n", crate::util::quote_arg(fmt), filter)
+}
+
+/// Drop every pane find-window did not match, then the windows and sessions
+/// left empty, as tmux's window_tree_build does with a filter. When nothing
+/// matches anywhere the whole tree stays (mode_tree_build builds it again
+/// without the filter) and the answer is false. A server from before `-M`
+/// marks no pane, so its session counts as one without a match.
+pub(crate) fn keep_matching_rows(sessions: &mut Vec<(String, TreeRowsReply)>) -> bool {
+    if !sessions.iter().any(|(_, r)| r.windows.iter().any(|w| w.panes.iter().any(|p| p.matched))) {
+        return false;
+    }
+    sessions.retain_mut(|(_, reply)| {
+        reply.windows.retain_mut(|w| {
+            w.panes.retain(|p| p.matched);
+            !w.panes.is_empty()
+        });
+        !reply.windows.is_empty()
+    });
+    true
 }
 
 /// One session's answer to [`tree_rows_request`]. `session` is `None` when
@@ -4106,6 +4130,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
     // tmux's WINDOW_TREE_PANE; prefix w's `choose-tree -Zw` collapsed.
     #[allow(unused_assignments)]
     let mut tree_expand_windows = false;
+    // The find-window the tree was opened by, and whether anything matched it.
+    let mut tree_find: Option<crate::find_window::FindWindow> = None;
+    let mut tree_find_matched = false;
     // Indices into tree_all that are collapsed. Seeded by
     // choose_tree::default_collapsed so every window starts collapsed, which is
     // what `choose-tree -w` (the command prefix+w runs) does in tmux.
@@ -5088,7 +5115,9 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
             let tree_ns = crate::session::session_namespace(&current_session);
             // Every row's text comes from the server, expanded from -F or
             // tmux's default tree format (#1160).
-            let tree_request = tree_rows_request(tree_format.as_deref());
+            let tree_request = tree_rows_request(tree_format.as_deref(), tree_find.as_ref());
+            // A search reads every pane's screen, so give it longer.
+            let tree_wait = Duration::from_millis(if tree_find.is_some() { 500 } else { 100 });
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 let mut sessions: Vec<(String, TreeRowsReply)> = Vec::new();
                 for e in entries.flatten() {
@@ -5108,7 +5137,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                                             &sess_key,
                                             tree_request.as_bytes(),
                                             Duration::from_millis(50),
-                                            Duration::from_millis(100),
+                                            tree_wait,
                                         ) {
                                             if let Some(rows) = parse_tree_rows(tree_line.trim()) {
                                                 sessions.push((base.to_string(), rows));
@@ -5125,6 +5154,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     else if b.0 == current_session { std::cmp::Ordering::Greater }
                     else { a.0.cmp(&b.0) }
                 });
+                tree_find_matched = tree_find.is_some() && keep_matching_rows(&mut sessions);
                 // Row index of the current session's active window, so the
                 // chooser opens its cursor on it (issue #373) instead of the
                 // hardcoded top row. The active window is also marked with `*`,
@@ -5662,6 +5692,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         let mut _nc_count = 0u32;
         let mut drained_oneshots = crate::frame_oneshot::OneShots::default();
         let mut pending_chooser: Option<(crate::choose_tree::ChooserKind, Option<String>, Option<String>, bool)> = None;
+        let mut pending_find: Option<crate::find_window::FindWindow> = None;
         loop {
             match frame_rx.try_recv() {
                 Ok(line) => {
@@ -5720,6 +5751,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                         // a root table binding, a hook, a menu, the CLI).
                         // Opened after the drain, as a key binding opens it.
                         pending_chooser = Some(open);
+                        pending_find = crate::choose_tree::directive_find(line.trim());
                     } else {
                         if client_log_enabled() {
                             client_log("frame", &format!("received {} bytes", line.len()));
@@ -5755,6 +5787,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                 buffer_chooser = false;
                 tree_format = format;
                 tree_expand_windows = expand;
+                tree_find = pending_find;
                 open_tree_chooser!();
                 chooser_template = template;
             }
@@ -7200,6 +7233,7 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                             if do_choose_tree {
                                 tree_format = None;
                                 tree_expand_windows = choose_tree_expand;
+                                tree_find = None;
                                 open_tree_chooser!();
                                 chooser_template = None;
                             }
@@ -10861,11 +10895,14 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
                     height: popup_h,
                 };
                 popup_rect_last = Some(oa);
-                let title = if preview_enabled {
-                    " choose-tree (0-9=jump  Enter=switch  Left/Right=collapse/expand  /=search n/N=next/prev  p=preview  Esc=close  drag border to move) "
-                } else {
-                    " choose-tree (0-9=jump  Enter=switch  Left/Right=collapse/expand  /=search n/N=next/prev  p=preview  Esc=close) "
+                // tmux's words for a filtered tree (mode_tree_draw).
+                let filter = match (&tree_find, tree_find_matched) {
+                    (None, _) => "",
+                    (Some(_), true) => "(filter: active) ",
+                    (Some(_), false) => "(filter: no matches) ",
                 };
+                let drag = if preview_enabled { "  drag border to move" } else { "" };
+                let title = format!(" choose-tree {filter}(0-9=jump  Enter=switch  Left/Right=collapse/expand  /=search n/N=next/prev  p=preview  Esc=close{drag}) ");
                 let overlay = Block::default().borders(Borders::ALL).title(title).border_style(sel_style);
                 f.render_widget(Clear, oa);
                 f.render_widget(&overlay, oa);

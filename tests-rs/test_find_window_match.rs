@@ -148,3 +148,87 @@ fn the_target_is_skipped_and_one_pattern_is_needed() {
     assert!(FindWindow::parse::<&str>(&[]).unwrap_err().starts_with("too few arguments"));
     assert!(FindWindow::parse(&["a", "b"]).unwrap_err().starts_with("too many arguments"));
 }
+
+// ---- the filtered window tree -------------------------------------------
+
+/// The tree the client keeps for `args`, `session: window/panes ...`, and
+/// whether the filter matched. The session "side" holds one window, delta.
+fn tree(args: &[&str]) -> (bool, Vec<String>) {
+    let find = FindWindow::parse(args).unwrap();
+    let mut side = AppState::new("side".to_string());
+    side.window_base_index = 0;
+    side.windows.push(window(0, "delta", vec![pane(5, "t5", "Needle too")]));
+    let reply = |app: &AppState| {
+        crate::client::parse_tree_rows(&crate::util::list_tree_rows_json(app, "x", Some(&find)).unwrap()).unwrap()
+    };
+    let mut sessions = vec![("find".to_string(), reply(&app())), ("side".to_string(), reply(&side))];
+    let matched = crate::client::keep_matching_rows(&mut sessions);
+    let rows = sessions
+        .iter()
+        .map(|(name, r)| {
+            let wins: Vec<String> = r
+                .windows
+                .iter()
+                .map(|w| format!("{}/{}", w.name, w.panes.iter().map(|p| p.id.to_string()).collect::<Vec<_>>().join(",")))
+                .collect();
+            format!("{name}: {}", wins.join(" "))
+        })
+        .collect();
+    (matched, rows)
+}
+
+#[test]
+fn the_tree_keeps_the_matching_panes_of_every_session() {
+    assert_eq!(tree(&["Needle"]), (true, vec!["find: alpha/1".to_string(), "side: delta/5".to_string()]));
+    assert_eq!(tree(&["otherpane"]), (true, vec!["find: Beta/4".to_string()]), "only the pane that matches");
+    assert_eq!(tree(&["-N", "Beta"]), (true, vec!["find: Beta/3,4".to_string()]), "a name matches for every pane");
+}
+
+#[test]
+fn the_tree_stays_whole_when_nothing_matches() {
+    let whole = vec!["find: alpha/1 my logs/2 Beta/3,4".to_string(), "side: delta/5".to_string()];
+    assert_eq!(tree(&["nowhere"]), (false, whole.clone()));
+    assert_eq!(tree(&["-r", "("]), (false, whole), "not a regular expression");
+}
+
+#[test]
+fn the_pattern_reaches_the_client_and_every_server_unchanged() {
+    for pattern in ["my logs", r"C:\Users\x\", r#"a "b" 'c'"#, "x; y \\;", "a;", "#{pane_id} %% %1", "\u{4e2d}", "-M", "a\nb"] {
+        let find = FindWindow::parse(&["-Ci", "--", pattern]).unwrap();
+        let line = crate::choose_tree::find_directive_line(&find);
+        assert!(!line.contains('\n'));
+        assert_eq!(crate::choose_tree::directive_find(&line).as_ref(), Some(&find), "{line}");
+        let (kind, template, format, expand) = crate::choose_tree::parse_directive_opts(&line).unwrap();
+        assert_eq!((kind, template, format, expand), (crate::choose_tree::ChooserKind::Tree, None, None, true));
+
+        let request = crate::client::tree_rows_request(None, Some(&find));
+        assert_eq!(request.matches('\n').count(), 1);
+        let words = crate::commands::parse_command_line(request.trim_end());
+        assert_eq!(words.len(), 5, "{request}");
+        assert_eq!(words[3], "-M");
+        assert_eq!(serde_json::from_str::<FindWindow>(&words[4]).unwrap(), find, "{request}");
+    }
+}
+
+#[test]
+fn choose_tree_directives_carry_no_find() {
+    for line in ["CHOOSE-TREE", "CHOOSE-TREE \"kill-window\"", "CHOOSE-TREE {\"expand\":true}", "CHOOSE-SESSION"] {
+        assert!(crate::choose_tree::directive_find(line).is_none(), "{line}");
+    }
+}
+
+#[test]
+fn run_inside_a_server_it_opens_the_tree_on_the_client() {
+    // A hook, a menu or a copy mode binding.
+    let client = 0xF14D_0001;
+    let rx = crate::types::register_directive_capture(client);
+    let mut app = app();
+    app.control_port = Some(1);
+    app.latest_client_id = Some(client);
+    crate::commands::execute_command_string(&mut app, "find-window -N 'my logs'").unwrap();
+    let line = rx.try_recv();
+    crate::types::remove_directive_channel(client);
+    let find = crate::choose_tree::directive_find(&line.expect("a directive")).expect("a find-window");
+    assert_eq!(find, FindWindow::parse(&["-N", "my logs"]).unwrap());
+    assert!(matches!(app.mode, crate::types::Mode::Passthrough));
+}

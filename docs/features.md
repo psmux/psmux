@@ -81,7 +81,7 @@ See [keybindings.md](keybindings.md) for the full copy mode key reference.
 - `send-keys`, `capture-pane`, `pipe-pane` for CI/CD and DevOps workflows
 - `display-popup` for floating popup windows with custom commands
 - `display-menu` for interactive context menus
-- `choose-tree` for interactive session/window/pane selection
+- `choose-tree` for interactive session/window/pane selection, and `find-window` for the same tree filtered to a pattern
 - `choose-buffer` and `choose-client` for interactive buffer and client picking
 - `if-shell` and `run-shell` for conditional config logic
 - **30 event hooks** : `after-new-window`, `after-split-window`, `client-attached`, `pane-died`, `pane-focus-in`, `window-linked`, and more. Note that `set-hook` accepts any name without validating it, so a typo silently never fires

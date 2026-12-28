@@ -268,7 +268,8 @@ psmux join-pane -v -s :3        # Join top/bottom
 # Move a pane (same as join-pane)
 psmux move-pane -s %5 -t %3
 
-# Find a window by name or content
+# List the windows whose name, title or visible text matches
+# (at the command prompt, find-window opens the window tree on the matches)
 psmux find-window "search term"
 ```
 

@@ -889,9 +889,10 @@ fn dispatch_request(
                 // copied from server/mod.rs run_server (line 4396 at 86a78100)
                 CtrlReq::ListWindowsFormat(resp, fmt) => { helpers::propagate_osc_titles(&mut app); let text = format_list_windows(&app, &fmt); let _ = resp.send(text); }
                 // copied from server/mod.rs run_server (line 4397 at 86a78100)
-                CtrlReq::ListTree(fmt, resp) => {
+                CtrlReq::ListTree(fmt, find, resp) => {
+                    if find.is_some() && helpers::propagate_osc_titles(&mut app) { state_dirty = true; }
                     let json = match fmt.as_deref() {
-                        Some(fmt) => crate::util::list_tree_rows_json(&app, fmt)?,
+                        Some(fmt) => crate::util::list_tree_rows_json(&app, fmt, find.as_ref())?,
                         None => list_tree_json(&app)?,
                     };
                     let _ = resp.send(json);

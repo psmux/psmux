@@ -151,6 +151,28 @@ struct DirectiveOpts {
     /// Plain `choose-tree` (no -s, no -w): every window opens expanded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     expand: bool,
+    /// find-window: only the panes it matches are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    find: Option<crate::find_window::FindWindow>,
+}
+
+/// The line that opens the tree find-window opens: every window expanded, as
+/// tmux's WINDOW_TREE_PANE tree, and filtered to the panes `find` matches. A
+/// client that predates the filter opens the whole tree.
+pub fn find_directive_line(find: &crate::find_window::FindWindow) -> String {
+    let opts = DirectiveOpts { template: None, format: None, expand: true, find: Some(find.clone()) };
+    format!(
+        "{} {}",
+        ChooserKind::Tree.directive(),
+        serde_json::to_string(&opts).unwrap_or_else(|_| "{}".to_string())
+    )
+}
+
+/// The find-window a directive line carries, the reverse of
+/// [`find_directive_line`].
+pub fn directive_find(line: &str) -> Option<crate::find_window::FindWindow> {
+    let json = line.strip_prefix(ChooserKind::Tree.directive())?.strip_prefix(' ')?;
+    serde_json::from_str::<DirectiveOpts>(json).ok()?.find
 }
 
 /// [`directive_line`] carrying the `-F` row format too. Without a format the
@@ -168,6 +190,7 @@ pub fn directive_line_opts(kind: ChooserKind, template: Option<&str>, format: Op
             template: template.map(str::to_string),
             format: format.map(str::to_string),
             expand,
+            find: None,
         };
         return format!(
             "{} {}",

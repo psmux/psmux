@@ -1497,13 +1497,22 @@ pub fn format_action(action: &Action) -> String {
 /// `expand` opens every window expanded, as a plain `choose-tree` (no -s,
 /// no -w) does in tmux (see choose_tree::chooser_expands_windows).
 pub fn open_client_chooser(app: &AppState, kind: crate::choose_tree::ChooserKind, template: Option<&str>, format: Option<&str>, expand: bool) {
-    let directive = crate::choose_tree::directive_line_opts(kind, template, format, expand);
+    send_chooser_directive(app, &crate::choose_tree::directive_line_opts(kind, template, format, expand));
+}
+
+/// Open the window tree filtered to what `find` matches, on the client
+/// [`open_client_chooser`] would pick.
+fn open_client_find_tree(app: &AppState, find: &crate::find_window::FindWindow) {
+    send_chooser_directive(app, &crate::choose_tree::find_directive_line(find));
+}
+
+fn send_chooser_directive(app: &AppState, directive: &str) {
     if let Some(cid) = app.latest_client_id {
-        if crate::types::send_directive_to_client(cid, &directive) {
+        if crate::types::send_directive_to_client(cid, directive) {
             return;
         }
     }
-    crate::types::send_directive_to_all_clients(&directive);
+    crate::types::send_directive_to_all_clients(directive);
 }
 
 /// Parse a command line string, respecting quoted arguments
@@ -4687,17 +4696,15 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
             // Local wait-for is a no-op (requires server coordination)
         }
         "find-window" | "findw" => {
-            if let Some(port) = app.control_port {
-                let _ = send_control_to_port(port, &format!("{}\n", cmd), &app.session_key);
-            } else {
-                match crate::find_window::FindWindow::parse(&parts[1..]) {
-                    Ok(find) => {
-                        let mut output = find.listing(app);
-                        if output.is_empty() { output.push_str(&format!("(no windows matching '{}')\n", find.pattern)); }
-                        show_output_popup(app, "find-window", output);
-                    }
-                    Err(e) => app.status_message = Some((crate::server::helpers::status_line_error(&format!("command find-window: {}", e)), std::time::Instant::now(), None)),
+            match crate::find_window::FindWindow::parse(&parts[1..]) {
+                // The tree is the client's, as choose-tree's is.
+                Ok(find) if app.control_port.is_some() => open_client_find_tree(app, &find),
+                Ok(find) => {
+                    let mut output = find.listing(app);
+                    if output.is_empty() { output.push_str(&format!("(no windows matching '{}')\n", find.pattern)); }
+                    show_output_popup(app, "find-window", output);
                 }
+                Err(e) => app.status_message = Some((crate::server::helpers::status_line_error(&format!("command find-window: {}", e)), std::time::Instant::now(), None)),
             }
         }
         "move-window" | "movew" => {
