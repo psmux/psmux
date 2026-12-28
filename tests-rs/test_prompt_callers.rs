@@ -21,12 +21,6 @@ const LOWER_LAYER: &[&str] = &[
     "search_history_step(",
 ];
 
-/// The one caller left outside prompt.rs: the server's fallback command
-/// prompt (`Mode::CommandPrompt`, edited by `command_prompt_edit` in
-/// input.rs), which no client draws and only `input::handle_key` reaches.
-/// (file, function, first argument).
-const NOT_MOVED: &[(&str, &str, &str)] = &[("src/input.rs", "prompt_edit(", "input")];
-
 /// Every `.rs` file under `src`, by its path from the crate root.
 fn sources() -> Vec<(String, String)> {
     fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
@@ -76,27 +70,48 @@ fn calls(src: &str) -> Vec<(usize, &'static str, String)> {
 #[test]
 fn the_lower_layer_is_called_from_prompt_rs_alone() {
     let mut found = Vec::new();
+    let mut own = 0;
     for (name, src) in sources() {
+        let calls = calls(&src);
         if name == "src/prompt.rs" {
+            own = calls.len();
             continue;
         }
-        for (line, function, first) in calls(&src) {
+        for (line, function, first) in calls {
             found.push((name.clone(), line, function, first));
         }
     }
-    // Self-check: the fallback command prompt still calls the lower layer,
-    // so a scan that does not find it has stopped reading the calls, and
-    // would pass while guarding nothing.
-    let not_moved = |(name, _, function, first): &(String, usize, &str, String)| {
-        NOT_MOVED.iter().any(|(n, f, a)| n == name && f == function && a == first)
-    };
-    assert_eq!(
-        found.iter().filter(|c| not_moved(c)).count(),
-        NOT_MOVED.len(),
-        "the scan no longer finds the calls it knows of in {found:?}, and has stopped guarding anything"
-    );
-    let strays: Vec<_> = found.into_iter().filter(|c| !not_moved(c)).collect();
-    assert!(strays.is_empty(), "these edit a prompt's text outside crate::prompt::Prompt: {strays:?}");
+    // Self-check: prompt.rs calls its own lower layer, so a scan that finds
+    // nothing there has stopped reading the calls, and would pass while
+    // guarding nothing.
+    assert!(own > 0, "the scan finds no call in src/prompt.rs, and has stopped guarding anything");
+    assert!(found.is_empty(), "these edit a prompt's text outside crate::prompt::Prompt: {found:?}");
+}
+
+#[test]
+fn the_server_keeps_no_prompt_of_its_own() {
+    // `command-prompt` with no client attached opened `Mode::CommandPrompt`,
+    // and a bare `rename-window` from a key table the server runs opened
+    // `Mode::RenamePrompt`: prompts no client drew and only the test only
+    // `input::handle_key` edited, with the command prompt's vi mode and
+    // history walk in `command_vi_normal` and `command_history_idx`.
+    // `RenameSessionPrompt` and `WindowIndexPrompt` were opened by
+    // `handle_key` alone. tmux refuses the first (`no current client`) and
+    // has no bare `rename-window` (it needs a name).
+    let types = include_str!("../src/types.rs");
+    for gone in [
+        "CommandPrompt { input",
+        "RenamePrompt { input",
+        "RenameSessionPrompt",
+        "WindowIndexPrompt",
+        "command_vi_normal",
+        "command_history_idx",
+        "pub prompt_saved",
+    ] {
+        assert!(!types.contains(gone), "{gone} is back");
+    }
+    let commands = include_str!("../src/commands.rs");
+    assert!(!commands.contains("fn execute_command_prompt"), "execute_command_prompt is back");
 }
 
 #[test]

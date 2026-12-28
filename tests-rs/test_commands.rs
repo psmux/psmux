@@ -117,8 +117,7 @@ fn mock_app_with_window() -> AppState {
 #[test]
 fn test_list_windows_command_prompt_sets_popup() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "list-windows".to_string(), cursor: 12 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "list-windows").unwrap();
     match &app.mode {
         Mode::PopupMode { command, output, .. } => {
             assert_eq!(command, "list-windows");
@@ -131,8 +130,7 @@ fn test_list_windows_command_prompt_sets_popup() {
 #[test]
 fn test_list_panes_command_prompt_sets_popup() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "list-panes".to_string(), cursor: 10 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "list-panes").unwrap();
     match &app.mode {
         Mode::PopupMode { command, .. } => {
             assert_eq!(command, "list-panes");
@@ -145,8 +143,7 @@ fn test_list_panes_command_prompt_sets_popup() {
 fn test_list_clients_command_prompt_sets_popup() {
     let mut app = mock_app_with_window();
     app.register_client(1, false);
-    app.mode = Mode::CommandPrompt { input: "list-clients".to_string(), cursor: 12 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "list-clients").unwrap();
     match &app.mode {
         Mode::PopupMode { command, output, .. } => {
             assert_eq!(command, "list-clients");
@@ -159,8 +156,7 @@ fn test_list_clients_command_prompt_sets_popup() {
 #[test]
 fn test_list_commands_command_prompt_sets_popup() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "list-commands".to_string(), cursor: 13 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "list-commands").unwrap();
     match &app.mode {
         Mode::PopupMode { command, output, .. } => {
             assert_eq!(command, "list-commands");
@@ -173,8 +169,7 @@ fn test_list_commands_command_prompt_sets_popup() {
 #[test]
 fn test_show_hooks_command_prompt_sets_popup() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "show-hooks".to_string(), cursor: 10 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "show-hooks").unwrap();
     match &app.mode {
         Mode::PopupMode { command, output, .. } => {
             assert_eq!(command, "show-hooks");
@@ -187,8 +182,7 @@ fn test_show_hooks_command_prompt_sets_popup() {
 #[test]
 fn test_list_panes_alias_lsp_command_prompt() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "lsp".to_string(), cursor: 3 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "lsp").unwrap();
     match &app.mode {
         Mode::PopupMode { command, .. } => {
             assert_eq!(command, "list-panes");
@@ -200,8 +194,7 @@ fn test_list_panes_alias_lsp_command_prompt() {
 #[test]
 fn test_list_windows_alias_lsw_command_prompt() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "lsw".to_string(), cursor: 3 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "lsw").unwrap();
     match &app.mode {
         Mode::PopupMode { command, .. } => {
             assert_eq!(command, "list-windows");
@@ -228,7 +221,6 @@ fn test_popup_dimensions_reasonable() {
 #[test]
 fn test_command_prompt_unknown_cmd_stays_passthrough() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt { input: "some-unknown-cmd".to_string(), cursor: 16 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "some-unknown-cmd").unwrap();
     assert!(matches!(app.mode, Mode::Passthrough), "unknown command should leave mode as Passthrough");
 }

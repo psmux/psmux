@@ -8,7 +8,7 @@
 // mode (cmd-command-prompt.c:186, :238).
 //
 // psmux's server `command-prompt` arm replaced the copy mode in `app.mode`
-// with `Mode::CommandPrompt`, which no client draws, so a binding copied from
+// with a prompt of the server's own, which no client drew, so a binding copied from
 // `list-keys -T copy-mode-vi` replaced a working built in with a dead key.
 //
 // Driven through the same dispatchers the live server uses, over a stub PTY
@@ -445,6 +445,22 @@ fn initial_text_is_format_expanded() {
     assert_eq!(status(&app), "w w");
 }
 
+#[test]
+fn a_bare_rename_window_binding_opens_tmux_s_rename_prompt() {
+    // A bare `rename-window` is psmux's prefix `,`. From a copy mode key it
+    // opened the server's own rename prompt, which no client drew, and copy
+    // mode went. It is tmux's `,` now (key-bindings.c:402 at tag 3.8a):
+    // copy mode's prompt, on the window's name, and copy mode stays.
+    let mut app = copy_app(&["bind -T copy-mode-vi R rename-window"]);
+    crate::input::send_text_to_active(&mut app, "R").unwrap();
+    assert!(is_prompt(&app), "copy mode's prompt is open");
+    assert_eq!(status(&app), "(rename-window) w");
+    type_chars(&mut app, "2");
+    enter(&mut app);
+    assert_eq!(app.windows[0].name, "w2");
+    assert!(matches!(app.mode, Mode::CopyMode));
+}
+
 // ───────────────────────── what must not change ─────────────────────────
 
 #[test]
@@ -473,7 +489,8 @@ fn command_prompt_outside_copy_mode_is_unchanged() {
     let mut app = copy_app(&[]);
     app.mode = Mode::Passthrough;
     crate::commands::execute_command_string(&mut app, "command-prompt -I abc").unwrap();
-    assert!(matches!(app.mode, Mode::CommandPrompt { .. }));
+    // No client is attached here: tmux's `no current client`, no prompt.
+    assert!(matches!(app.mode, Mode::Passthrough));
 }
 
 #[test]

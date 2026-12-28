@@ -1814,10 +1814,7 @@ pub struct WaitChannel {
 pub enum Mode {
     Passthrough,
     Prefix { armed_at: Instant },
-    CommandPrompt { input: String, cursor: usize },
     WindowChooser { selected: usize, tree: Vec<crate::session::TreeEntry> },
-    RenamePrompt { input: String },
-    RenameSessionPrompt { input: String },
     CopyMode,
     PaneChooser { opened_at: Instant },
     /// Interactive menu mode
@@ -1867,8 +1864,6 @@ pub enum Mode {
     ClockMode,
     /// Interactive buffer chooser (prefix =)
     BufferChooser { selected: usize },
-    /// Window index prompt (prefix ') — jump to window by number
-    WindowIndexPrompt { input: String },
     /// Interactive option editor (tmux 3.2+ customize-mode)
     CustomizeMode {
         options: Vec<(String, String, String)>,
@@ -2252,12 +2247,6 @@ pub struct AppState {
     /// The pane `data_version` the snapshot was last re-cloned at, so the
     /// automatic refresh only rebuilds it when the pane printed something.
     pub copy_refresh_version: u64,
-    /// What C-w last cut at the server's fallback command prompt
-    /// (`Mode::CommandPrompt`), for C-y to insert again. tmux keeps it as
-    /// `prompt_saved` (status.c:1583) and drops it when the prompt closes
-    /// (status.c:764), so it is cleared whenever that prompt opens. The other
-    /// prompts keep their own in their `crate::prompt::Prompt`.
-    pub prompt_saved: Option<String>,
     /// Earlier copy-mode searches, oldest first, for Up and Down in the search
     /// prompt (tmux's per type prompt history, prompt.c `prompt_up_history`).
     pub copy_search_history: Vec<String>,
@@ -2553,10 +2542,6 @@ pub struct AppState {
     pub visual_bell: bool,
     /// Command prompt history
     pub command_history: Vec<String>,
-    /// Command prompt history index (for up/down navigation)
-    pub command_history_idx: usize,
-    /// Whether the command prompt vi mode is in normal (true) vs insert (false)
-    pub command_vi_normal: bool,
     /// status-interval: seconds between status-line refreshes (default 15)
     pub status_interval: u64,
     /// Last time the status-interval hook was fired
@@ -3890,7 +3875,6 @@ impl AppState {
             copy_last_col: (0, 0),
             copy_refresh_live: false,
             copy_refresh_version: 0,
-            prompt_saved: None,
             copy_search_history: Vec::new(),
             copy_goto_history: Vec::new(),
             copy_search_marks: false,
@@ -4015,8 +3999,6 @@ impl AppState {
             bell_action: "any".to_string(),
             visual_bell: false,
             command_history: Vec::new(),
-            command_history_idx: 0,
-            command_vi_normal: false,
             status_interval: 15,
             last_status_interval_fire: std::time::Instant::now(),
             format_shell_cache: std::sync::Mutex::new(std::collections::HashMap::new()),

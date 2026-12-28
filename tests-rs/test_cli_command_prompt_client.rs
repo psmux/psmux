@@ -246,14 +246,49 @@ fn the_in_process_route_asks_the_client() {
     crate::commands::execute_command_string(&mut app, "command-prompt -p hk \"rename-window %%\"").unwrap();
     let req = app.prompt_request.clone().expect("the client is asked");
     assert_eq!(req.prompts, vec![(Some("hk".into()), String::new())]);
-    assert!(!matches!(app.mode, crate::types::Mode::CommandPrompt { .. }), "no prompt in the server");
+    assert!(matches!(app.mode, crate::types::Mode::Passthrough), "no prompt in the server");
 }
 
 #[test]
-fn with_nobody_attached_the_server_prompt_stays() {
+fn with_nobody_attached_it_is_no_current_client() {
+    // tmux finds the target client first (cmd-queue.c:646 at tag 3.8a) and
+    // fails with `no current client` (cmd-find.c:1302). The server opened a
+    // prompt of its own here, which no client drew and no key reached.
     let mut app = app_with_clients(&[]);
     crate::commands::execute_command_string(&mut app, "command-prompt -I abc").unwrap();
-    assert!(matches!(app.mode, crate::types::Mode::CommandPrompt { ref input, .. } if input == "abc"));
+    assert!(matches!(app.mode, crate::types::Mode::Passthrough), "no prompt in the server");
+    assert!(app.prompt_request.is_none());
+    assert_eq!(app.status_message.as_ref().map(|(m, ..)| m.as_str()), Some("no current client"));
+}
+
+#[test]
+fn with_nobody_attached_the_focused_pane_keeps_its_clock() {
+    // The server's prompt took the mode slot, so a clock parked on the pane
+    // the focus moved to was not handed back to it.
+    let mut app = app_with_clients(&[]);
+    app.mode = crate::types::Mode::ClockMode;
+    crate::commands::execute_command_string(&mut app, "command-prompt").unwrap();
+    assert!(matches!(app.mode, crate::types::Mode::ClockMode), "the clock is still the pane's mode");
+}
+
+#[test]
+fn a_bare_rename_window_asks_the_client_for_tmux_s_rename_prompt() {
+    // psmux's prefix `,` is a bare `rename-window`. Run by the server it
+    // opened a rename prompt of the server's own, which no client drew; it is
+    // tmux's `,` now (key-bindings.c:402 at tag 3.8a).
+    let mut app = app_with_clients(&[100]);
+    crate::commands::execute_action(&mut app, &crate::types::Action::RenameWindow).unwrap();
+    let req = app.prompt_request.clone().expect("the client is asked");
+    assert_eq!(req.template.as_deref(), Some("rename-window -- '%%'"));
+    assert!(matches!(app.mode, crate::types::Mode::Passthrough), "no prompt in the server");
+}
+
+#[test]
+fn a_bare_rename_window_with_nobody_attached_is_no_current_client() {
+    let mut app = app_with_clients(&[]);
+    crate::commands::execute_action(&mut app, &crate::types::Action::RenameWindow).unwrap();
+    assert!(matches!(app.mode, crate::types::Mode::Passthrough), "no prompt in the server");
+    assert_eq!(app.status_message.as_ref().map(|(m, ..)| m.as_str()), Some("no current client"));
 }
 
 // ───────────────────────── substitution, as tmux ─────────────────────────

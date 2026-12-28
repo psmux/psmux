@@ -2439,7 +2439,6 @@ fn dispatch_request(
                 }
                 CtrlReq::ClearPromptHistory => {
                     app.command_history.clear();
-                    app.command_history_idx = 0;
                 }
                 CtrlReq::ShowPromptHistory(persistent) => {
                     if persistent {

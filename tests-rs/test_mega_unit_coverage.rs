@@ -510,22 +510,14 @@ fn issue71_kill_window_dispatches() {
 #[test]
 fn command_prompt_set_option() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt {
-        input: "set-option -g escape-time 42".to_string(),
-        cursor: 0,
-    };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "set-option -g escape-time 42").unwrap();
     assert_eq!(app.escape_time_ms, 42, "Command prompt should execute set-option");
 }
 
 #[test]
 fn command_prompt_rename_session() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt {
-        input: "rename-session prompt_renamed".to_string(),
-        cursor: 0,
-    };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "rename-session prompt_renamed").unwrap();
     assert_eq!(app.session_name, "prompt_renamed", "Command prompt rename-session");
 }
 
@@ -533,22 +525,14 @@ fn command_prompt_rename_session() {
 fn command_prompt_list_windows() {
     let mut app = mock_app_with_windows(&["w0", "w1"]);
     app.active_idx = 0;
-    app.mode = Mode::CommandPrompt {
-        input: "list-windows".to_string(),
-        cursor: 0,
-    };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "list-windows").unwrap();
     // Should produce popup or mode change, not crash
 }
 
 #[test]
 fn command_prompt_chained_commands() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt {
-        input: r#"set-option -g @chain1 v1 \; set-option -g @chain2 v2"#.to_string(),
-        cursor: 0,
-    };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, r#"set-option -g @chain1 v1 \; set-option -g @chain2 v2"#).unwrap();
     assert_eq!(
         app.global_session_user_options.get("@chain1").map(|s| s.as_str()),
         Some("v1"),

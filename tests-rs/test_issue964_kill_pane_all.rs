@@ -420,8 +420,7 @@ fn in_server_route_keeps_a_focused_float() {
 #[test]
 fn command_prompt_reads_the_target() {
     let mut app = two_windows();
-    app.mode = Mode::CommandPrompt { input: "kill-pane -a -t %5".to_string(), cursor: 0 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "kill-pane -a -t %5").unwrap();
     assert_eq!(ids(&app, 1), vec![5], "window 1 keeps %5");
     assert_eq!(ids(&app, 0), vec![1, 2, 3], "the current window is not touched");
 }
@@ -431,8 +430,7 @@ fn command_prompt_keeps_a_focused_float() {
     let mut app = two_windows();
     app.windows[0].floating = vec![make_float(8), make_float(9)];
     app.windows[0].floating_focus = Some(1);
-    app.mode = Mode::CommandPrompt { input: "kill-pane -a".to_string(), cursor: 0 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "kill-pane -a").unwrap();
     let floats: Vec<usize> = app.windows[0].floating.iter().map(|f| f.id).collect();
     assert_eq!(floats, vec![9], "the focused float survives");
 }
@@ -585,15 +583,13 @@ fn f_without_a_is_an_error_and_kills_nothing() {
 #[test]
 fn command_prompt_a_with_a_filter() {
     let mut app = two_windows();
-    app.mode = Mode::CommandPrompt { input: "kill-pane -a -f '#{==:#{pane_id},%1}'".to_string(), cursor: 0 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "kill-pane -a -f '#{==:#{pane_id},%1}'").unwrap();
     assert_eq!(ids(&app, 0), vec![2, 3]);
 }
 
 #[test]
 fn command_prompt_f_without_a_kills_nothing() {
     let mut app = two_windows();
-    app.mode = Mode::CommandPrompt { input: "kill-pane -f 1".to_string(), cursor: 0 };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "kill-pane -f 1").unwrap();
     assert_eq!(ids(&app, 0), vec![1, 2, 3]);
 }

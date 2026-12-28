@@ -211,11 +211,7 @@ fn fire_hooks_only_fires_named_event() {
 #[test]
 fn set_hook_from_command_prompt() {
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt {
-        input: "set-hook pane-died \"set -g @prompt-hook yes\"".to_string(),
-        cursor: 0,
-    };
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "set-hook pane-died \"set -g @prompt-hook yes\"").unwrap();
     assert!(app.hooks.contains_key("pane-died"),
         "set-hook from command prompt should register the hook");
 }

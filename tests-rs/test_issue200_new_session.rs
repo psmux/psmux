@@ -135,12 +135,7 @@ fn new_session_from_command_prompt_dispatches() {
     // Verify that the command prompt dispatches new-session to execute_command_string
     // (it falls through the default _ arm) and doesn't get blocked before that
     let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt {
-        input: "new-session -s dispatch_test".to_string(),
-        cursor: 0,
-    };
-
-    execute_command_prompt(&mut app).unwrap();
+    execute_command_string(&mut app, "new-session -s dispatch_test").unwrap();
 
     // After command prompt execution, mode should not be a popup with blocking msg
     assert!(

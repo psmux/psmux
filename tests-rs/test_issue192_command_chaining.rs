@@ -102,25 +102,6 @@ fn execute_command_string_chained_rename_then_option() {
         "Second chained command (set-option) should have executed");
 }
 
-// ─── execute_command_prompt chaining tests ──────────────────────────────────
-
-#[test]
-fn execute_command_prompt_chained_commands() {
-    // The command prompt should also split on \;
-    let mut app = mock_app_with_window();
-    app.mode = Mode::CommandPrompt {
-        input: r#"set-option status-style "bg=blue" \; set-option status-left "PROMPT""#.to_string(),
-        cursor: 0,
-    };
-
-    execute_command_prompt(&mut app).unwrap();
-
-    assert_eq!(app.status_style, "bg=blue",
-        "First chained command from prompt should execute");
-    assert_eq!(app.status_left, "PROMPT",
-        "Second chained command from prompt should execute");
-}
-
 // ─── select-pane inside a chain ─────────────────────────────────────────────
 // A select-pane that has nothing to do on this route (a title, an input flag,
 // a target the one-shot path resolves) returns early from its own command; the

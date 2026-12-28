@@ -71,17 +71,6 @@ fn popup_output(app: &AppState) -> String {
     }
 }
 
-fn is_command_prompt(app: &AppState) -> bool {
-    matches!(&app.mode, Mode::CommandPrompt { .. })
-}
-
-fn prompt_input(app: &AppState) -> String {
-    match &app.mode {
-        Mode::CommandPrompt { input, .. } => input.clone(),
-        _ => String::new(),
-    }
-}
-
 fn status_msg(app: &AppState) -> String {
     app.status_message.as_ref().map(|(s, _, _)| s.clone()).unwrap_or_default()
 }
@@ -1346,19 +1335,13 @@ fn respawn_pane_no_flags() {
 // ═════════════════════════════════════════════════════════════════════════════
 
 #[test]
-fn command_prompt_no_flags() {
-    let mut app = mock_app_with_window();
-    execute_command_string(&mut app, "command-prompt").unwrap();
-    assert!(is_command_prompt(&app), "command-prompt should enter CommandPrompt mode");
-}
-
-#[test]
 fn command_prompt_flag_I_initial() {
     let mut app = mock_app_with_window();
+    app.register_client(1, false);
     execute_command_string(&mut app, r#"command-prompt -I "split-window""#).unwrap();
-    assert!(is_command_prompt(&app));
-    let input = prompt_input(&app);
-    assert!(input.contains("split-window"), "-I flag: should pre-fill prompt");
+    let req = app.prompt_request.clone().expect("the attached client is asked");
+    assert_eq!(req.prompts.len(), 1);
+    assert!(req.prompts[0].1.contains("split-window"), "-I flag: should pre-fill prompt");
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

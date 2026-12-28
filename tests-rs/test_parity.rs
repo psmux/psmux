@@ -410,7 +410,6 @@ fn option_catalog_default_for_remain_on_exit() {
 fn prompt_history_initially_empty() {
     let app = mock_app();
     assert!(app.command_history.is_empty());
-    assert_eq!(app.command_history_idx, 0);
 }
 
 #[test]
@@ -421,28 +420,6 @@ fn prompt_history_add_entries() {
     assert_eq!(app.command_history.len(), 2);
     assert_eq!(app.command_history[0], "split-window");
     assert_eq!(app.command_history[1], "new-window");
-}
-
-#[test]
-fn prompt_history_index_navigation() {
-    let mut app = mock_app();
-    app.command_history.push("cmd1".to_string());
-    app.command_history.push("cmd2".to_string());
-    app.command_history.push("cmd3".to_string());
-    // Simulate navigating up (towards older entries)
-    app.command_history_idx = app.command_history.len();
-    // Go up once
-    app.command_history_idx -= 1;
-    assert_eq!(app.command_history[app.command_history_idx], "cmd3");
-    // Go up again
-    app.command_history_idx -= 1;
-    assert_eq!(app.command_history[app.command_history_idx], "cmd2");
-    // Go up again
-    app.command_history_idx -= 1;
-    assert_eq!(app.command_history[app.command_history_idx], "cmd1");
-    // Go down
-    app.command_history_idx += 1;
-    assert_eq!(app.command_history[app.command_history_idx], "cmd2");
 }
 
 #[test]
@@ -458,12 +435,6 @@ fn prompt_history_capped_at_100() {
     // Oldest surviving entry should be command-50
     assert_eq!(app.command_history[0], "command-50");
     assert_eq!(app.command_history[99], "command-149");
-}
-
-#[test]
-fn prompt_history_vi_mode_default_insert() {
-    let app = mock_app();
-    assert!(!app.command_vi_normal, "command prompt should start in insert mode");
 }
 
 // ════════════════════════════════════════════════════════════════════════════
