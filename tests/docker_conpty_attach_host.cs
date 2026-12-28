@@ -75,6 +75,12 @@ class DockerConPtyAttachHost {
         return b;
     }
 
+    // Never keeps the writer out, see conpty_ctrlc_host.cs.
+    static string ReadShared(string path) {
+        using (var f = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+        using (var r = new System.IO.StreamReader(f)) return r.ReadToEnd();
+    }
+
     static void Main(string[] args) {
         if (args.Length < 6) {
             Console.Error.WriteLine("usage: <ctrlFile> <outFile> <logFile> <cols> <rows> <command...>");
@@ -155,7 +161,10 @@ class DockerConPtyAttachHost {
             Thread.Sleep(100);
             if (!System.IO.File.Exists(ctrlFile)) continue;
             string content;
-            try { content = System.IO.File.ReadAllText(ctrlFile); } catch { continue; }
+            try { content = ReadShared(ctrlFile); } catch { continue; }
+            // A line still being written waits for its end.
+            content = content.Substring(0, content.LastIndexOf('\n') + 1);
+            if (content.Length < lastLen) continue;
             if (content.Length == (int)lastLen) continue;
             string tail = content.Substring((int)lastLen);
             lastLen = content.Length;

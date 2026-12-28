@@ -50,6 +50,14 @@ class ConPtyHost {
     const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     static readonly IntPtr PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = new IntPtr(0x00020016);
 
+    // The suite may write at any moment. File.ReadAllText keeps writers out while
+    // it reads; an Add-Content that met it failed with "Stream was not readable"
+    // and kept its handle, and then nothing here could read the file again.
+    static string ReadShared(string path) {
+        using (var f = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+        using (var r = new System.IO.StreamReader(f)) return r.ReadToEnd();
+    }
+
     static void Main(string[] args) {
         string cmd = args.Length > 0 ? string.Join(" ", args) : "cmd.exe";
         string ctrlFile = Environment.GetEnvironmentVariable("TEMP") + "\\conpty_ctrl.txt";
@@ -101,7 +109,10 @@ class ConPtyHost {
             Thread.Sleep(100);
             if (!System.IO.File.Exists(ctrlFile)) continue;
             string content;
-            try { content = System.IO.File.ReadAllText(ctrlFile); } catch { continue; }
+            try { content = ReadShared(ctrlFile); } catch { continue; }
+            // A line still being written waits for its end.
+            content = content.Substring(0, content.LastIndexOf('\n') + 1);
+            if (content.Length < lastLen) continue;
             if (content.Length == (int)lastLen) continue;
             string tail = content.Substring((int)lastLen);
             lastLen = content.Length;
