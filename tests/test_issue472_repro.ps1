@@ -67,13 +67,14 @@ Write-Host "[TEST] After prefix C-a then C-l: ActivePane=$paneAfterPrefix (reset
 
 Write-Host "`n=== VERDICT ==="
 if ($paneAfterPrefix -ne $paneReset) {
-    Write-Host "BUG REPRODUCED: prefix+C-l MOVED the active pane ($paneReset -> $paneAfterPrefix)." -ForegroundColor Red
+    $bad = 1; Write-Host "[FAIL] BUG REPRODUCED: prefix+C-l MOVED the active pane ($paneReset -> $paneAfterPrefix)." -ForegroundColor Red
     Write-Host "  => The ROOT binding (select-pane -R) fired instead of the PREFIX binding." -ForegroundColor Red
 } else {
-    Write-Host "NOT REPRODUCED: prefix+C-l did NOT move the pane (stayed $paneAfterPrefix)." -ForegroundColor Green
+    $bad = 0; Write-Host "[PASS] NOT REPRODUCED: prefix+C-l did NOT move the pane (stayed $paneAfterPrefix)." -ForegroundColor Green
     Write-Host "  => The PREFIX binding fired correctly." -ForegroundColor Green
 }
 
 Cleanup
 try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}
 Remove-Item $conf -Force -EA SilentlyContinue
+exit $bad

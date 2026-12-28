@@ -12,6 +12,7 @@ function Add-Result {
         Pass     = if ($Pass) { "PASS" } else { "FAIL" }
         Output   = $Output
     }
+    Write-Host "  [$(if ($Pass) { 'PASS' } else { 'FAIL' })] $Name"
 }
 
 # Cleanup first
@@ -165,8 +166,8 @@ Write-Host "SESSION MANAGEMENT TEST RESULTS"
 Write-Host "=" * 70
 $results | Format-Table -Property Test, Pass, Name, ExitCode, Output -AutoSize -Wrap
 Write-Host ""
-$passCount = ($results | Where-Object { $_.Pass -eq "PASS" }).Count
-$failCount = ($results | Where-Object { $_.Pass -eq "FAIL" }).Count
+$passCount = @($results | Where-Object { $_.Pass -eq "PASS" }).Count
+$failCount = @($results | Where-Object { $_.Pass -eq "FAIL" }).Count
 Write-Host "TOTAL: $($results.Count) tests | PASSED: $passCount | FAILED: $failCount"
 if ($failCount -gt 0) {
     Write-Host ""
@@ -178,3 +179,4 @@ if ($failCount -gt 0) {
 
 # Final cleanup
 taskkill /f /im psmux.exe 2>$null
+exit $failCount

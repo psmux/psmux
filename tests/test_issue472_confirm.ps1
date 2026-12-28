@@ -1,5 +1,6 @@
 # Issue #472: Confirm prefix mode IS entered, isolating the bug to same-key root/prefix resolution
 $ErrorActionPreference = "Continue"
+$passed = 0; $failed = 0
 $PSMUX = (Get-Command psmux -EA Stop).Source
 $SESSION = "issue472_confirm"
 $psmuxDir = "$env:USERPROFILE\.psmux"
@@ -39,9 +40,9 @@ Start-Sleep -Seconds 2
 $winsAfter = (& $PSMUX display-message -t $SESSION -p '#{session_windows}' 2>&1).Trim()
 Write-Host "[CONTROL prefix+n] windows $winsBefore -> $winsAfter"
 if ([int]$winsAfter -gt [int]$winsBefore) {
-    Write-Host "  PROVEN: prefix mode IS entered (non-conflicting prefix binding fires)" -ForegroundColor Green
+    $passed++; Write-Host "  [PASS] PROVEN: prefix mode IS entered (non-conflicting prefix binding fires)" -ForegroundColor Green
 } else {
-    Write-Host "  Prefix mode NOT entered - test invalid" -ForegroundColor Red
+    $failed++; Write-Host "  [FAIL] Prefix mode NOT entered - test invalid" -ForegroundColor Red
 }
 
 # --- THE BUG: prefix + C-l (root conflict) ---
@@ -54,13 +55,15 @@ $paneReset = (& $PSMUX display-message -t $SESSION -p '#{pane_index}' 2>&1).Trim
 & $injectorExe $proc.Id "^a{SLEEP:400}^l"
 Start-Sleep -Seconds 1
 $paneAfter = (& $PSMUX display-message -t $SESSION -p '#{pane_index}' 2>&1).Trim()
-Write-Host "[BUG prefix+C-l] active pane $paneReset -> $paneAfter"
+Write-Host "[TEST prefix+C-l] active pane $paneReset -> $paneAfter"
 if ($paneAfter -ne $paneReset) {
-    Write-Host "  BUG CONFIRMED: root binding fired despite prefix mode working for other keys" -ForegroundColor Red
+    $failed++; Write-Host "  [FAIL] BUG CONFIRMED: root binding fired despite prefix mode working for other keys" -ForegroundColor Red
 } else {
-    Write-Host "  Prefix binding fired correctly" -ForegroundColor Green
+    $passed++; Write-Host "  [PASS] Prefix binding fired correctly" -ForegroundColor Green
 }
 
 Cleanup
 try { Stop-Process -Id $proc.Id -Force -EA SilentlyContinue } catch {}
 Remove-Item $conf -Force -EA SilentlyContinue
+Write-Host "Results: $passed passed, $failed failed"
+exit $failed
