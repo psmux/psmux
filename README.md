@@ -88,16 +88,27 @@ Download the latest `.zip` from [GitHub Releases](https://github.com/psmux/psmux
 ```powershell
 git clone https://github.com/psmux/psmux.git
 cd psmux
-cargo build --release
 ```
 
-Built binaries:
+#### MinGW-w64 (x64, no Visual Studio or Windows SDK)
 
-```text
-target\release\psmux.exe
-target\release\pmux.exe
-target\release\tmux.exe
+Use the `stable-x86_64-pc-windows-gnu` Rust toolchain and put MinGW-w64's
+`gcc`, `windres`, and `ar` on `PATH`. `windres` embeds the application
+icon and version info.
+
+```powershell
+cargo +stable-x86_64-pc-windows-gnu build --release
 ```
+
+#### MSVC
+
+Use Rust's Windows MSVC toolchain, Visual Studio Build Tools, and the Windows
+SDK. If the linker or `rc.exe` isn't found from PowerShell, run
+`cargo build --release` from a Visual Studio Developer PowerShell.
+
+Both builds produce `psmux.exe`, `pmux.exe`, and `tmux.exe` in `target\release`.
+LLVM is optional. To select it, set your target's compiler and linker defaults
+in your user Cargo config, not the project config.
 
 ### Docker (build environment)
 
