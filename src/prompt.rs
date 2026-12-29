@@ -13,10 +13,8 @@
 //! does.
 //!
 //! The lower layer below, [`prompt_edit`] and the key translations, is this
-//! module's own. The one caller left outside it is the server's fallback
-//! command prompt (`Mode::CommandPrompt`), which no client draws and only
-//! `input::handle_key` edits; tests-rs/test_prompt_callers.rs names it and
-//! fails on any other.
+//! module's own, and nothing outside it calls them;
+//! tests-rs/test_prompt_callers.rs fails on any caller outside it.
 
 use crossterm::event::{KeyCode, KeyModifiers};
 

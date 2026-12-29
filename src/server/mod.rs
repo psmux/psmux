@@ -9147,7 +9147,6 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 CtrlReq::ClearPromptHistory => {
                     app.command_history.clear();
-                    app.command_history_idx = 0;
                 }
                 CtrlReq::ShowPromptHistory(persistent) => {
                     if persistent {

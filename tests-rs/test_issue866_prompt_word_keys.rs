@@ -15,7 +15,7 @@
 use super::*;
 use crate::prompt::{prompt_edit, PromptEdit};
 use super::test_copy_mode_snapshot::app_with_pane;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyModifiers};
 
 /// tmux's default word-separators (options-table.c:1064 to :1072).
 const TMUX_SEPS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~";
@@ -248,23 +248,6 @@ fn a_prompt_opened_by_a_copy_mode_binding_moves_by_word() {
     }
     crate::input::send_key_to_active(&mut app, "M-b").unwrap();
     assert!(matches!(app.mode, Mode::CopyCommandPrompt(ref p) if p.prompt.back() == 1));
-}
-
-#[test]
-fn the_server_command_prompt_moves_by_word_and_does_not_type_alt_keys() {
-    let mut app = AppState::new("promptwords".to_string());
-    app.word_separators = TMUX_SEPS.to_string();
-    app.mode = Mode::CommandPrompt { input: LS.to_string(), cursor: LS.len() };
-    crate::input::handle_key(&mut app, KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT)).unwrap();
-    match &app.mode {
-        Mode::CommandPrompt { input, cursor } => assert_eq!((input.as_str(), *cursor), (LS, 8)),
-        _ => panic!("the prompt closed"),
-    }
-    crate::input::handle_key(&mut app, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)).unwrap();
-    match &app.mode {
-        Mode::CommandPrompt { input, .. } => assert_eq!(input, LS, "Alt+x is not typed"),
-        _ => panic!("the prompt closed"),
-    }
 }
 
 #[test]

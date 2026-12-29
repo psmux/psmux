@@ -8,7 +8,7 @@ use ratatui::prelude::*;
 use crate::types::{AppState, Mode, FocusDir, LayoutKind, Node, Pane};
 use crate::tree::{active_pane_mut, compute_rects, path_exists};
 use crate::pane::{create_window, split_active};
-use crate::commands::{execute_action, execute_command_prompt, execute_command_string};
+use crate::commands::{execute_action, execute_command_string};
 use crate::config::normalize_key_for_binding;
 use crate::copy_mode::{enter_copy_mode, exit_copy_mode, switch_with_copy_save, move_copy_cursor,
     scroll_copy_up, scroll_copy_down, paste_latest, yank_selection,
@@ -299,41 +299,6 @@ pub fn run_copy_mode_command_line(app: &mut AppState, cmd: &str) {
 ///
 /// Key-table lookups and `switch-client -T <table>` state below are test-only
 /// unless the same behavior exists in the live handlers.
-///
-/// One key at the server side command prompt, through the shared prompt
-/// editor (`crate::prompt::prompt_edit`). Every other prompt goes through a
-/// `crate::prompt::Prompt`; this fallback prompt, which no client draws, is
-/// the one caller of the lower layer left outside prompt.rs, and
-/// tests-rs/test_prompt_callers.rs names it.
-///
-/// The editor counts the cursor in characters from the END of the line, while
-/// this prompt keeps a byte index, so the two are converted around the call.
-/// The walk to the byte offset is the one the client's overlays do when they
-/// draw. Counting in characters is also what makes the prompt UTF-8 safe: the
-/// arms this replaces moved the byte index by one per character and then
-/// indexed the line with it, so a multi byte character left the index inside a
-/// character.
-fn command_prompt_edit(
-    input: &mut String,
-    cursor: &mut usize,
-    saved: &mut Option<String>,
-    separators: &str,
-    key: &str,
-    top_buffer: impl FnOnce() -> Option<String>,
-) -> crate::prompt::PromptEdit {
-    // Counted without slicing, because an index left inside a character by the
-    // old arms would panic on a slice.
-    let mut back = input.char_indices().filter(|(i, _)| *i >= *cursor).count();
-    let result = crate::prompt::prompt_edit(input, &mut back, saved, separators, key, top_buffer);
-    let total = input.chars().count();
-    let idx = total - back.min(total);
-    *cursor = input
-        .char_indices()
-        .nth(idx)
-        .map_or(input.len(), |(i, _)| i);
-    result
-}
-
 pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
     // Fold NUL onto C-Space up front, for the same reason as the client input
     // loop: the raw `is_prefix` tuple comparisons below must see C-Space when
@@ -501,17 +466,9 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                     app.mode = Mode::WindowChooser { selected, tree };
                     true
                 }
-                KeyCode::Char(',') => { app.mode = Mode::RenamePrompt { input: String::new() }; true }
-                KeyCode::Char('\'') => { app.mode = Mode::WindowIndexPrompt { input: String::new() }; true }
                 KeyCode::Char(' ') => { cycle_top_layout(app); true }
                 KeyCode::Char('[') => { enter_copy_mode(app); true }
                 KeyCode::Char(']') => { paste_latest(app)?; app.mode = Mode::Passthrough; true }
-                KeyCode::Char(':') => {
-                    app.command_vi_normal = false;
-                    app.prompt_saved = None;
-                    app.mode = Mode::CommandPrompt { input: String::new(), cursor: 0 };
-                    true
-                }
                 KeyCode::Char('q') => {
                     let win = &app.windows[app.active_idx];
                     let mut rects: Vec<(Vec<usize>, Rect)> = Vec::new();
@@ -591,11 +548,6 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                     };
                     true
                 }
-                // --- rename session ($) ---
-                KeyCode::Char('$') => {
-                    app.mode = Mode::RenameSessionPrompt { input: String::new() };
-                    true
-                }
                 // --- Meta+1..5 preset layouts (like tmux) ---
                 KeyCode::Char('1') if key.modifiers.contains(KeyModifiers::ALT) => {
                     let _ = apply_layout(app, "even-horizontal"); true
@@ -664,219 +616,6 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
             }
             Ok(false)
         }
-        Mode::CommandPrompt { .. } => {
-            let vi_mode = app.builtin_text_options.get("status-keys").map(|v| v.as_str()) == Some("vi");
-
-            // Vi normal mode handling
-            if vi_mode && app.command_vi_normal {
-                match key.code {
-                    KeyCode::Esc => { app.command_vi_normal = false; app.mode = Mode::Passthrough; }
-                    KeyCode::Enter => {
-                        if let Mode::CommandPrompt { input, .. } = &app.mode {
-                            if !input.is_empty() {
-                                let cmd = input.clone();
-                                app.command_history.push(cmd);
-                                if app.command_history.len() > 100 { app.command_history.remove(0); }
-                                app.command_history_idx = app.command_history.len();
-                            }
-                        }
-                        app.command_vi_normal = false;
-                        execute_command_prompt(app)?;
-                    }
-                    KeyCode::Char('h') | KeyCode::Left => {
-                        if let Mode::CommandPrompt { cursor, .. } = &mut app.mode {
-                            if *cursor > 0 { *cursor -= 1; }
-                        }
-                    }
-                    KeyCode::Char('l') | KeyCode::Right => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            if *cursor < input.len() { *cursor += 1; }
-                        }
-                    }
-                    KeyCode::Char('0') | KeyCode::Home => {
-                        if let Mode::CommandPrompt { cursor, .. } = &mut app.mode {
-                            *cursor = 0;
-                        }
-                    }
-                    KeyCode::Char('$') | KeyCode::End => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            *cursor = input.len();
-                        }
-                    }
-                    KeyCode::Char('b') => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            let mut pos = *cursor;
-                            while pos > 0 && input.as_bytes().get(pos - 1) == Some(&b' ') { pos -= 1; }
-                            while pos > 0 && input.as_bytes().get(pos - 1) != Some(&b' ') { pos -= 1; }
-                            *cursor = pos;
-                        }
-                    }
-                    KeyCode::Char('w') => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            let len = input.len();
-                            let mut pos = *cursor;
-                            while pos < len && input.as_bytes().get(pos) != Some(&b' ') { pos += 1; }
-                            while pos < len && input.as_bytes().get(pos) == Some(&b' ') { pos += 1; }
-                            *cursor = pos;
-                        }
-                    }
-                    KeyCode::Char('x') | KeyCode::Delete => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            if *cursor < input.len() { input.remove(*cursor); }
-                        }
-                    }
-                    KeyCode::Char('i') => { app.command_vi_normal = false; }
-                    KeyCode::Char('a') => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            if *cursor < input.len() { *cursor += 1; }
-                        }
-                        app.command_vi_normal = false;
-                    }
-                    KeyCode::Char('A') => {
-                        if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                            *cursor = input.len();
-                        }
-                        app.command_vi_normal = false;
-                    }
-                    KeyCode::Char('I') => {
-                        if let Mode::CommandPrompt { cursor, .. } = &mut app.mode {
-                            *cursor = 0;
-                        }
-                        app.command_vi_normal = false;
-                    }
-                    KeyCode::Up => {
-                        if app.command_history_idx > 0 {
-                            app.command_history_idx -= 1;
-                            let cmd = app.command_history[app.command_history_idx].clone();
-                            let len = cmd.len();
-                            if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                                *input = cmd;
-                                *cursor = len;
-                            }
-                        }
-                    }
-                    KeyCode::Down => {
-                        if app.command_history_idx < app.command_history.len() {
-                            app.command_history_idx += 1;
-                            let cmd = if app.command_history_idx < app.command_history.len() {
-                                app.command_history[app.command_history_idx].clone()
-                            } else {
-                                String::new()
-                            };
-                            let len = cmd.len();
-                            if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                                *input = cmd;
-                                *cursor = len;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                return Ok(false);
-            }
-
-            // Emacs mode / vi insert mode
-            match key.code {
-                KeyCode::Esc => {
-                    if vi_mode {
-                        app.command_vi_normal = true;
-                    } else {
-                        app.mode = Mode::Passthrough;
-                    }
-                }
-                KeyCode::Enter => {
-                    // Save to history before executing
-                    if let Mode::CommandPrompt { input, .. } = &app.mode {
-                        if !input.is_empty() {
-                            let cmd = input.clone();
-                            app.command_history.push(cmd);
-                            if app.command_history.len() > 100 { app.command_history.remove(0); }
-                            app.command_history_idx = app.command_history.len();
-                        }
-                    }
-                    execute_command_prompt(app)?;
-                }
-                // C-c and C-g cancel tmux's prompt the way Escape does
-                // (`status.c:1671` to `:1674`), and C-[ IS Escape. They used to
-                // be typed into the line as a bare letter, because the text arm
-                // below carried no Ctrl guard.
-                KeyCode::Char(c)
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !crate::prompt::is_altgr_char(c, key.modifiers)
-                        && matches!(c.to_ascii_lowercase(), 'c' | 'g' | '[') =>
-                {
-                    app.command_vi_normal = false;
-                    app.mode = Mode::Passthrough;
-                }
-                // Text at the cursor. The byte index moves by the WIDTH of the
-                // character: `*cursor += 1` left it inside a multi byte
-                // character, and the Backspace that followed indexed the line
-                // with it. AltGr is the exception to the Ctrl and Alt guard, as
-                // it is in the client's overlays: Windows reports AltGr as
-                // Ctrl+Alt, so `@` on a German layout arrives as Ctrl+Alt+@ and
-                // is text. Any other Alt key goes to the editor, where M-f and
-                // M-b move by word (status.c:1599, :1621).
-                KeyCode::Char(c)
-                    if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        || crate::prompt::is_altgr_char(c, key.modifiers) =>
-                {
-                    if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                        input.insert(*cursor, c);
-                        *cursor += c.len_utf8();
-                    }
-                }
-                // Every other key goes to the shared prompt editor, the one the
-                // copy mode prompts and the client's overlays use, by its tmux
-                // name. A key the editor has no use for stops here, which is
-                // what tmux's prompt does with the keys it does not know
-                // (`status.c:1704`).
-                _ => {
-                    let name = crate::config::format_key_binding(&(key.code, key.modifiers));
-                    let mut recall = None;
-                    if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                        let buffers = &app.paste_buffers;
-                        match command_prompt_edit(input, cursor, &mut app.prompt_saved, &app.word_separators, &name,
-                            || buffers.first().map(|b| b.data.clone())) {
-                            crate::prompt::PromptEdit::HistoryUp => recall = Some(true),
-                            crate::prompt::PromptEdit::HistoryDown => recall = Some(false),
-                            _ => {}
-                        }
-                    }
-                    // The history lives on `app`, so it is stepped outside the
-                    // borrow above, the way the copy mode search prompt does it.
-                    match recall {
-                        Some(true) => {
-                            if app.command_history_idx > 0 {
-                                app.command_history_idx -= 1;
-                                let cmd = app.command_history[app.command_history_idx].clone();
-                                let len = cmd.len();
-                                if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                                    *input = cmd;
-                                    *cursor = len;
-                                }
-                            }
-                        }
-                        Some(false) => {
-                            if app.command_history_idx < app.command_history.len() {
-                                app.command_history_idx += 1;
-                                let cmd = if app.command_history_idx < app.command_history.len() {
-                                    app.command_history[app.command_history_idx].clone()
-                                } else {
-                                    String::new()
-                                };
-                                let len = cmd.len();
-                                if let Mode::CommandPrompt { input, cursor } = &mut app.mode {
-                                    *input = cmd;
-                                    *cursor = len;
-                                }
-                            }
-                        }
-                        None => {}
-                    }
-                }
-            }
-            Ok(false)
-        }
         Mode::WindowChooser { selected, ref tree } => {
             let tree_len = tree.len();
             match key.code {
@@ -917,75 +656,6 @@ pub fn handle_key(app: &mut AppState, key: KeyEvent) -> io::Result<bool> {
                         if let Mode::WindowChooser { selected: s, .. } = &mut app.mode { *s = idx; }
                     }
                 }
-                _ => {}
-            }
-            Ok(false)
-        }
-        Mode::WindowIndexPrompt { .. } => {
-            match key.code {
-                KeyCode::Esc => { app.mode = Mode::Passthrough; }
-                KeyCode::Enter => {
-                    if let Mode::WindowIndexPrompt { input } = &app.mode {
-                        if let Ok(idx) = input.parse::<usize>() {
-                            if let Some(internal_idx) = app.win_pos(idx) {
-                                switch_with_copy_save(app, |app| {
-                                    app.last_window_idx = app.active_idx;
-                                    app.active_idx = internal_idx;
-                                });
-                            }
-                        }
-                    }
-                    app.mode = Mode::Passthrough;
-                }
-                KeyCode::Backspace => { if let Mode::WindowIndexPrompt { input } = &mut app.mode { let _ = input.pop(); } }
-                KeyCode::Char(c) if c.is_ascii_digit() => { if let Mode::WindowIndexPrompt { input } = &mut app.mode { input.push(c); } }
-                _ => {}
-            }
-            Ok(false)
-        }
-        Mode::RenamePrompt { .. } => {
-            match key.code {
-                KeyCode::Esc => { app.mode = Mode::Passthrough; }
-                KeyCode::Enter => {
-                    if let Mode::RenamePrompt { input } = &mut app.mode {
-                        // #647 (WIN-03): the rename prompt is another window
-                        // name entry point, so it gets tmux's clean_name too.
-                        let name = crate::util::clean_name(input);
-                        app.mode = Mode::Passthrough;
-                        // Update local state with bounds check
-                        if app.active_idx < app.windows.len() {
-                            app.windows[app.active_idx].name = name.clone();
-                            app.windows[app.active_idx].manual_rename = true;
-                        }
-                        // Forward to server so external queries see the new name
-                        if let Some(port) = app.control_port {
-                            let _ = crate::session::send_control_to_port(port, &format!("rename-window {}\n", crate::util::quote_arg(&name)), &app.session_key);
-                        }
-                    }
-                }
-                KeyCode::Backspace => { if let Mode::RenamePrompt { input } = &mut app.mode { let _ = input.pop(); } }
-                KeyCode::Char(c) => { if let Mode::RenamePrompt { input } = &mut app.mode { input.push(c); } }
-                _ => {}
-            }
-            Ok(false)
-        }
-        Mode::RenameSessionPrompt { .. } => {
-            match key.code {
-                KeyCode::Esc => { app.mode = Mode::Passthrough; }
-                KeyCode::Enter => {
-                    if let Mode::RenameSessionPrompt { input } = &mut app.mode {
-                        let name = input.clone();
-                        app.mode = Mode::Passthrough;
-                        // Update local state
-                        app.session_name = name.clone();
-                        // Forward to server so external queries see the new name
-                        if let Some(port) = app.control_port {
-                            let _ = crate::session::send_control_to_port(port, &format!("rename-session {}\n", crate::util::quote_arg(&name)), &app.session_key);
-                        }
-                    }
-                }
-                KeyCode::Backspace => { if let Mode::RenameSessionPrompt { input } = &mut app.mode { let _ = input.pop(); } }
-                KeyCode::Char(c) => { if let Mode::RenameSessionPrompt { input } = &mut app.mode { input.push(c); } }
                 _ => {}
             }
             Ok(false)
@@ -5131,9 +4801,6 @@ mod tests_issue722_goto_line;
 #[path = "../tests-rs/test_paste_no_server_stall.rs"]
 mod tests_paste_no_server_stall;
 
-#[cfg(test)]
-#[path = "../tests-rs/test_issue783_prompt_edit_unify_server.rs"]
-mod tests_issue783_prompt_edit_unify_server;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue860_modifier_order.rs"]

@@ -469,7 +469,6 @@ fn in_copy_covers_every_copy_mode_state() {
     assert!(Mode::CopyGoto { prompt: Default::default() }.in_copy());
     assert!(!Mode::Passthrough.in_copy());
     assert!(!Mode::ClockMode.in_copy());
-    assert!(!Mode::CommandPrompt { input: String::new(), cursor: 0 }.in_copy());
 }
 
 #[test]

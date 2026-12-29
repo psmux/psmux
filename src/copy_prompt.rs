@@ -10,8 +10,8 @@
 //! the template once the prompt is accepted).
 //!
 //! psmux keeps copy mode and its prompts in the server's single `Mode` slot,
-//! and the server's `command-prompt` arm used to overwrite that slot with
-//! `Mode::CommandPrompt`, which no client draws. The pane left copy mode, no
+//! and the server's `command-prompt` arm used to overwrite that slot with a
+//! command prompt of the server's own, which no client drew. The pane left copy mode, no
 //! prompt appeared, and whatever was typed next went to the shell. A prompt
 //! opened while the pane is in copy mode is therefore its own copy mode state,
 //! drawn the way the built in search and goto line prompts are: as a sticky

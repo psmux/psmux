@@ -1948,6 +1948,10 @@ pub(crate) fn run_hook_commands(app: &mut AppState, cmds: &[String]) {
     app.hook_depth -= 1;
 }
 
+/// What a bare `rename-window` runs on the server: tmux's prefix `,`
+/// (key-bindings.c:402 at tag 3.8a).
+pub const RENAME_WINDOW_PROMPT: &str = "command-prompt -I \"#W\" \"rename-window -- '%%'\"";
+
 /// Execute an Action (from key bindings)
 pub fn execute_action(app: &mut AppState, action: &Action) -> io::Result<bool> {
     match action {
@@ -2006,7 +2010,13 @@ pub fn execute_action(app: &mut AppState, action: &Action) -> io::Result<bool> {
             return Ok(true);
         }
         Action::RenameWindow => {
-            app.mode = Mode::RenamePrompt { input: String::new() };
+            // A bare `rename-window` is psmux's prefix `,` (src/help.rs), and
+            // the client opens its rename prompt for it. A key table the
+            // server runs (copy mode's, for one) opened a rename prompt of the
+            // server's own here, which no client drew and no key reached. It
+            // is tmux's `,` instead (key-bindings.c:402 at tag 3.8a): the
+            // attached client's prompt, or copy mode's own in copy mode.
+            execute_command_string(app, RENAME_WINDOW_PROMPT)?;
         }
         Action::WindowChooser => open_client_chooser(app, crate::choose_tree::ChooserKind::Tree, None, None, false),
         Action::SessionChooser => open_client_chooser(app, crate::choose_tree::ChooserKind::Session, None, None, false),
@@ -2028,65 +2038,6 @@ pub fn execute_action(app: &mut AppState, action: &Action) -> io::Result<bool> {
     Ok(false)
 }
 
-pub fn execute_command_prompt(app: &mut AppState) -> io::Result<()> {
-    let cmdline = match &app.mode { Mode::CommandPrompt { input, .. } => input.clone(), _ => String::new() };
-    app.mode = Mode::Passthrough;
-
-    // Split on \; or ; to support command chaining (issue #192)
-    let sub_commands = crate::config::split_chained_commands_pub(&cmdline);
-    if sub_commands.len() > 1 {
-        for sub in &sub_commands {
-            execute_command_string(app, sub)?;
-        }
-        return Ok(());
-    }
-
-    let parts: Vec<&str> = cmdline.split_whitespace().collect();
-    if parts.is_empty() { return Ok(()); }
-    // A `command-alias` runs what it stands for, which the arms below know.
-    if crate::command_alias::read(&app.command_aliases).contains_key(parts[0]) {
-        return execute_command_string(app, &cmdline);
-    }
-    match parts[0] {
-        // Commands that need local (embedded-mode) handling.
-        // In server mode the client sends these via TCP directly, so
-        // execute_command_prompt() is only reached in embedded mode.
-        "new-window" | "neww" => {
-            let pty_system = portable_pty::native_pty_system();
-            create_window(&*pty_system, app, None, None, false)?;
-        }
-        "split-window" | "splitw" => {
-            let kind = if parts.iter().any(|p| *p == "-h") { LayoutKind::Horizontal } else { LayoutKind::Vertical };
-            let zoom_after_split = parts.iter().any(|p| *p == "-Z");
-            if zoom_after_split {
-                unzoom_if_zoomed(app);
-            }
-            split_active(app, kind)?;
-            if zoom_after_split {
-                toggle_zoom(app);
-            }
-        }
-        // -a: cmd-kill-pane.c:61 (#964). The in server route reads the -t
-        // and a focused float. -f filters -a and is an error without it.
-        "kill-pane" | "killp" if own_flag_set(parts[0], &parts[1..], 'a')
-            || own_flag_value(parts[0], &parts[1..], 'f').is_some() => {
-            execute_command_string(app, &cmdline)?;
-        }
-        "kill-pane" | "killp" => { kill_active_pane(app)?; }
-        "capture-pane" | "capturep" => { capture_active_pane(app)?; }
-        "save-buffer" | "saveb" => { if let Some(file) = parts.get(1) { save_latest_buffer(app, file)?; } }
-        "list-sessions" | "ls" => { println!("default"); }
-        "attach-session" | "attach" | "a" | "at" => { }
-        // Everything else delegates to execute_command_string() which
-        // handles 80+ commands (list-*, show-*, kill-*, display-*,
-        // select-*, rename-*, set-*, bind-*, etc.) and forwards
-        // anything it doesn't recognise to the server via TCP.
-        _ => {
-            execute_command_string(app, &cmdline)?;
-        }
-    }
-    Ok(())
-}
 
 /// The flags of tmux's `paste-buffer` (cmd-paste-buffer.c:36, args `"db:prSs:t:"`).
 ///
@@ -4253,8 +4204,9 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
         "command-prompt" if app.mode.in_copy() => {
             // A copy mode key table binding (tmux's own `:`, `/`, `f`, ... are
             // written this way). The prompt belongs to the pane's copy mode:
-            // replacing `app.mode` with `Mode::CommandPrompt` below threw copy
-            // mode away and opened a prompt no client draws.
+            // the server once replaced `app.mode` with a prompt of its own
+            // here, which threw copy mode away and opened a prompt no client
+            // drew.
             let trimmed = cmd.trim_start();
             let args = trimmed.strip_prefix(parts[0]).unwrap_or("");
             crate::copy_prompt::open(app, args);
@@ -4262,24 +4214,18 @@ fn execute_unaliased_command(app: &mut AppState, cmd: &str) -> io::Result<()> {
         "command-prompt" => {
             // A hook or a binding the server runs: the prompt opens on an
             // attached client, which draws it and runs it the way a prefix
-            // binding's prompt runs (#789 follow up). The server's own prompt
-            // below is drawn by no client, so it is only the fallback for a
-            // server with nobody attached.
+            // binding's prompt runs (#789 follow up). With nobody attached
+            // there is no prompt to open, and tmux refuses the command: it
+            // finds the target client before running it (cmd-queue.c:646 at
+            // tag 3.8a) and fails with `no current client` (cmd-find.c:1302).
+            // The server used to open a prompt of its own instead, which no
+            // client draws and no key reaches; it took the focused pane's
+            // mode slot until something else reset it.
             let trimmed = cmd.trim_start();
             let args = trimmed.strip_prefix(parts[0]).unwrap_or("");
-            match crate::server::helpers::request_client_prompt(app, args) {
-                Ok(_) => return Ok(()),
-                Err(e) if e != "no current client" => {
-                    app.status_message = Some((e, std::time::Instant::now(), None));
-                    return Ok(());
-                }
-                Err(_) => {}
+            if let Err(e) = crate::server::helpers::request_client_prompt(app, args) {
+                app.status_message = Some((e, std::time::Instant::now(), None));
             }
-            // Support -I initial_text, -p prompt (ignored), -1 (ignored)
-            let initial = parts.windows(2).find(|w| w[0] == "-I").map(|w| w[1].to_string()).unwrap_or_default();
-            app.command_vi_normal = false;
-            app.prompt_saved = None;
-            app.mode = Mode::CommandPrompt { input: initial.clone(), cursor: initial.len() };
         }
         "paste-buffer" | "pasteb" => {
             // Issue #684: this dispatch used to call paste_latest() and throw
