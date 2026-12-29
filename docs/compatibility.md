@@ -272,6 +272,27 @@ An OSC 8 hyperlink is not a graphic rendition, so SGR 0 (`ESC [ 0 m`, `ESC [ m`,
 
 One form follows the console hosts rather than tmux 3.8: tmux ends the link at an `ESC [ m` with no parameter, which psmux keeps as it keeps `ESC [ 0 m`.
 
+### Hyperlinks and the Terminal (OSC 8)
+
+As in tmux, a client writes OSC 8 only to a terminal that has the `hyperlinks` feature. Elsewhere the text of the link is drawn as usual, without the link. What a program sends through [`allow-passthrough`](#allow-passthrough) is not checked. The client reports the feature at attach for every terminal except the classic Windows console and ConEmu (see the table in [scripting.md](scripting.md)), and these change it:
+
+| Config | The client writes |
+|---|---|
+| The default | Links, if it reported the feature |
+| `psmux -T hyperlinks attach` | Links |
+| `set -as terminal-features '*:hyperlinks'` | Links |
+| `set -as terminal-features '*:hyperlinks@'` | No links. A later `*:hyperlinks` does not bring them back |
+| `set -as terminal-overrides '*:Hls@'` | No links, though `#{client_termfeatures}` still lists the feature |
+| `set -as terminal-overrides '*:Hls=\E]8;%?%p1%l%tid=%p1%s%;;%p2%s\E\\'` | Links, with or without the feature |
+
+The pattern is matched against the client's `TERM`. A native Windows console usually has none, which `*` matches and `xterm*` does not, although `#{client_termname}` then shows `xterm-256color`.
+
+Three things differ from tmux:
+
+- A terminal psmux does not recognise has the feature, where tmux needs it added by hand. A `terminal-features` list that does not name `hyperlinks` leaves it as reported.
+- An option set while a client is attached counts from the next frame. tmux reads both at attach.
+- The value of `Hls` only turns links on. psmux always writes `ESC]8;;URI ESC\`, with no `id`.
+
 ### Prompt Marks (OSC 133)
 
 A shell can mark where its prompt starts (`ESC ] 133 ; A`) and where a command's output starts (`ESC ] 133 ; C`). As in tmux, the mark goes on the line the cursor is on and stays with that line into the history, and copy mode's `next-prompt` and `previous-prompt` (with `-o` for the output) move between the marked lines. `ESC ] 133 ; N` and `ESC ] 133 ; P` mark a prompt too, except `P` with `k=s`, a continuation prompt. Erasing the line (`ESC [ 2 K`, or `ESC [ K` from its first column) keeps the mark, as tmux does for a shell that redraws its prompt; a line cleared whole by `ESC [ J`, `ESC [ 1 J` or `ESC [ 2 J` loses it, unless `scroll-on-clear` moves the screen into the history first. OpenConsole and the inbox console host of Windows 11 pass the marks on in order with the text.

@@ -501,7 +501,7 @@ client attached, the identity variables (`client_name`, `client_pid`, `client_re
 | `#{client_activity}` / `#{client_created}` | Timestamps for the client |
 | `#{client_activity_string}` / `#{client_created_string}` | The same, already formatted |
 | `#{client_termname}` / `#{client_termtype}` | Terminal type reported by the client |
-| `#{client_termfeatures}` | Comma-separated terminal features reported at attach for the selected client, and `progressbar` when `terminal-features` gives it that; empty with no client |
+| `#{client_termfeatures}` | Comma-separated terminal features of the selected client: what it reported at attach, with `hyperlinks` and `progressbar` as `terminal-features` then decides them; empty with no client |
 
 Feature reporting covers these terminal profiles. `progressbar` is not part of a report: the server reads it from `terminal-features` against the `TERM` the client attached with, so with the default option each list below ends in `,progressbar`:
 
@@ -538,9 +538,12 @@ All other environments retain `256,RGB,hyperlinks,title` as a compatibility assu
 capability support. Clients that send no valid report receive the independently owned four-bit server
 fallback. Detection uses the attaching client's environment and passive local console observations at each
 attachment, including reconnection. It does not probe the terminal. The `terminal-features` option is kept
-as an array, as tmux keeps it. Only its `progressbar` feature is read, which decides whether the client
-writes the progress indicator (see [Progress Indicator](compatibility.md#progress-indicator-osc-94));
-feature-based output gating is not implemented for the others, and OSC 8 forwarding is unchanged.
+as an array, as tmux keeps it, and two of its features are read on top of the report: `hyperlinks`, which
+decides whether the client writes OSC 8 hyperlinks
+(see [Hyperlinks and the Terminal](compatibility.md#hyperlinks-and-the-terminal-osc-8)), and `progressbar`,
+which decides whether it writes the progress indicator
+(see [Progress Indicator](compatibility.md#progress-indicator-osc-94)). Nothing the client writes depends on
+the other features.
 
 The optional attach argument is `features=0x<hex digits>`, an unsigned 64-bit mask. Leading zeroes
 are optional. Bits 0, 1, 2, and 3 represent `256`, `RGB`, `hyperlinks`, and `title`, respectively.

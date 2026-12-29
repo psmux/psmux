@@ -43,8 +43,9 @@ pub(crate) struct ClientRenderOptions {
     #[serde(rename = "tov")]
     pub terminal_overrides: Option<Vec<String>>,
     /// `terminal-features` entries, which the client matches against its own
-    /// TERM for the `progressbar` feature. Skipped on the wire while the option
-    /// holds its default, so a frame without it means the default.
+    /// TERM for the `progressbar` and `hyperlinks` features. Skipped on the wire
+    /// while the option holds its default, so a frame without it means the
+    /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "tfe")]
     pub terminal_features: Option<Vec<String>>,

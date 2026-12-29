@@ -957,6 +957,20 @@ pub(crate) fn previous_hyperlink_rows_set(new_rows: Vec<u16>) {
     PREVIOUS_HYPERLINK_ROWS.with(|rows| *rows.borrow_mut() = new_rows);
 }
 
+/// The hyperlink runs of the frame just drawn that go out as OSC 8: all of
+/// them, or none for a terminal without hyperlinks, where the text ratatui drew
+/// stays as it is. Also records their rows, so when the links stop, the next
+/// frame draws those rows again without them. `allowed` is asked only when the
+/// frame holds a link.
+pub(crate) fn frame_hyperlinks_to_write(allowed: impl FnOnce() -> bool) -> Vec<HyperlinkRun> {
+    let mut runs = frame_hyperlinks_take();
+    if !runs.is_empty() && !allowed() {
+        runs.clear();
+    }
+    previous_hyperlink_rows_set(hyperlink_rows(&runs));
+    runs
+}
+
 /// Build the raw escape sequence that overlays the collected hyperlink runs on
 /// top of an already-drawn frame: save cursor, then for each run move to its
 /// position, set its style, write the text wrapped in OSC 8, and finally
@@ -3600,6 +3614,7 @@ fn establish_connection_with_timeout(
             |name| std::env::var(name).ok(), crate::platform::is_classic_console_output,
         ).bits() | crate::terminal_features::client_flag_features().bits(),
     );
+    crate::terminal_features::set_client_report(features);
     let attach = format!("client-attach features={:#x}\n", features.bits());
     let attach_res = writer.write_all(attach.as_bytes());
     if (persistent_res.is_err() || attach_res.is_err()) && crate::debug_log::reconnect_log_enabled() {
@@ -11877,9 +11892,14 @@ pub fn run_remote(terminal: &mut Terminal<crate::platform::PsmuxBackend>, input:
         // drawn we re-emit just the hyperlinked runs wrapped in OSC 8 at
         // their screen positions, with cursor save/restore. This is a no-op
         // for the common case (no links), so it does not touch the hot path.
+        // Only a terminal with the `hyperlinks` feature gets them (#763).
         {
-            let runs = frame_hyperlinks_take();
-            previous_hyperlink_rows_set(hyperlink_rows(&runs));
+            let runs = frame_hyperlinks_to_write(|| crate::terminal_overrides::writes_hyperlinks(
+                crate::terminal_features::client_report(),
+                state.client_render_options.terminal_features.as_deref(),
+                state.client_render_options.terminal_overrides.as_deref().unwrap_or(&[]),
+                &crate::terminal_overrides::client_term(),
+            ));
             if !runs.is_empty() {
                 // Part of the frame (#697): queued behind the cells, with the
                 // cursor hidden, and written in the frame's single write.

@@ -1626,16 +1626,12 @@ fn expand_client_var(var: &str, app: &AppState) -> Option<String> {
             }
         },
         "client_termname" | "client_termtype" => env::var("TERM").unwrap_or_else(|_| "xterm-256color".into()),
-        // tmux lists the feature whatever `Spb` then does with it (measured
-        // from tmux 3.8 with `Spb@`), so only `terminal-features` decides here.
+        // tmux lists a feature whatever `terminal-overrides` then does with its
+        // capability (measured from tmux 3.8 with `Spb@`), so only
+        // `terminal-features` decides here.
         "client_termfeatures" => format_client(app).map(|ci| {
-            let progressbar = crate::terminal_features::progressbar_enabled_for(
-                ci.termfeatures.contains(crate::terminal_features::TerminalFeatures::PROGRESSBAR),
-                app.terminal_features.iter().map(|(_, entry)| entry),
-                &ci.term,
-            );
             ci.termfeatures
-                .with(crate::terminal_features::TerminalFeatures::PROGRESSBAR, progressbar)
+                .with_option(app.terminal_features.iter().map(|(_, entry)| entry), &ci.term)
                 .to_string()
         }).unwrap_or_default(),
         "client_utf8" => "1".into(),

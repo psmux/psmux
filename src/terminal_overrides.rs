@@ -13,7 +13,8 @@
 //! directly. The only capabilities that change what the client emits are
 //! therefore the ones psmux itself would otherwise send unconditionally, and
 //! of those it honours `smcup` and `rmcup`, the pair that enters and leaves
-//! the host terminal's alternate screen, and `Spb`, the progress indicator.
+//! the host terminal's alternate screen, `Spb`, the progress indicator, and
+//! `Hls`, hyperlinks.
 //! Every other capability is parsed (so the entries round trip through
 //! `show-options` verbatim) and ignored.
 //!
@@ -23,6 +24,8 @@
 //! TERM is matched as the empty string. `*` matches it, `xterm*` does not.
 
 use std::sync::atomic::{AtomicU8, Ordering};
+
+use crate::terminal_features::TerminalFeatures;
 
 /// Split one element into its `:` separated fields, `::` being a literal
 /// colon (tmux `tty_term_override_next`).
@@ -331,17 +334,49 @@ pub fn progress_sequence<S: AsRef<str>>(
     let (state, value) = (state.parse().ok()?, value.parse().ok()?);
     // This client's own `-T progressbar`, which `terminal-features` is read
     // on top of.
-    let reported = crate::terminal_features::client_flag_features()
-        .contains(crate::terminal_features::TerminalFeatures::PROGRESSBAR);
-    let progressbar = match features {
-        Some(features) => crate::terminal_features::progressbar_enabled_for(reported, features, term),
-        None => crate::terminal_features::progressbar_enabled_for(
-            reported,
-            crate::option_array::default_values("terminal-features"),
-            term,
-        ),
-    };
+    let progressbar = features_on_frame(crate::terminal_features::client_flag_features(), features, term)
+        .contains(TerminalFeatures::PROGRESSBAR);
     expand_progress_cap(&progress_cap(overrides, progressbar, term)?, state, value)
+}
+
+/// `reported` with the `terminal-features` of a frame read on top of it. A
+/// frame leaves the option out while it holds its default.
+fn features_on_frame<S: AsRef<str>>(
+    reported: TerminalFeatures,
+    features: Option<&[S]>,
+    term: &str,
+) -> TerminalFeatures {
+    match features {
+        Some(features) => reported.with_option(features, term),
+        None => reported.with_option(crate::option_array::default_values("terminal-features"), term),
+    }
+}
+
+/// Whether a client writes OSC 8 hyperlinks to its terminal, as tmux does only
+/// with the `Hls` capability (`tty_hyperlink`, tty.c). The `hyperlinks` feature
+/// gives it, from the client's own report and `terminal-features` (`features`,
+/// as in [`progress_sequence`]), and the overrides apply on top: `Hls@` and an
+/// empty `Hls=` take it away, any other value gives it. psmux always writes
+/// the standard OSC 8 form, so the value itself is not used.
+pub fn writes_hyperlinks<S: AsRef<str>>(
+    reported: TerminalFeatures,
+    features: Option<&[S]>,
+    overrides: &[S],
+    term: &str,
+) -> bool {
+    let mut present = features_on_frame(reported, features, term).contains(TerminalFeatures::HYPERLINKS);
+    for raw in overrides {
+        let Some(entry) = parse_entry(raw.as_ref()) else { continue };
+        if !fnmatch(&entry.pattern, term) {
+            continue;
+        }
+        for (name, op) in &entry.caps {
+            if name == "Hls" {
+                present = matches!(op, CapOp::Set(value) if !value.is_empty());
+            }
+        }
+    }
+    present
 }
 
 /// TERM from a client's environment block, or empty when it has none.
@@ -427,3 +462,7 @@ mod tests_issue700_terminal_overrides;
 #[cfg(test)]
 #[path = "../tests-rs/test_progress_bar_features.rs"]
 mod tests_progress_bar_features;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_issue763_hyperlinks_feature.rs"]
+mod tests_issue763_hyperlinks_feature;

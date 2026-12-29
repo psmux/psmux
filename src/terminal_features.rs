@@ -9,7 +9,7 @@ impl TerminalFeatures {
     pub const TITLE: Self = Self(1 << 3);
     /// Reported by a client only when its `-T` names it. Otherwise the server
     /// takes it from `terminal-features` and the client's TERM, see
-    /// [`progressbar_enabled`].
+    /// [`Self::with_option`].
     pub const PROGRESSBAR: Self = Self(1 << 4);
 
     pub const fn from_bits(bits: u64) -> Self { Self(bits) }
@@ -43,6 +43,58 @@ impl TerminalFeatures {
         features
     }
 
+    /// These features, a client's own report, with `terminal-features` read on
+    /// top of them for a client with this TERM. tmux adds the client's features
+    /// first (`c->term_features |= feat`, server-client.c:2928 at tag 3.8), so
+    /// a `name@` in the option still takes one away. The option is read as tmux
+    /// reads it (tty-term.c:619-629), and so is each element's list
+    /// (`tty_parse_features`, tty-features.c:426): elements in array order, a
+    /// name in any case, `name@` removes the feature and stops any later
+    /// element adding it, and a name tmux does not know ends that element.
+    ///
+    /// Only the features in [`Self::FROM_OPTION`] change. The others stay as
+    /// reported, because nothing psmux writes depends on them yet.
+    pub fn with_option<I, S>(self, entries: I, term: &str) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let (mut features, mut removed) = (self, Self(0));
+        for entry in entries {
+            let Some((pattern, names)) = crate::terminal_overrides::split_pattern(entry.as_ref()) else {
+                continue;
+            };
+            if !crate::terminal_overrides::fnmatch(&pattern, term) {
+                continue;
+            }
+            for name in names.split(':') {
+                let (name, remove) = match name.strip_suffix('@') {
+                    Some(name) => (name, true),
+                    None => (name, false),
+                };
+                if !TMUX_FEATURES.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+                    break;
+                }
+                let Some((feature, _)) = Self::NAMED.iter().find(|(feature, known)| {
+                    Self::FROM_OPTION.contains(*feature) && known.eq_ignore_ascii_case(name)
+                }) else {
+                    continue;
+                };
+                if remove {
+                    features = features.with(*feature, false);
+                    removed = removed.with(*feature, true);
+                } else if !removed.contains(*feature) {
+                    features = features.with(*feature, true);
+                }
+            }
+        }
+        features
+    }
+
+    /// The features `terminal-features` decides: the ones that gate something
+    /// the client writes.
+    const FROM_OPTION: Self = Self(Self::HYPERLINKS.0 | Self::PROGRESSBAR.0);
+
     /// The features psmux keeps a bit for, in the order tmux lists them.
     const NAMED: [(Self, &'static str); 5] = [
         (Self::COLOR_256, "256"), (Self::RGB, "RGB"),
@@ -72,6 +124,24 @@ impl std::fmt::Display for TerminalFeatures {
     }
 }
 
+/// What this process last reported to a server as its terminal's features, its
+/// own `-T` included. Until it attaches, what a server takes for a client that
+/// reports nothing.
+static CLIENT_REPORT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
+    TerminalFeatures::COLOR_256.0 | TerminalFeatures::RGB.0
+        | TerminalFeatures::HYPERLINKS.0 | TerminalFeatures::TITLE.0,
+);
+
+/// Record the features this client reports as it attaches.
+pub fn set_client_report(features: TerminalFeatures) {
+    CLIENT_REPORT.store(features.0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The features this client reported, which `terminal-features` is read on top of.
+pub fn client_report() -> TerminalFeatures {
+    TerminalFeatures(CLIENT_REPORT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// What this process's `-T features` flags named, for the client it becomes.
 static CLIENT_FLAG_FEATURES: std::sync::OnceLock<TerminalFeatures> = std::sync::OnceLock::new();
 
@@ -88,65 +158,12 @@ pub fn client_flag_features() -> TerminalFeatures {
 
 /// The feature names tmux 3.8 knows (`tty_features`, tty-features.c:391).
 /// tmux stops reading an element at a name it does not know, so these decide
-/// whether a `progressbar` later in the same element is reached.
+/// whether a feature later in the same element is reached.
 const TMUX_FEATURES: [&str; 23] = [
     "256", "appesc", "bpaste", "ccolour", "clipboard", "hyperlinks", "cstyle", "extkeys",
     "focus", "ignorefkeys", "margins", "mouse", "osc7", "overline", "progressbar", "rectfill",
     "RGB", "sixel", "strikethrough", "sync", "title", "usstyle", "utf8",
 ];
-
-/// Whether `terminal-features` gives a client with this TERM the `progressbar`
-/// feature, read as tmux reads the option (tty-term.c:619-629 at tag 3.8) and
-/// each element's features (`tty_parse_features`, tty-features.c:426):
-/// elements in array order, a name in any case, `name@` removes the feature
-/// and stops any later element adding it, and a name tmux does not know ends
-/// that element.
-pub fn progressbar_enabled<I, S>(entries: I, term: &str) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    progressbar_enabled_for(false, entries, term)
-}
-
-/// [`progressbar_enabled`] for a client whose own report, its `-T`, already
-/// holds the feature when `reported` is set. tmux adds the client's features
-/// first (`c->term_features |= feat`, server-client.c:2928 at tag 3.8) and
-/// reads `terminal-features` on top of them, so a `progressbar@` there still
-/// takes the feature away.
-pub fn progressbar_enabled_for<I, S>(reported: bool, entries: I, term: &str) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let (mut enabled, mut disabled) = (reported, false);
-    for entry in entries {
-        let Some((pattern, features)) = crate::terminal_overrides::split_pattern(entry.as_ref()) else {
-            continue;
-        };
-        if !crate::terminal_overrides::fnmatch(&pattern, term) {
-            continue;
-        }
-        for name in features.split(':') {
-            let (name, remove) = match name.strip_suffix('@') {
-                Some(name) => (name, true),
-                None => (name, false),
-            };
-            if !TMUX_FEATURES.iter().any(|known| known.eq_ignore_ascii_case(name)) {
-                break;
-            }
-            if name.eq_ignore_ascii_case("progressbar") {
-                if remove {
-                    enabled = false;
-                    disabled = true;
-                } else if !disabled {
-                    enabled = true;
-                }
-            }
-        }
-    }
-    enabled
-}
 
 #[cfg(test)]
 mod tests_issue763_mask {

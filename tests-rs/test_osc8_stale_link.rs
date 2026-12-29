@@ -41,6 +41,7 @@ type LinkedCell = (u16, u16, String, String);
 struct Client {
     recorder: Recorder,
     terminal: Terminal<PsmuxBackend<Recorder>>,
+    hyperlinks: bool,
 }
 
 struct FrameResult {
@@ -59,7 +60,7 @@ impl Client {
         )
         .unwrap();
         crate::client::previous_hyperlink_rows_set(Vec::new());
-        Self { recorder, terminal }
+        Self { recorder, terminal, hyperlinks: true }
     }
 
     fn frame(&mut self, draw: impl FnOnce(&mut Frame)) -> FrameResult {
@@ -77,8 +78,7 @@ impl Client {
                 drawn = Some(frame.buffer_mut().clone());
             })
             .unwrap();
-        let runs = crate::client::frame_hyperlinks_take();
-        crate::client::previous_hyperlink_rows_set(crate::client::hyperlink_rows(&runs));
+        let runs = crate::client::frame_hyperlinks_to_write(|| self.hyperlinks);
         if !runs.is_empty() {
             let overlay = crate::client::build_osc8_overlay(&runs);
             self.terminal
@@ -286,6 +286,42 @@ fn case03_blank_pane_leaves_no_link() {
 fn case04_dropping_only_the_link_leaves_no_link() {
     let linked = host_after(&[LINKED_LINE, PLAIN_LINE]);
     assert_eq!(linked, Vec::<LinkedCell>::new());
+}
+
+/// #763: `terminal-features` can take the hyperlinks away from an attached
+/// client, and give them back, while the pane's own text stays the same.
+#[test]
+fn a_client_that_loses_the_feature_keeps_the_text_and_drops_the_link() {
+    let mut client = Client::new();
+    client.pane_frame(&pane_sized(LINKED_LINE, COLUMNS));
+    assert_eq!(client.linked_cells(), ascii_link(0, LINK_START, LINK_TEXT, URI));
+
+    client.hyperlinks = false;
+    let without = client.pane_frame(&pane_sized(LINKED_LINE, COLUMNS));
+    assert!(without.runs.is_empty());
+    assert_eq!(client.linked_cells(), Vec::<LinkedCell>::new());
+    assert!(client.host().screen().contents().contains(LINK_TEXT));
+
+    client.hyperlinks = true;
+    client.pane_frame(&pane_sized(LINKED_LINE, COLUMNS));
+    assert_eq!(client.linked_cells(), ascii_link(0, LINK_START, LINK_TEXT, URI));
+}
+
+#[test]
+fn a_client_without_the_feature_never_writes_osc_8() {
+    let mut client = Client::new();
+    client.hyperlinks = false;
+    client.pane_frame(&pane_sized(LINKED_LINE, COLUMNS));
+    client.pane_frame(&pane_sized(LINKED_LINE, COLUMNS));
+    let bytes = client.recorder.bytes.borrow().clone();
+    assert!(!String::from_utf8_lossy(&bytes).contains("\x1b]8;"));
+    assert!(client.host().screen().contents().contains(LINK_TEXT));
+}
+
+#[test]
+fn a_frame_without_links_does_not_ask_for_the_feature() {
+    crate::client::frame_hyperlinks_clear();
+    assert!(crate::client::frame_hyperlinks_to_write(|| panic!("asked")).is_empty());
 }
 
 #[test]
