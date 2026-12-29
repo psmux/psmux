@@ -4,9 +4,13 @@
 // element, which is psmux's own. Measured with TERM=xterm-256color.
 
 use super::*;
-use crate::terminal_features::{progressbar_enabled, TerminalFeatures};
+use crate::terminal_features::TerminalFeatures;
 
 const TERM: &str = "xterm-256color";
+
+fn progressbar_enabled<S: AsRef<str>>(entries: impl IntoIterator<Item = S>, term: &str) -> bool {
+    TerminalFeatures::from_bits(0).with_option(entries, term).contains(TerminalFeatures::PROGRESSBAR)
+}
 
 fn feature(entries: &[&str]) -> bool {
     progressbar_enabled(entries, TERM)

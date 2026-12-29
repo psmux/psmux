@@ -3,7 +3,7 @@
 // ended with "unknown command: 256,RGB".
 
 use crate::cli::{normalize_attached_global_args, normalize_flag_equals};
-use crate::terminal_features::{progressbar_enabled, progressbar_enabled_for, TerminalFeatures};
+use crate::terminal_features::TerminalFeatures;
 
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
@@ -86,17 +86,24 @@ fn the_flag_adds_to_what_the_client_already_reports() {
 
 #[test]
 fn terminal_features_is_read_on_top_of_a_reported_progressbar() {
+    fn progressbar_enabled_for<S: AsRef<str>>(
+        reported: bool,
+        entries: impl IntoIterator<Item = S>,
+        term: &str,
+    ) -> bool {
+        TerminalFeatures::from_bits(0)
+            .with(TerminalFeatures::PROGRESSBAR, reported)
+            .with_option(entries, term)
+            .contains(TerminalFeatures::PROGRESSBAR)
+    }
     let none: [&str; 0] = [];
     assert!(!progressbar_enabled_for(false, none, "xterm-256color"));
     assert!(progressbar_enabled_for(true, none, "xterm-256color"));
     assert!(progressbar_enabled_for(true, ["xterm*:title"], "xterm-256color"));
     assert!(!progressbar_enabled_for(true, ["*:progressbar@"], "xterm-256color"));
     assert!(progressbar_enabled_for(true, ["vt100:progressbar@"], "xterm-256color"));
-    // Without a report the answer is the one it was.
-    for entries in [vec!["*:progressbar"], vec!["*:progressbar@"], vec!["xterm*:title"]] {
-        assert_eq!(
-            progressbar_enabled_for(false, entries.iter(), "xterm-256color"),
-            progressbar_enabled(entries.iter(), "xterm-256color")
-        );
-    }
+    // Without a report the option alone decides.
+    assert!(progressbar_enabled_for(false, ["*:progressbar"], "xterm-256color"));
+    assert!(!progressbar_enabled_for(false, ["*:progressbar@"], "xterm-256color"));
+    assert!(!progressbar_enabled_for(false, ["xterm*:title"], "xterm-256color"));
 }

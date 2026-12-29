@@ -60,3 +60,18 @@ fn unknown_selection_preserves_existing_best_client_fallback() {
     assert_eq!(with_format_client(missing, || expand_format("#{client_name}|#{client_termfeatures}", &app)),
         "/dev/pts/3|256,RGB,hyperlinks,title,progressbar");
 }
+
+#[test]
+fn the_option_decides_hyperlinks_for_each_clients_own_term() {
+    let mut app = AppState::new("work".into());
+    for (id, bits, term) in [(3, 0xf, "xterm-256color"), (5, 0xb, "vt100")] {
+        assert!(app.register_client(id, false));
+        let client = app.client_registry.get_mut(&id).unwrap();
+        client.termfeatures = TerminalFeatures::from_bits(bits);
+        client.term = term.into();
+    }
+    let listed = |app: &AppState| format_list_clients(app, "#{client_termfeatures}", None);
+    assert_eq!(listed(&app), "256,RGB,hyperlinks,title,progressbar\n256,RGB,title,progressbar\n");
+    crate::server::options::apply_set_option(&mut app, "terminal-features", "xterm*:hyperlinks@,vt100:hyperlinks", false).unwrap();
+    assert_eq!(listed(&app), "256,RGB,title\n256,RGB,hyperlinks,title\n");
+}

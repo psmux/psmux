@@ -79,9 +79,9 @@ pub static ARRAY_OPTIONS: &[ArraySpec] = &[
         trim: false,
     },
     // options-table.c:553-563 at tag 3.8, a server option split on `,`. Of its
-    // features psmux reads only `progressbar`
-    // (crate::terminal_features::progressbar_enabled); the others come from
-    // the attaching client's own report (#763). The last element is psmux's:
+    // features psmux reads `progressbar` and `hyperlinks`
+    // (crate::terminal_features::TerminalFeatures::with_option); the others
+    // come from the attaching client's own report (#763). The last element is psmux's:
     // tmux turns the feature on for the terminals it identifies, and psmux
     // does not ask the terminal, so it starts on for all of them.
     ArraySpec {
