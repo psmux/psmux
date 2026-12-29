@@ -264,6 +264,10 @@ pub fn exit_copy_mode(app: &mut AppState) {
 /// its own output went back to pushing the view (#673).
 pub fn sync_copy_snapshot(app: &mut AppState) {
     let focused_in_copy = in_copy_mode(app);
+    // Customize mode, a clock or a menu over the focused pane's copy mode
+    // (`park_pane_mode`): the copy mode under it keeps its screen, as a pane
+    // the focus left keeps its own.
+    let covered = !matches!(app.mode, Mode::Passthrough | Mode::Prefix { .. });
     let active_id = app
         .windows
         .get(app.active_idx)
@@ -272,7 +276,7 @@ pub fn sync_copy_snapshot(app: &mut AppState) {
     for win in app.windows.iter_mut() {
         crate::tree::for_each_pane_mut(&mut win.root, &mut |p: &mut crate::types::Pane| {
             let want = if Some(p.id) == active_id {
-                focused_in_copy
+                focused_in_copy || (covered && p.copy_state.is_some())
             } else {
                 p.copy_state.is_some()
             };
@@ -506,6 +510,44 @@ pub fn retarget_mode_to_active_pane(app: &mut AppState, prev: Option<usize>) {
     sync_copy_prompt_status(app, had_prompt);
 }
 
+/// Something is about to open over the focused pane: customize mode, clock
+/// mode, a menu, a popup, a confirm prompt or display-panes. Call this just
+/// before setting `app.mode` to it.
+///
+/// `app.mode` holds one mode, but in tmux the pane's own mode is still there
+/// under all of these. The pane modes stack (`window_pane_set_mode`,
+/// window.c:1744 at tag 3.8a), and closing the top one hands the pane back to
+/// the next (`window_pane_reset_mode`, window.c:1798). A menu, popup or
+/// confirm prompt is the client's and never touches the pane's mode at all.
+/// So the copy mode or clock the focused pane is in is parked on the pane
+/// first, as a focus change parks it, and [`close_overlay`] brings it back.
+pub fn park_pane_mode(app: &mut AppState) {
+    if in_copy_mode(app) {
+        save_copy_state_to_pane(app);
+    }
+    let id = active_pane_id(app);
+    park_clock(app, id);
+}
+
+/// `clock-mode`: the focused pane's clock, over its copy mode if it is in
+/// copy mode. A pane already showing its clock keeps it, as tmux keeps a mode
+/// the pane is already in (window.c:1753 at tag 3.8a).
+pub fn open_clock(app: &mut AppState) {
+    if !matches!(app.mode, Mode::ClockMode) {
+        park_pane_mode(app);
+        app.mode = Mode::ClockMode;
+    }
+}
+
+/// Close what opened after [`park_pane_mode`]: the focused pane goes back to
+/// the copy mode or clock it parked, or to no mode. The focus may have moved
+/// while it was open (display-panes selects a pane), so this is the pane that
+/// has the focus now, with its own parked mode.
+pub fn close_overlay(app: &mut AppState) {
+    app.mode = Mode::Passthrough;
+    retarget_mode_inner(app);
+}
+
 /// Remove windows (or panes) with `remove_fn` and hand the mode over to the
 /// pane that has the focus after it, as [`retarget_mode_to_active_pane`]
 /// does for a killed pane. In tmux a mode belongs to its `window_pane`, so a
@@ -611,7 +653,9 @@ pub fn close_clock_of(app: &mut AppState, id: usize) -> bool {
 fn adopt_clock(app: &mut AppState) {
     let Some(id) = active_pane_id(app) else { return };
     if let Some(i) = app.clock_panes.iter().position(|&p| p == id) {
-        if matches!(app.mode, Mode::Passthrough) {
+        // A clock opened over copy mode is the top of the pane's modes, so
+        // it comes back over the copy mode it was parked with.
+        if matches!(app.mode, Mode::Passthrough) || app.mode.in_copy() {
             app.clock_panes.swap_remove(i);
             app.mode = Mode::ClockMode;
         }

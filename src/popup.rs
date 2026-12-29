@@ -433,7 +433,7 @@ pub fn open_display_popup(
     release_popup_waiters(app);
     if req.close_existing {
         if matches!(app.mode, Mode::PopupMode { .. }) {
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
         }
         return;
     }
@@ -484,6 +484,7 @@ pub fn open_display_popup(
     let failed = shell_when_empty && pane.is_none();
     app.popup_serial = app.popup_serial.wrapping_add(1);
     app.popup_exit = None;
+    crate::copy_mode::park_pane_mode(app);
     app.mode = Mode::PopupMode {
         command: req.command,
         // PTY spawn failed: a static, closable popup so the user is never

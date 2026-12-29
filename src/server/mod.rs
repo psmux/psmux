@@ -5119,7 +5119,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         }
                     }
                 }
-                CtrlReq::ClockMode => { app.mode = Mode::ClockMode; state_dirty = true; hook_event = Some("pane-mode-changed"); }
+                CtrlReq::ClockMode => { crate::copy_mode::open_clock(&mut app); state_dirty = true; hook_event = Some("pane-mode-changed"); }
                 CtrlReq::CopyMove(dx, dy) => { move_copy_cursor(&mut app, dx, dy); }
                 CtrlReq::CopyAnchor => { if let Some((r,c)) = current_prompt_pos(&mut app) { app.copy_anchor = Some((r,c)); app.copy_anchor_scroll_offset = app.copy_scroll_offset; app.copy_pos = Some((r,c)); } }
                 CtrlReq::CopyYank => {
@@ -6792,6 +6792,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     hook_event = Some("after-rotate-window");
                 }
                 CtrlReq::DisplayPanes => {
+                    crate::copy_mode::park_pane_mode(&mut app);
                     app.mode = Mode::PaneChooser { opened_at: std::time::Instant::now() };
                     state_dirty = true;
                 }
@@ -6817,7 +6818,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             break;
                         }
                     }
-                    app.mode = Mode::Passthrough;
+                    crate::copy_mode::close_overlay(&mut app);
                     state_dirty = true;
                     meta_dirty = true;
                 }
@@ -8624,6 +8625,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     let mut menu = parse_menu_definition(&menu_def, x, y);
                     if !menu.items.is_empty() {
                         crate::commands::expand_menu_formats(&mut menu, &app);
+                        crate::copy_mode::park_pane_mode(&mut app);
                         app.mode = Mode::MenuMode { menu };
                         state_dirty = true;
                     }
@@ -8631,6 +8633,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::DisplayMenuDirect(mut menu) => {
                     if !menu.items.is_empty() {
                         crate::commands::expand_menu_formats(&mut menu, &app);
+                        crate::copy_mode::park_pane_mode(&mut app);
                         app.mode = Mode::MenuMode { menu };
                         state_dirty = true;
                     }
@@ -9041,7 +9044,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             // then, and q always did (PopupClose).
                             let child_exited = matches!(pty.child.try_wait(), Ok(Some(_)));
                             if close.closes_on_key(&data, child_exited) {
-                                app.mode = Mode::Passthrough;
+                                crate::copy_mode::close_overlay(&mut app);
                             } else if !child_exited {
                                 let _ = pty.writer.write_all(&data);
                                 let _ = pty.writer.flush();
@@ -9049,7 +9052,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         } else {
                             // No PTY means static popup — 'q' closes it
                             if data == b"q" {
-                                app.mode = Mode::Passthrough;
+                                crate::copy_mode::close_overlay(&mut app);
                             }
                         }
                     }
@@ -9058,7 +9061,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::OverlayClose => {
                     match app.mode {
                         Mode::PopupMode { .. } | Mode::MenuMode { .. } | Mode::ConfirmMode { .. } | Mode::PaneChooser { .. } | Mode::ClockMode | Mode::CustomizeMode { .. } => {
-                            app.mode = Mode::Passthrough;
+                            crate::copy_mode::close_overlay(&mut app);
                             state_dirty = true;
                         }
                         _ => {}
@@ -9067,7 +9070,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::ConfirmRespond(yes) => {
                     if let Mode::ConfirmMode { ref command, .. } = app.mode {
                         let cmd = command.clone();
-                        app.mode = Mode::Passthrough;
+                        crate::copy_mode::close_overlay(&mut app);
                         if yes {
                             let _ = execute_command_string(&mut app, &cmd);
                         }
@@ -9079,7 +9082,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         if let Some(item) = menu.items.get(idx) {
                             if !item.is_separator && !item.command.is_empty() {
                                 let cmd = item.command.clone();
-                                app.mode = Mode::Passthrough;
+                                crate::copy_mode::close_overlay(&mut app);
                                 let _ = execute_command_string(&mut app, &cmd);
                                 state_dirty = true;
                             }
@@ -9125,6 +9128,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     let lines: Vec<&str> = content.lines().collect();
                     let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
                     let height = (lines.len() as u16 + 2).max(5);
+                    crate::copy_mode::park_pane_mode(&mut app);
                     app.mode = Mode::PopupMode {
                         look: crate::popup::PopupLook::titled(&title),
                         command: title,
@@ -9161,6 +9165,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         let lines: Vec<&str> = content.lines().collect();
                         let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
                         let height = (lines.len() as u16 + 2).max(5);
+                        crate::copy_mode::park_pane_mode(&mut app);
                         app.mode = Mode::PopupMode {
                             look: crate::popup::PopupLook::titled("show-prompt-history"),
                             command: "show-prompt-history".to_string(),
@@ -9464,30 +9469,33 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
         crate::format::set_sessionless(false);
         crate::config::restore_current_config_file(&mut current_file_restore);
         // Drain async run-shell results (non-blocking).
-        if let Some(rx) = app.run_shell_rx.as_ref() {
-            while let Ok((title, text)) = rx.try_recv() {
-                if title == crate::run_shell::STATUS_TITLE {
-                    // A `-b` job's failure: a status line message, never the
-                    // modal popup (run_shell::wait_background).
-                    app.status_message = Some((text, std::time::Instant::now(), None));
-                    state_dirty = true;
-                } else if !text.is_empty() {
-                    let lines: Vec<&str> = text.lines().collect();
-                    let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
-                    let height = (lines.len() as u16 + 2).max(5);
-                    app.mode = Mode::PopupMode {
-                        look: crate::popup::PopupLook::titled(&title),
-                        command: title,
-                        output: text,
-                        process: None,
-                        width: width.min(120),
-                        height,
-                        close: Default::default(),
-                        popup_pane: None,
-                        scroll_offset: 0,
-                    };
-                    state_dirty = true;
-                }
+        // Collected first: opening the popup takes the whole state.
+        let run_shell_results: Vec<(String, String)> = app.run_shell_rx.as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for (title, text) in run_shell_results {
+            if title == crate::run_shell::STATUS_TITLE {
+                // A `-b` job's failure: a status line message, never the
+                // modal popup (run_shell::wait_background).
+                app.status_message = Some((text, std::time::Instant::now(), None));
+                state_dirty = true;
+            } else if !text.is_empty() {
+                let lines: Vec<&str> = text.lines().collect();
+                let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
+                let height = (lines.len() as u16 + 2).max(5);
+                crate::copy_mode::park_pane_mode(&mut app);
+                app.mode = Mode::PopupMode {
+                    look: crate::popup::PopupLook::titled(&title),
+                    command: title,
+                    output: text,
+                    process: None,
+                    width: width.min(120),
+                    height,
+                    close: Default::default(),
+                    popup_pane: None,
+                    scroll_offset: 0,
+                };
+                state_dirty = true;
             }
         }
         // Drain async #(command) format-job results (non-blocking): refresh the
@@ -9783,7 +9791,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
         // Auto-close display-panes overlay after display-panes-time (default 1000ms).
         if let Mode::PaneChooser { opened_at } = &app.mode {
             if opened_at.elapsed() > Duration::from_millis(app.display_panes_time_ms) {
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(&mut app);
                 state_dirty = true;
             }
         }
@@ -9800,7 +9808,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 None => false,
             };
             if should_close {
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(&mut app);
                 state_dirty = true;
             }
         }

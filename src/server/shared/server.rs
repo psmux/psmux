@@ -1894,6 +1894,7 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
                 let lines: Vec<&str> = text.lines().collect();
                 let width = lines.iter().map(|l| l.len()).max().unwrap_or(40).max(20) as u16 + 4;
                 let height = (lines.len() as u16 + 2).max(5);
+                crate::copy_mode::park_pane_mode(app);
                 app.mode = Mode::PopupMode {
                     look: crate::popup::PopupLook::titled(&title),
                     command: title,
@@ -1936,7 +1937,7 @@ fn upkeep(app: &mut AppState, lp: &mut SessionLoop, pty_system: &dyn portable_pt
             None => false,
         };
         if should_close {
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
             lp.state_dirty = true;
         }
     }
@@ -2080,7 +2081,7 @@ fn session_timers(app: &mut AppState, lp: &mut SessionLoop) {
     // after display-panes-time.
     if let Mode::PaneChooser { opened_at } = &app.mode {
         if opened_at.elapsed() > Duration::from_millis(app.display_panes_time_ms) {
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
             lp.state_dirty = true;
         }
     }

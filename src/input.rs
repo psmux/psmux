@@ -3862,7 +3862,7 @@ pub fn send_paste_buffer_to_active(app: &mut AppState, text: &str) -> io::Result
 fn send_paste_to_active_impl(app: &mut AppState, text: &str, normalize: bool) -> io::Result<()> {
     // In clock mode, any input exits back to passthrough
     if matches!(app.mode, Mode::ClockMode) {
-        app.mode = Mode::Passthrough;
+        crate::copy_mode::close_overlay(app);
         return Ok(());
     }
     // A paste at a copy mode prompt follows every prompt's paste rule
@@ -4054,14 +4054,14 @@ pub fn send_bytes_to_active(app: &mut AppState, bytes: &[u8]) -> io::Result<()> 
 pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     // In clock mode, any input exits back to passthrough
     if matches!(app.mode, Mode::ClockMode) {
-        app.mode = Mode::Passthrough;
+        crate::copy_mode::close_overlay(app);
         return Ok(());
     }
     // Route input to active overlay (so CLI send-keys can interact with overlays)
     if matches!(app.mode, Mode::PopupMode { .. }) {
         // Escape (\x1b alone) closes popup; other text goes to popup PTY
         if text == "\x1b" {
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
             return Ok(());
         }
         if let Mode::PopupMode { ref mut popup_pane, .. } = app.mode {
@@ -4078,7 +4078,7 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
             let input = if c == '\r' { crate::confirm::ConfirmInput::Enter } else { crate::confirm::ConfirmInput::Char(c) };
             let yes = crate::confirm::is_yes(confirm_key, default_yes, input);
             let cmd = command.clone();
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
             // Run it as confirm-respond and a key press do; the config
             // parser has no arm for kill-pane or split-window.
             if yes {
@@ -4090,7 +4090,7 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     if matches!(app.mode, Mode::MenuMode { .. }) {
         // Escape closes menu; other text is ignored (menu is navigated via send-key)
         if text == "\x1b" {
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
         }
         // send-keys Enter arrives as "\r": choose the selected item.
         if text == "\r" {
@@ -4101,7 +4101,7 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     if matches!(app.mode, Mode::PaneChooser { .. }) {
         // Escape closes display-panes
         if text == "\x1b" {
-            app.mode = Mode::Passthrough;
+            crate::copy_mode::close_overlay(app);
             return Ok(());
         }
         // In display-panes mode, handle digit selection
@@ -4118,7 +4118,7 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
                         crate::program_status::acknowledge_focused(app);
                     }
                 }
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
                 return Ok(());
             }
         }
@@ -4430,7 +4430,7 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
     }
     // In clock mode, any key exits back to passthrough
     if matches!(app.mode, Mode::ClockMode) {
-        app.mode = Mode::Passthrough;
+        crate::copy_mode::close_overlay(app);
         return Ok(());
     }
     // Route named keys to active overlay (so CLI send-keys can interact with overlays)
@@ -4439,7 +4439,7 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
         let seq = match k {
             "enter" => Some("\r"),
             "esc" | "escape" => {
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
                 return Ok(());
             }
             "tab" => Some("\t"),
@@ -4469,12 +4469,12 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
     if let Mode::ConfirmMode { ref command, default_yes, .. } = app.mode {
         match k {
             "esc" | "escape" => {
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
             }
             // Enter answers yes only with -y (cmd-confirm-before.c:134).
             "enter" => {
                 let cmd = command.clone();
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
                 if default_yes {
                     let _ = execute_command_string(app, &cmd);
                 }
@@ -4501,7 +4501,7 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                     if let Some(item) = menu.items.get(menu.selected) {
                         if !item.is_separator && !item.command.is_empty() {
                             let cmd = item.command.clone();
-                            app.mode = Mode::Passthrough;
+                            crate::copy_mode::close_overlay(app);
                             // As MenuSelect runs it: the config parser has
                             // no arm for kill-pane or split-window.
                             let _ = execute_command_string(app, &cmd);
@@ -4509,10 +4509,10 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
                         }
                     }
                 }
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
             }
             "esc" | "escape" | "q" => {
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
             }
             _ => {}
         }
@@ -4521,7 +4521,7 @@ pub fn send_key_to_active(app: &mut AppState, k: &str) -> io::Result<()> {
     if matches!(app.mode, Mode::PaneChooser { .. }) {
         match k {
             "esc" | "escape" => {
-                app.mode = Mode::Passthrough;
+                crate::copy_mode::close_overlay(app);
             }
             _ => {}
         }
