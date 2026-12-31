@@ -14,6 +14,19 @@ if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
     Write-Host "[SKIP] claude (Claude Code) is not on PATH, so there is no Claude cursor to look at" -ForegroundColor Yellow
     exit 0
 }
+
+function Stop-Suite {
+    Log ""
+    Log "=== Cleanup ==="
+    & $PSMUX send-keys -t $SESSION Escape 2>$null
+    Start-Sleep 1
+    & $PSMUX send-keys -t $SESSION "/exit" Enter 2>$null
+    Start-Sleep 3
+    & $PSMUX kill-server 2>$null
+    Log "Done."
+    exit $script:Failed
+}
+
 $startDir = Join-Path $env:TEMP "cctest"
 New-Item -ItemType Directory -Force $startDir | Out-Null
 
@@ -34,9 +47,10 @@ Log "  Session info: $info"
 
 # Verify working directory
 $capture = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($capture -match "cctest") {
-    Pass "Session started in $startDir"
-} else {
+# The PASS is reported once Claude is up: the runner takes a suite with any PASS
+# for a pass, and one that stops at the folder question below is a skip.
+$startDirShown = $capture -match "cctest"
+if (-not $startDirShown) {
     Fail "Start dir" "capture-pane doesn't show cctest"
 }
 
@@ -51,8 +65,24 @@ Log "  Cursor pos in shell: x=$cx, y=$cy"
 Log ""
 Log "=== Launching Claude inside PSMUX ==="
 & $PSMUX send-keys -t $SESSION "claude" Enter 2>$null
-Log "  Waiting 10s for Claude to start..."
-Start-Sleep 10
+Log "  Waiting up to 30s for Claude to start..."
+# Claude Code asks whether to trust a folder it has not seen, before it shows an
+# input box. Its own text says "Claude Code", which the typed word "claude" does
+# not, so the folder question has to be looked for first.
+$trustPrompt = $false
+$claudeUp = $false
+for ($i = 0; $i -lt 60 -and -not ($trustPrompt -or $claudeUp); $i++) {
+    Start-Sleep -Milliseconds 500
+    $capture = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
+    $trustPrompt = $capture -match "Quick safety check|Trust this folder|Do you trust the files"
+    $claudeUp = -not $trustPrompt -and $capture -cmatch "Claude Code"
+}
+if ($trustPrompt) {
+    Write-Host "[SKIP] Claude Code asks whether to trust $startDir, so there is no input box to type into; run claude there once and accept" -ForegroundColor Yellow
+    Stop-Suite
+}
+Start-Sleep 2
+if ($startDirShown) { Pass "Session started in $startDir" }
 
 # Test cursor with Claude running
 Log ""
@@ -63,7 +93,7 @@ Log "  Cursor pos with Claude: x=$cx, y=$cy"
 
 # Capture pane to see Claude's UI
 $capture = & $PSMUX capture-pane -t $SESSION -p 2>&1 | Out-String
-if ($capture -match "Claude") {
+if ($claudeUp) {
     Pass "Claude is running"
     $lines = $capture -split "`n"
     Log "  First 10 lines:"
@@ -76,6 +106,8 @@ if ($capture -match "Claude") {
     for ($i = 0; $i -lt [Math]::Min(5, $lines.Count); $i++) {
         Log "    $($lines[$i])"
     }
+    # The checks below would pass on the shell's own input line.
+    Stop-Suite
 }
 
 # Type text into Claude's input
@@ -213,13 +245,4 @@ if (Test-Path $portFile) {
     Log "  Port file not found: $portFile"
 }
 
-# Cleanup
-Log ""
-Log "=== Cleanup ==="
-& $PSMUX send-keys -t $SESSION Escape 2>$null
-Start-Sleep 1
-& $PSMUX send-keys -t $SESSION "/exit" Enter 2>$null
-Start-Sleep 3
-& $PSMUX kill-server 2>$null
-Log "Done."
-exit $script:Failed
+Stop-Suite
