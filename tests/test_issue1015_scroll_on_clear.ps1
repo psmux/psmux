@@ -217,15 +217,17 @@ function Run-Cases($route) {
         }
     }
 
-    # The console host's own redraws send nothing to history.
+    # The console host's own redraws send nothing to history. The two rows that
+    # do go there are those 8 rows have no room for above the cursor (#1240).
     Start-Emit 'sizes' 'sizes'
     Emit 'sizes' (Lines 15)
-    $before = Hist 's:sizes'
+    $want = [int](Hist 's:sizes') + 2
     foreach ($s in @(@(40, 14), @(40, 8), @(60, 8), @(30, 8), @(40, 10))) {
         P resize-window -t 's:sizes' -x $s[0] -y $s[1] | Out-Null
         Start-Sleep -Milliseconds 900
     }
-    Check "${route}: resizing sends nothing to history" (Hist 's:sizes') $before
+    Check "${route}: resizing sends only the rows that do not fit to history" (Hist 's:sizes') $want
+    Check "${route}: resizing loses no line" (All 's:sizes') (Want 15)
     $seen = @((All 's:sizes') -split '\|' | Where-Object { $_ })
     Check "${route}: resizing copies no line" (@($seen | Group-Object | Where-Object { $_.Count -gt 1 }).Count) 0
 

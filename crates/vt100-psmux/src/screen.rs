@@ -603,7 +603,8 @@ impl Screen {
         }
     }
 
-    /// Resizes the terminal.
+    /// Resizes the terminal. Rows a shorter main screen has no room for move to
+    /// the scrollback.
     pub fn set_size(&mut self, rows: u16, cols: u16) {
         // tmux puts the default stops back when the width changes, and
         // keeps them for a change of height alone (screen_resize, screen.c:371
@@ -612,9 +613,9 @@ impl Screen {
             self.tabs = default_tabs(cols);
             self.tabs_changed = false;
         }
-        self.grid.set_size(crate::grid::Size { rows, cols });
+        self.grid.set_size(crate::grid::Size { rows, cols }, true);
         self.alternate_grid
-            .set_size(crate::grid::Size { rows, cols });
+            .set_size(crate::grid::Size { rows, cols }, false);
     }
 
     /// Returns the current size of the terminal.

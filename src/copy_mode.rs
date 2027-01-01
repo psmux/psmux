@@ -1447,6 +1447,31 @@ pub fn offset_after_trim(
         .min(filled_after)
 }
 
+/// Keep a copy-mode view and its marks on their lines after a resize moved
+/// `moved` rows from the screen to the history: offsets count from the
+/// bottom, so each grows by that much. A cursor left under the new last row
+/// takes the view down with it, just enough to stay on that row. (tmux's
+/// `window_copy_resize` puts such a line on the top row of a scrolled view.)
+pub fn hold_view_after_resize(
+    moved: usize,
+    rows: u16,
+    offset: &mut usize,
+    anchor_offset: &mut usize,
+    mark: &mut Option<(usize, u16, u16)>,
+    pos: &mut Option<(u16, u16)>,
+) {
+    *offset += moved;
+    *anchor_offset += moved;
+    if let Some((mark_offset, _, _)) = mark {
+        *mark_offset += moved;
+    }
+    if let Some((row, _)) = pos {
+        let last = rows.saturating_sub(1);
+        *offset = offset.saturating_sub(usize::from(row.saturating_sub(last)));
+        *row = (*row).min(last);
+    }
+}
+
 /// Keep the copy-mode view anchored across a pane resize.
 ///
 /// `copy_scroll_offset` counts lines above the live bottom, so a resize that
@@ -1474,8 +1499,20 @@ pub fn reanchor_after_resize(app: &mut AppState, offset_before: usize, filled_be
             Ok(g) => g,
             Err(_) => return,
         };
-        let filled_after = parser.screen().scrollback_filled();
-        let after = offset_after_trim(offset_before, filled_before, filled_after);
+        let filled_after = parser.screen().active_scrollback_filled();
+        let mut after = offset_after_trim(offset_before, filled_before, filled_after);
+        let moved = filled_after.saturating_sub(filled_before);
+        // An endpoint with an offset of its own (a drag past the edge) is not
+        // read against the view, so its row stays and the offset moves.
+        let mut pinned = None;
+        let pos = match app.copy_pos_scroll_offset.as_mut() {
+            Some(offset) => {
+                *offset += moved;
+                &mut pinned
+            }
+            None => &mut app.copy_pos,
+        };
+        hold_view_after_resize(moved, p.last_rows, &mut after, &mut app.copy_anchor_scroll_offset, &mut app.copy_mark, pos);
         parser.screen_mut().set_scrollback(after);
         after
     };

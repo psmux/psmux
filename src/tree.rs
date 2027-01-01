@@ -830,12 +830,20 @@ pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) 
                             pixel_width: 0,
                             pixel_height: 0
                         });
+                        let history = |pane: &Pane| pane.term.lock().map_or(0, |t| t.screen().active_scrollback_filled());
+                        let filled_before = history(pane);
                         // Both screens: the visible one (a copy-mode snapshot
                         // while copy mode is up) and the live one behind it.
                         for term in pane.each_term() {
                             if let Ok(mut parser) = term.lock() {
                                 parser.screen_mut().set_size(inner_height, inner_width);
                             }
+                        }
+                        // The place a pane without focus keeps in copy mode.
+                        // The focused pane's is in `app`, see below.
+                        let moved = history(pane).saturating_sub(filled_before);
+                        if let Some(s) = pane.copy_state.as_mut() {
+                            crate::copy_mode::hold_view_after_resize(moved, inner_height, &mut s.scroll_offset, &mut s.anchor_scroll_offset, &mut s.mark, &mut s.pos);
                         }
                         pane.last_rows = inner_height;
                         pane.last_cols = inner_width;
@@ -852,7 +860,8 @@ pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) 
         }
     }
     
-    // A resize can trim retained scrollback. A copy-mode pane counts its view
+    // A resize can trim retained scrollback or, when the pane gets shorter, add
+    // the rows that no longer fit to it (#1240). A copy-mode pane counts its view
     // in lines above the live bottom, so remember what it was showing (offset
     // plus the retained depth it was measured against) and re-anchor after the
     // panes have their new size. Without this the view lands on the oldest
@@ -868,7 +877,7 @@ pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) 
     {
         let win = &app.windows[window_index];
         active_pane(&win.root, &win.active_path).map(|p| {
-            let filled = p.term.lock().map(|t| t.screen().scrollback_filled()).unwrap_or(0);
+            let filled = p.term.lock().map(|t| t.screen().active_scrollback_filled()).unwrap_or(0);
             (app.copy_scroll_offset, filled)
         })
     } else {

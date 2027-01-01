@@ -573,7 +573,16 @@ impl Pane {
             return;
         }
         let snapshot = match self.term.lock() {
-            Ok(term) => term.snapshot(),
+            Ok(term) => {
+                let mut snapshot = term.snapshot();
+                // A snapshot takes no output. Only a resize adds to its
+                // history, and that must not drop lines the user is reading.
+                // (The alternate screen keeps no history.)
+                if !snapshot.screen().alternate_screen() {
+                    snapshot.screen_mut().set_scrollback_len(usize::MAX);
+                }
+                snapshot
+            }
             // Poisoned mutex (reader thread panicked): stay on the live screen
             // rather than dropping the pane's terminal.
             Err(_) => return,
