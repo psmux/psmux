@@ -170,6 +170,10 @@ name = "scroll_on_clear"
 path = "tests/scroll_on_clear.rs"
 
 [[test]]
+name = "issue1240_shrink_keeps_rows"
+path = "tests/issue1240_shrink_keeps_rows.rs"
+
+[[test]]
 name = "tab_stops"
 path = "tests/tab_stops.rs"
 

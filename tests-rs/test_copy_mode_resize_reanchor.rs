@@ -71,3 +71,81 @@ fn reanchor_after_resize_never_leaves_copy_mode() {
         "the view lands on the oldest retained line"
     );
 }
+
+// Issue #1240: a pane that gets shorter moves rows from its screen to its
+// history. Copy mode counts from the bottom, so without a shift the view, the
+// selection and the mark would all land on later lines.
+
+/// The text of the rows the focused pane shows.
+fn view_rows(app: &crate::types::AppState) -> Vec<String> {
+    let term = crate::copy_mode::test_copy_mode_snapshot::view_term(app);
+    let parser = term.lock().unwrap();
+    parser.screen().rows(0, 80).map(|r| r.trim_end().to_string()).collect()
+}
+
+fn resize_to(app: &mut crate::types::AppState, rows: u16) {
+    let area = ratatui::layout::Rect { x: 0, y: 0, width: 80, height: rows };
+    crate::tree::resize_window_panes(app, 0, area);
+}
+
+/// Copy mode on "line 0" to "line 99" in 24 rows, scrolled up by 30: the top
+/// row shows "line 47".
+fn scrolled_copy_mode(history_limit: usize) -> crate::types::AppState {
+    use crate::copy_mode::test_copy_mode_snapshot as fixture;
+    let mut app = fixture::app_with_pane();
+    let live = fixture::view_term(&app);
+    live.lock().unwrap().screen_mut().set_scrollback_len(history_limit);
+    fixture::feed(&live, "line", 0, 100);
+    crate::copy_mode::enter_copy_mode(&mut app);
+    crate::copy_mode::scroll_copy_up(&mut app, 30);
+    assert_eq!(app.copy_scroll_offset, 30);
+    assert_eq!(view_rows(&app)[0], "line 47");
+    app
+}
+
+#[test]
+fn a_shorter_pane_keeps_the_view_the_selection_and_the_mark_on_their_lines() {
+    // With a full history too: the snapshot must not drop lines being read.
+    for history_limit in [1000, 77] {
+        let mut app = scrolled_copy_mode(history_limit);
+        app.copy_pos = Some((2, 0));
+        crate::copy_mode::select_line(&mut app);
+        app.copy_mark = Some((app.copy_scroll_offset, 3, 0));
+        app.copy_pos = Some((4, 0));
+
+        resize_to(&mut app, 14);
+        assert_eq!(view_rows(&app)[0], "line 47", "limit {history_limit}");
+        assert_eq!(app.copy_scroll_offset, 40);
+        assert_eq!(app.copy_pos, Some((4, 0)));
+        assert_eq!((app.copy_anchor, app.copy_anchor_scroll_offset), (Some((2, 0)), 40));
+        assert_eq!(app.copy_mark, Some((40, 3, 0)));
+    }
+}
+
+#[test]
+fn a_shorter_pane_keeps_the_line_of_a_cursor_on_the_last_row() {
+    let mut app = scrolled_copy_mode(1000);
+    app.copy_pos = Some((23, 0));
+    resize_to(&mut app, 14);
+    assert_eq!(app.copy_pos, Some((13, 0)));
+    assert_eq!(view_rows(&app)[13], "line 70");
+
+    // At the live bottom the view stays there.
+    let mut app = scrolled_copy_mode(1000);
+    crate::copy_mode::scroll_to_bottom(&mut app);
+    let bottom = view_rows(&app);
+    resize_to(&mut app, 14);
+    assert_eq!(app.copy_scroll_offset, 0);
+    assert_eq!(view_rows(&app)[..], bottom[10..]);
+}
+
+#[test]
+fn a_shorter_pane_without_focus_keeps_its_place_in_copy_mode_too() {
+    let mut app = scrolled_copy_mode(1000);
+    app.copy_pos = Some((2, 0));
+    crate::copy_mode::save_copy_state_to_pane(&mut app);
+    app.mode = crate::types::Mode::Passthrough;
+    resize_to(&mut app, 14);
+    crate::copy_mode::restore_copy_state_from_pane(&mut app);
+    assert_eq!(app.copy_scroll_offset, 40);
+}

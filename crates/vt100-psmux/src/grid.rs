@@ -146,7 +146,40 @@ impl Grid {
         self.size
     }
 
-    pub fn set_size(&mut self, size: Size) {
+    /// Fit the drawing rows into `height` rows: rows leave from the top into
+    /// the history (or are dropped if there is none) for as long as the
+    /// cursor can stay, the rest go from the bottom.
+    ///
+    /// tmux's `screen_resize_y` (screen.c:410 at tag 3.8) lets every row
+    /// below the cursor go first. Both console hosts do that only on the
+    /// alternate screen; on the main one they keep text below the cursor too.
+    /// The inbox conhost then repaints its rows from the top of the screen, so
+    /// any other choice loses or repeats rows. `keep_text` asks for that rule.
+    fn shrink_rows(&mut self, height: u16, keep_text: bool) {
+        let height = usize::from(height);
+        if self.rows.len() <= height {
+            return;
+        }
+        let mut last = usize::from(self.pos.row);
+        if keep_text {
+            last = last.max(self.rows.iter().rposition(crate::row::Row::has_text).unwrap_or(0));
+        }
+        let moved = (last + 1).saturating_sub(height).min(usize::from(self.pos.row));
+        let top: Vec<_> = self.rows.drain(..moved).collect();
+        for row in top {
+            self.push_row_to_scrollback(row);
+        }
+        self.rows.truncate(height);
+        let moved = u16::try_from(moved).unwrap_or(u16::MAX);
+        self.pos.row = self.pos.row.saturating_sub(moved);
+        self.saved_pos.row = self.saved_pos.row.saturating_sub(moved);
+    }
+
+    /// `keep_text`: see `shrink_rows`.
+    pub fn set_size(&mut self, size: Size, keep_text: bool) {
+        // Before the width changes, so the history gets the whole lines.
+        self.shrink_rows(size.rows, keep_text);
+
         if size.cols != self.size.cols {
             for row in &mut self.rows {
                 row.wrap(false);
